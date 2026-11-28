@@ -52,6 +52,46 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.5.0',
+    dataPubblicazione: '2026-11-28',
+    oraPubblicazione: '12:30',
+    updatedAt: 1795869000000,
+    titolo: 'Novità Aggiornamento App v5.5.0',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Centrale Operativa & Telefoni di Servizio',
+        scopes: ['centrale', 'admin'],
+        testo:
+          'Nuova scheda dedicata "Telefoni di Servizio" dentro Centro Direttivo ODV & RUNTS (visibile solo a chi ha accesso alla Centrale Operativa), completamente separata dall’Anagrafica Volontari, con PIN fisso non modificabile 0000 e abbinamento opzionale a Sede e Mezzo.',
+      },
+      {
+        gruppoLabel: 'Centrale Operativa & Telefoni di Servizio',
+        scopes: ['centrale', 'admin'],
+        testo:
+          'Invio copia servizi ai Telefoni di Servizio sia con selezione manuale dalla Centrale sia automatico quando la Centrale assegna un servizio al mezzo abbinato; i telefoni ricevono copia in sola lettura, trasmettono GPS live continuo e dispongono di Radio VHF/UHF completa.',
+      },
+      {
+        gruppoLabel: 'Gestione Archivi & Backup per Categoria',
+        scopes: ['centrale', 'admin', 'direttivo', 'mezzi', 'turni', 'tesoreria', 'bacheca', 'formazione', 'magazzino', 'soci'],
+        testo:
+          'Nuovo pulsante "Backup / Importa Categoria" dentro ognuna delle 10 macro categorie per esportare o ripristinare il backup JSON verificato della singola sezione senza toccare gli altri archivi.',
+      },
+      {
+        gruppoLabel: 'Guida Installazione & Strumenti',
+        scopes: ['tutti'],
+        testo:
+          'Nuova guida illustrata per scaricare e installare l’app su Apple iPhone e Android (sia da Google Chrome che da Safari), sempre consultabile con PDF scaricabile in Archivio Documenti & Procedure Operative (SOP-00) e dal menù Strumenti.',
+      },
+      {
+        gruppoLabel: 'Strumenti di Test & Simulazione',
+        scopes: ['centrale', 'admin'],
+        testo:
+          'Aggiunta la vista Google Chrome anche nella simulazione Apple iPhone accanto ad App PWA e Safari.',
+      },
+    ],
+  },
+  {
     version: '5.4.0',
     dataPubblicazione: '2026-11-28',
     oraPubblicazione: '01:30',

@@ -530,6 +530,9 @@ export interface ServerState {
   segnalazioniGuastiUpdatedAt?: number;
   documentiAssociativiSop?: any[];
   documentiSopUpdatedAt?: number;
+  telefoniServizio?: any[];
+  telefoniServizioUpdatedAt?: number;
+  telefoniServizioGps?: Record<string, any>;
   convocazioniAssemblee?: any[];
   sondaggiRapidi?: any[];
   assembleeSondaggiUpdatedAt?: number;
@@ -1065,6 +1068,9 @@ function loadPersistedState(): ServerState {
           segnalazioniGuastiUpdatedAt: typeof parsed.segnalazioniGuastiUpdatedAt === 'number' ? parsed.segnalazioniGuastiUpdatedAt : 0,
           documentiAssociativiSop: Array.isArray(parsed.documentiAssociativiSop) ? parsed.documentiAssociativiSop.slice(0, 60) : [],
           documentiSopUpdatedAt: typeof parsed.documentiSopUpdatedAt === 'number' ? parsed.documentiSopUpdatedAt : 0,
+          telefoniServizio: Array.isArray(parsed.telefoniServizio) ? parsed.telefoniServizio.slice(0, 80) : [],
+          telefoniServizioUpdatedAt: typeof parsed.telefoniServizioUpdatedAt === 'number' ? parsed.telefoniServizioUpdatedAt : 0,
+          telefoniServizioGps: parsed.telefoniServizioGps && typeof parsed.telefoniServizioGps === 'object' ? parsed.telefoniServizioGps : {},
           convocazioniAssemblee: Array.isArray(parsed.convocazioniAssemblee) ? parsed.convocazioniAssemblee.slice(0, 50) : [],
           sondaggiRapidi: Array.isArray(parsed.sondaggiRapidi) ? parsed.sondaggiRapidi.slice(0, 60) : [],
           assembleeSondaggiUpdatedAt: typeof parsed.assembleeSondaggiUpdatedAt === 'number' ? parsed.assembleeSondaggiUpdatedAt : 0,
@@ -1257,6 +1263,9 @@ function loadPersistedState(): ServerState {
     segnalazioniGuastiUpdatedAt: 0,
     documentiAssociativiSop: [],
     documentiSopUpdatedAt: 0,
+    telefoniServizio: [],
+    telefoniServizioUpdatedAt: 0,
+    telefoniServizioGps: {},
     convocazioniAssemblee: [],
     sondaggiRapidi: [],
     assembleeSondaggiUpdatedAt: 0,
@@ -6167,6 +6176,55 @@ async function startServer() {
                   type: 'DOCUMENTI_SOP_UPDATED',
                   lista: state.documentiAssociativiSop,
                   updatedAt: state.documentiSopUpdatedAt,
+                },
+                excludeClient
+              );
+            }
+            break;
+          }
+
+          case 'UPDATE_TELEFONI_SERVIZIO': {
+            const incomingTs = typeof data?.updatedAt === 'number' ? data.updatedAt : Date.now();
+            if (Array.isArray(data?.telefoni) && incomingTs >= (state.telefoniServizioUpdatedAt || 0)) {
+              state.telefoniServizio = data.telefoni.slice(0, 80);
+              state.telefoniServizioUpdatedAt = incomingTs;
+              persistState();
+              broadcast(
+                {
+                  type: 'TELEFONI_SERVIZIO_UPDATED',
+                  telefoni: state.telefoniServizio,
+                  updatedAt: state.telefoniServizioUpdatedAt,
+                },
+                excludeClient
+              );
+            }
+            break;
+          }
+
+          case 'UPDATE_SERVICE_PHONE_GPS': {
+            const telId = typeof data?.telefonoId === 'string' ? data.telefonoId.trim() : '';
+            if (telId && telId.startsWith('tel-srv-') && typeof data?.lat === 'number' && typeof data?.lng === 'number') {
+              if (!state.telefoniServizioGps || typeof state.telefoniServizioGps !== 'object') {
+                state.telefoniServizioGps = {};
+              }
+              const entry = {
+                telefonoId: telId,
+                telefonoNome: String(data.telefonoNome || 'Telefono di Servizio').slice(0, 80),
+                sedeNome: String(data.sedeNome || '').slice(0, 120),
+                mezzoSigla: String(data.mezzoSigla || '').slice(0, 48),
+                lat: data.lat,
+                lng: data.lng,
+                accuratezza: typeof data.accuratezza === 'number' ? data.accuratezza : 0,
+                velocita: typeof data.velocita === 'number' ? data.velocita : 0,
+                orario: String(data.orario || formatTimeItaly()),
+                updatedAtMs: typeof data.updatedAtMs === 'number' ? data.updatedAtMs : Date.now(),
+                online: data.online !== false,
+              };
+              state.telefoniServizioGps[telId] = entry;
+              broadcast(
+                {
+                  type: 'SERVICE_PHONE_GPS_UPDATED',
+                  gps: entry,
                 },
                 excludeClient
               );

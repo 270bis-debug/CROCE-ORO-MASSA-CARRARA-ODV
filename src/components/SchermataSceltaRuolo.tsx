@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Radio, Car, Lock, ChevronRight, KeyRound, UserPlus, Clock, ShieldCheck, CheckCircle2, AlertTriangle, Users, Globe, Fingerprint } from 'lucide-react';
+import { Radio, Car, Lock, ChevronRight, KeyRound, UserPlus, Clock, ShieldCheck, CheckCircle2, AlertTriangle, Users, Globe, Fingerprint, Smartphone, Truck, Building2, MapPin } from 'lucide-react';
 import { CroceOroLogo } from './CroceOroLogo';
 import { realtime, ConnectionInfo } from '../services/realtime';
 import { APP_VERSION_LABEL } from '../version';
@@ -10,6 +10,11 @@ import { isAccessoDaWeb, setPreferenzaAccessoWeb } from '../utils/accessoWeb';
 import { PWAInstallButton } from './PWAInstallButton';
 import { formatDateTimeItaly } from '../utils/italianTime';
 import { buildPinResetHash } from '../utils/hashReset';
+import {
+  PIN_TELEFONO_SERVIZIO,
+  TelefonoServizioProfile,
+  verificaPinTelefonoServizio,
+} from '../utils/telefoniServizioStore';
 import {
   authenticateWithPasskey,
   getAllKnownPasskeys,
@@ -30,6 +35,8 @@ interface SchermataSceltaRuoloProps {
   onApriDatabase?: () => void;
   infoConnessione?: ConnectionInfo;
   onApriConnessione?: () => void;
+  telefoniServizio?: TelefonoServizioProfile[];
+  onSelectTelefonoServizio?: (telefono: TelefonoServizioProfile) => void;
 }
 
 export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
@@ -43,7 +50,9 @@ export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
   onNotificaRadio,
   onApriDatabase,
   infoConnessione,
-  onApriConnessione
+  onApriConnessione,
+  telefoniServizio = [],
+  onSelectTelefonoServizio,
 }) => {
   const [modalitaCentrale, setModalitaCentrale] = useState<'chiuso' | 'admin' | 'operatore'>('chiuso');
   const [adminTentativiErrati, setAdminTentativiErrati] = useState<number>(0);
@@ -56,6 +65,43 @@ export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
   const [modaleResetAperta, setModaleResetAperta] = useState(false);
   const [isWeb, setIsWeb] = useState<boolean>(() => isAccessoDaWeb());
   const webAuthnDisponibile = isWebAuthnSupported();
+
+  // Accesso Telefono di Servizio (PIN fisso non modificabile 0000)
+  const telefoniServizioAttivi = React.useMemo(
+    () => (Array.isArray(telefoniServizio) ? telefoniServizio.filter((t) => t && t.attivo) : []),
+    [telefoniServizio]
+  );
+  const [modalitaTelefonoServizio, setModalitaTelefonoServizio] = useState(false);
+  const [telefonoSelezionatoId, setTelefonoSelezionatoId] = useState<string>('');
+  const [pinTelefonoInput, setPinTelefonoInput] = useState('');
+  const [erroreTelefonoPin, setErroreTelefonoPin] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (
+      telefoniServizioAttivi.length > 0 &&
+      (!telefonoSelezionatoId || !telefoniServizioAttivi.some((t) => t.id === telefonoSelezionatoId))
+    ) {
+      setTelefonoSelezionatoId(telefoniServizioAttivi[0].id);
+    }
+  }, [telefoniServizioAttivi, telefonoSelezionatoId]);
+
+  const handleTelefonoServizioSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErroreTelefonoPin(null);
+    const target = telefoniServizioAttivi.find((t) => t.id === telefonoSelezionatoId) || telefoniServizioAttivi[0];
+    if (!target) {
+      setErroreTelefonoPin('Nessun Telefono di Servizio attivo configurato dalla Centrale Operativa.');
+      return;
+    }
+    if (!verificaPinTelefonoServizio(pinTelefonoInput)) {
+      setErroreTelefonoPin(`PIN non valido. Per i Telefoni di Servizio il PIN fisso preimpostato è ${PIN_TELEFONO_SERVIZIO}.`);
+      setPinTelefonoInput('');
+      return;
+    }
+    if (onSelectTelefonoServizio) {
+      onSelectTelefonoServizio(target);
+    }
+  };
 
   // Profilo Amministratore / Presidente predefinito con pieni privilegi
   const profiloAmministratoreCentrale: Volontario = {
@@ -887,6 +933,179 @@ export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
         </div>
 
       </div>
+
+      {/* OPZIONE 3: TELEFONO DI SERVIZIO (Sola Lettura • GPS Continuo • Radio Completa • PIN fisso 0000) */}
+      {onSelectTelefonoServizio && (
+        <div className="relative z-10 max-w-4xl mx-auto w-full mb-3">
+          <div
+            className={
+              isWeb
+                ? 'bg-white border-2 border-sky-600 rounded-2xl p-3.5 sm:p-4 shadow-md'
+                : 'bg-slate-900/90 border-2 border-sky-500/40 hover:border-sky-400/70 rounded-2xl p-3.5 sm:p-4 shadow-xl transition-all'
+            }
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={
+                    isWeb
+                      ? 'w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0 shadow'
+                      : 'w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 flex items-center justify-center shrink-0'
+                  }
+                >
+                  <Smartphone className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className={`text-sm sm:text-base font-black ${isWeb ? 'text-slate-950' : 'text-white'}`}>
+                      Telefono di Servizio (Mezzo / Sede)
+                    </h3>
+                    <span
+                      className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${
+                        isWeb
+                          ? 'bg-sky-100 text-sky-900 border border-sky-300'
+                          : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                      }`}
+                    >
+                      Sola Lettura • GPS Live • Radio
+                    </span>
+                  </div>
+                  <p className={`text-[11px] mt-0.5 leading-snug ${isWeb ? 'text-slate-600' : 'text-slate-400'}`}>
+                    Terminale dedicato ai telefoni di bordo o di sede: riceve copia dei servizi, trasmette sempre il GPS e usa la Radio completa.
+                  </p>
+                </div>
+              </div>
+
+              {!modalitaTelefonoServizio && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalitaTelefonoServizio(true);
+                    setErroreTelefonoPin(null);
+                    setPinTelefonoInput('');
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow shrink-0 cursor-pointer active:scale-95 transition-all"
+                >
+                  <Smartphone className="w-4 h-4" />
+                  <span>
+                    Collega Telefono {telefoniServizioAttivi.length > 0 ? `(${telefoniServizioAttivi.length})` : ''}
+                  </span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {modalitaTelefonoServizio && (
+              <form
+                onSubmit={handleTelefonoServizioSubmit}
+                className={`mt-3 pt-3 border-t space-y-3 ${isWeb ? 'border-slate-200' : 'border-slate-800'}`}
+              >
+                {telefoniServizioAttivi.length === 0 ? (
+                  <div
+                    className={`p-3 rounded-xl text-xs flex items-center justify-between gap-2 flex-wrap ${
+                      isWeb
+                        ? 'bg-slate-100 border border-slate-300 text-slate-700'
+                        : 'bg-slate-950 border border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <span>
+                      Nessun Telefono di Servizio attivo configurato. Creane uno dalla <strong>Centrale Operativa → Centro Direttivo ODV → Telefoni Servizio</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setModalitaTelefonoServizio(false)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 text-xs font-bold cursor-pointer"
+                    >
+                      Chiudi
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="sm:col-span-6">
+                      <label className={`block text-[11px] font-black uppercase mb-1 ${isWeb ? 'text-slate-800' : 'text-slate-300'}`}>
+                        1. Seleziona Telefono di Servizio
+                      </label>
+                      <select
+                        value={telefonoSelezionatoId}
+                        onChange={(e) => {
+                          setTelefonoSelezionatoId(e.target.value);
+                          setErroreTelefonoPin(null);
+                        }}
+                        className={`w-full p-2.5 rounded-xl text-xs font-bold focus:ring-2 focus:ring-sky-500 focus:outline-none ${
+                          isWeb
+                            ? 'bg-white border-2 border-slate-400 text-slate-900'
+                            : 'bg-slate-950 border border-slate-700 text-white'
+                        }`}
+                      >
+                        {telefoniServizioAttivi.map((tel) => (
+                          <option key={tel.id} value={tel.id}>
+                            📱 {tel.nome}
+                            {tel.mezzoSigla ? ` • Mezzo ${tel.mezzoSigla}` : ''}
+                            {tel.sedeNome ? ` • ${tel.sedeNome}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className={`block text-[11px] font-black uppercase mb-1 ${isWeb ? 'text-slate-800' : 'text-slate-300'}`}>
+                        2. PIN Fisso ({PIN_TELEFONO_SERVIZIO})
+                      </label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={4}
+                        value={pinTelefonoInput}
+                        onChange={(e) => {
+                          setPinTelefonoInput(e.target.value);
+                          setErroreTelefonoPin(null);
+                        }}
+                        placeholder="0000"
+                        className={`w-full p-2.5 rounded-xl text-sm text-center tracking-widest font-mono focus:ring-2 focus:ring-sky-500 focus:outline-none ${
+                          isWeb
+                            ? 'bg-white border-2 border-slate-400 text-slate-900'
+                            : 'bg-slate-950 border border-slate-700 text-white'
+                        }`}
+                      />
+                    </div>
+
+                    <div className="sm:col-span-3 flex gap-1.5">
+                      <button
+                        type="submit"
+                        className="flex-1 py-2.5 px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs uppercase shadow cursor-pointer active:scale-95 transition-all"
+                      >
+                        Collega
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalitaTelefonoServizio(false);
+                          setErroreTelefonoPin(null);
+                          setPinTelefonoInput('');
+                        }}
+                        className={`px-3 py-2.5 rounded-xl text-xs font-bold cursor-pointer ${
+                          isWeb
+                            ? 'bg-slate-200 text-slate-800 hover:bg-slate-300'
+                            : 'bg-slate-800 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Annulla
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {erroreTelefonoPin && (
+                  <p className="text-xs font-bold text-red-700 bg-red-100 p-2.5 rounded-xl border border-red-400">
+                    {erroreTelefonoPin}
+                  </p>
+                )}
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Modale Registrazione Operatore Centrale dal Device */}
       <ModalRegistrazioneOperatoreCentrale

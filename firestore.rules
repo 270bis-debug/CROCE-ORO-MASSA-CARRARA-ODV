@@ -40,6 +40,13 @@ service cloud.firestore {
         checkinId.matches('^chk-[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidServicePhoneId(phoneId) {
+      return phoneId is string &&
+        phoneId.size() >= 11 &&
+        phoneId.size() <= 96 &&
+        phoneId.matches('^tel-srv-[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -1150,6 +1157,152 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidPublicServicePhoneDirectoryData(data, docId) {
+      return data.keys().hasAll([
+          'docId',
+          'version',
+          'phones',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'docId',
+          'version',
+          'phones',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.docId is string &&
+        data.docId == docId &&
+        data.docId == 'directory_v1' &&
+        data.docId.size() == 12 &&
+        data.version is number &&
+        data.version >= 1 &&
+        data.phones is list &&
+        data.phones.size() <= 80 &&
+        (data.phones.size() == 0 || data.phones[0] is map) &&
+        data.updatedByUid is string &&
+        data.updatedByUid == request.auth.uid &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidServicePhoneDeviceData(data, phoneId) {
+      return data.keys().hasAll([
+          'phoneId',
+          'scope',
+          'nome',
+          'sedeId',
+          'sedeNome',
+          'mezzoId',
+          'mezzoSigla',
+          'mezzoNome',
+          'attivo',
+          'pinHash',
+          'verifyingPinHash',
+          'online',
+          'lastHeartbeatMs',
+          'gpsLat',
+          'gpsLng',
+          'gpsAccuracy',
+          'gpsSpeed',
+          'gpsUpdatedAtMs',
+          'gpsOrario',
+          'activeMissionCopy',
+          'activeMissionUpdatedAtMs',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'phoneId',
+          'scope',
+          'nome',
+          'sedeId',
+          'sedeNome',
+          'mezzoId',
+          'mezzoSigla',
+          'mezzoNome',
+          'attivo',
+          'pinHash',
+          'verifyingPinHash',
+          'online',
+          'lastHeartbeatMs',
+          'gpsLat',
+          'gpsLng',
+          'gpsAccuracy',
+          'gpsSpeed',
+          'gpsUpdatedAtMs',
+          'gpsOrario',
+          'activeMissionCopy',
+          'activeMissionUpdatedAtMs',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.phoneId is string &&
+        data.phoneId == phoneId &&
+        isValidServicePhoneId(data.phoneId) &&
+        data.scope is string &&
+        data.scope == 'croce_oro_service_phone' &&
+        data.scope.size() == 23 &&
+        data.nome is string &&
+        data.nome.size() >= 1 &&
+        data.nome.size() <= 80 &&
+        data.sedeId is string &&
+        data.sedeId.size() <= 80 &&
+        data.sedeNome is string &&
+        data.sedeNome.size() <= 120 &&
+        data.mezzoId is string &&
+        data.mezzoId.size() <= 80 &&
+        data.mezzoSigla is string &&
+        data.mezzoSigla.size() <= 48 &&
+        data.mezzoNome is string &&
+        data.mezzoNome.size() <= 120 &&
+        data.attivo is bool &&
+        data.pinHash is string &&
+        data.pinHash.size() == 64 &&
+        data.pinHash.matches('^[0-9a-f]{64}$') &&
+        data.verifyingPinHash is string &&
+        data.verifyingPinHash.size() >= 4 &&
+        data.verifyingPinHash.size() <= 64 &&
+        data.online is bool &&
+        data.lastHeartbeatMs is number &&
+        data.lastHeartbeatMs >= 0 &&
+        data.lastHeartbeatMs <= 4102444800000 &&
+        data.gpsLat is number &&
+        data.gpsLat >= -90 &&
+        data.gpsLat <= 90 &&
+        data.gpsLng is number &&
+        data.gpsLng >= -180 &&
+        data.gpsLng <= 180 &&
+        data.gpsAccuracy is number &&
+        data.gpsAccuracy >= 0 &&
+        data.gpsAccuracy <= 50000 &&
+        data.gpsSpeed is number &&
+        data.gpsSpeed >= 0 &&
+        data.gpsSpeed <= 400 &&
+        data.gpsUpdatedAtMs is number &&
+        data.gpsUpdatedAtMs >= 0 &&
+        data.gpsUpdatedAtMs <= 4102444800000 &&
+        data.gpsOrario is string &&
+        data.gpsOrario.size() <= 32 &&
+        data.activeMissionCopy is map &&
+        data.activeMissionCopy.size() <= 48 &&
+        data.activeMissionUpdatedAtMs is number &&
+        data.activeMissionUpdatedAtMs >= 0 &&
+        data.activeMissionUpdatedAtMs <= 4102444800000 &&
+        data.updatedByUid is string &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     // 4. Sharded Live Cloud State Collection
     match /sync_shards/{shardId} {
       allow get: if isValidId(shardId) && isAllowedShardId(shardId) && isOperator();
@@ -1372,8 +1525,18 @@ service cloud.firestore {
             isValidId(incoming().senderVolunteerId) &&
             incoming().updatedByUid == incoming().senderVolunteerId &&
             incoming().verifyingPinHash.size() == 64 &&
-            exists(/databases/$(database)/documents/pin_reset_profiles/$(incoming().senderVolunteerId)) &&
-            incoming().verifyingPinHash == get(/databases/$(database)/documents/pin_reset_profiles/$(incoming().senderVolunteerId)).data.pinHash
+            (
+              (
+                exists(/databases/$(database)/documents/pin_reset_profiles/$(incoming().senderVolunteerId)) &&
+                incoming().verifyingPinHash == get(/databases/$(database)/documents/pin_reset_profiles/$(incoming().senderVolunteerId)).data.pinHash
+              ) ||
+              (
+                isValidServicePhoneId(incoming().senderVolunteerId) &&
+                exists(/databases/$(database)/documents/service_phones/$(incoming().senderVolunteerId)) &&
+                get(/databases/$(database)/documents/service_phones/$(incoming().senderVolunteerId)).data.attivo == true &&
+                incoming().verifyingPinHash == get(/databases/$(database)/documents/service_phones/$(incoming().senderVolunteerId)).data.pinHash
+              )
+            )
           )
         );
       allow update: if isValidId(slotId) &&
@@ -1398,8 +1561,18 @@ service cloud.firestore {
             isValidId(incoming().senderVolunteerId) &&
             incoming().updatedByUid == incoming().senderVolunteerId &&
             incoming().verifyingPinHash.size() == 64 &&
-            exists(/databases/$(database)/documents/pin_reset_profiles/$(incoming().senderVolunteerId)) &&
-            incoming().verifyingPinHash == get(/databases/$(database)/documents/pin_reset_profiles/$(incoming().senderVolunteerId)).data.pinHash &&
+            (
+              (
+                exists(/databases/$(database)/documents/pin_reset_profiles/$(incoming().senderVolunteerId)) &&
+                incoming().verifyingPinHash == get(/databases/$(database)/documents/pin_reset_profiles/$(incoming().senderVolunteerId)).data.pinHash
+              ) ||
+              (
+                isValidServicePhoneId(incoming().senderVolunteerId) &&
+                exists(/databases/$(database)/documents/service_phones/$(incoming().senderVolunteerId)) &&
+                get(/databases/$(database)/documents/service_phones/$(incoming().senderVolunteerId)).data.attivo == true &&
+                incoming().verifyingPinHash == get(/databases/$(database)/documents/service_phones/$(incoming().senderVolunteerId)).data.pinHash
+              )
+            ) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['txId', 'channelId', 'payload', 'sentAtMs', 'updatedByUid', 'senderVolunteerId', 'verifyingPinHash', 'updatedAt'])
           )
         );
@@ -1788,6 +1961,93 @@ service cloud.firestore {
     match /test/{docId} {
       allow get: if isValidId(docId) && docId == 'connection' && isOperator();
       allow list, write: if false;
+    }
+
+    // 24. Zero-PII Public Service Phone Directory (Single Whitelisted Document directory_v1, Zero List Queries)
+    match /public_service_phones/{docId} {
+      allow get: if isValidId(docId) && docId == 'directory_v1';
+      allow list: if false;
+      allow create: if isValidId(docId) &&
+        docId == 'directory_v1' &&
+        isOperator() &&
+        isValidPublicServicePhoneDirectoryData(incoming(), docId) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(docId) &&
+        docId == 'directory_v1' &&
+        isOperator() &&
+        isValidPublicServicePhoneDirectoryData(incoming(), docId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().docId == existing().docId &&
+        (
+          isAdmin() ||
+          (
+            incoming().version > existing().version &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['version', 'phones', 'updatedByUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(docId) && docId == 'directory_v1' && isAdmin();
+    }
+
+    // 25. Dedicated Service Phones Telemetry & Read-Only Mission Copy (Strict PIN-0000 Hash Verification, Zero Volunteer Pollution)
+    match /service_phones/{phoneId} {
+      allow get: if isValidServicePhoneId(phoneId);
+      allow list: if isOperator() && resource.data.scope == 'croce_oro_service_phone';
+      allow create: if isValidServicePhoneId(phoneId) &&
+        isOperator() &&
+        isValidServicePhoneDeviceData(incoming(), phoneId) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isValidServicePhoneId(phoneId) &&
+        isValidServicePhoneDeviceData(incoming(), phoneId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().phoneId == existing().phoneId &&
+        incoming().scope == existing().scope &&
+        (
+          (
+            isAdmin() &&
+            incoming().updatedByUid == request.auth.uid
+          ) ||
+          (
+            isOperator() &&
+            incoming().updatedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'nome',
+              'sedeId',
+              'sedeNome',
+              'mezzoId',
+              'mezzoSigla',
+              'mezzoNome',
+              'attivo',
+              'pinHash',
+              'activeMissionCopy',
+              'activeMissionUpdatedAtMs',
+              'updatedByUid',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().attivo == true &&
+            incoming().attivo == true &&
+            incoming().pinHash == existing().pinHash &&
+            incoming().verifyingPinHash.size() == 64 &&
+            incoming().verifyingPinHash == existing().pinHash &&
+            incoming().updatedByUid == phoneId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'online',
+              'lastHeartbeatMs',
+              'gpsLat',
+              'gpsLng',
+              'gpsAccuracy',
+              'gpsSpeed',
+              'gpsUpdatedAtMs',
+              'gpsOrario',
+              'verifyingPinHash',
+              'updatedByUid',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidServicePhoneId(phoneId) && isOperator();
     }
   }
 }

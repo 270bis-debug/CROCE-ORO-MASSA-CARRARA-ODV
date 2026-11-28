@@ -81,7 +81,25 @@ import {
   BachecaMediaRecord,
   syncBachecaMediaFirestore,
   fetchBachecaMediaFirestore,
+  ServicePhoneDeviceRecord,
+  readPublicServicePhoneDirectoryFromServer,
+  listenPublicServicePhoneDirectoryFirestore,
+  syncServicePhoneRegistryFirestore,
+  syncServicePhoneMissionCopyFirestore,
+  publishServicePhoneGpsFirestore,
+  listenServicePhoneDeviceFirestore,
+  listenAllServicePhonesFirestore,
 } from './firebase';
+import {
+  TelefonoServizioProfile,
+  buildPinHashTelefonoServizio,
+  getSessioneTelefonoServizio,
+  getTelefoniServizio,
+  getTelefoniServizioUpdatedAt,
+  isTelefonoServizioId,
+  normalizzaListaTelefoniServizio,
+  salvaTelefoniServizio,
+} from '../utils/telefoniServizioStore';
 import { buildPinResetHash } from '../utils/hashReset';
 import {
   loadRaspberryDisplayConfig,
@@ -370,6 +388,11 @@ class RealtimeService {
   private publicRosterUnsub: (() => void) | null = null;
   private publicBoardUnsub: (() => void) | null = null;
   private publicRaspberryUnsub: (() => void) | null = null;
+  private publicServicePhonesUnsub: (() => void) | null = null;
+  private allServicePhonesUnsub: (() => void) | null = null;
+  private activeServicePhoneDeviceUnsub: (() => void) | null = null;
+  private activeServicePhoneListenId: string | null = null;
+  private lastServicePhoneGpsSentAt: number = 0;
   private lastGpsSentAt: number = 0;
   private lastGpsSentCoords: { lat: number; lng: number } | null = null;
 
@@ -544,6 +567,19 @@ class RealtimeService {
         }
       }
     } catch {}
+    // Se attivo un Telefono di Servizio (PIN fisso 0000), fornisce l'identità per la Radio PTT senza toccare l'anagrafica volontari
+    const servicePhoneSession = getSessioneTelefonoServizio();
+    if (servicePhoneSession && servicePhoneSession.attivo && isTelefonoServizioId(servicePhoneSession.telefonoId)) {
+      return {
+        id: servicePhoneSession.telefonoId,
+        nome: servicePhoneSession.nome || 'Telefono di Servizio',
+        qualifica: 'Telefono di Servizio',
+        mezzo: servicePhoneSession.mezzoSigla || '',
+        orarioInizio: servicePhoneSession.collegatoAlle || '',
+        pinHashes: [buildPinHashTelefonoServizio(servicePhoneSession.telefonoId)],
+      };
+    }
+
     if (!id) {
       try {
         id = String(localStorage.getItem('CROCE_ORO_SUBSCRIBED_VOL_ID') || '').trim();
@@ -986,6 +1022,7 @@ class RealtimeService {
       this.attachPublicRosterListener();
       this.attachPublicBoardListener();
       this.attachPublicRaspberryListener();
+      this.attachPublicServicePhonesListener();
       this.attachRadioSlotListeners();
 
       subscribeToFirebaseAuth((session) => {
@@ -1400,6 +1437,74 @@ class RealtimeService {
     }
   }
 
+  public attachPublicServicePhonesListener() {
+    if (this.publicServicePhonesUnsub) {
+      try {
+        this.publicServicePhonesUnsub();
+      } catch {}
+      this.publicServicePhonesUnsub = null;
+    }
+
+    const applyPhones = (phones: TelefonoServizioProfile[]) => {
+      if (!Array.isArray(phones)) return;
+      const clean = normalizzaListaTelefoniServizio(phones);
+      if (clean.length === 0 && getTelefoniServizio().length > 0 && this.firebaseSession.isAuthorized) {
+        return;
+      }
+      const maxTs = clean.reduce((acc, p) => Math.max(acc, p.updatedAt || 0), Date.now());
+      this.cloudState.telefoniServizio = clean;
+      this.cloudState.telefoniServizioUpdatedAt = maxTs;
+      salvaTelefoniServizio(clean, maxTs, { dispatchEvent: true });
+      this.emit('TELEFONI_SERVIZIO_UPDATED', { telefoni: clean, updatedAt: maxTs });
+    };
+
+    readPublicServicePhoneDirectoryFromServer()
+      .then((res) => {
+        if (res.exists) {
+          applyPhones(res.phones);
+        }
+      })
+      .catch(() => {});
+
+    try {
+      this.publicServicePhonesUnsub = listenPublicServicePhoneDirectoryFirestore(
+        (phones) => {
+          applyPhones(phones);
+        },
+        () => {}
+      );
+    } catch {}
+  }
+
+  public attachServicePhoneDeviceListener(phoneId: string) {
+    const cleanId = String(phoneId || '').trim();
+    if (!isTelefonoServizioId(cleanId)) return;
+    if (this.activeServicePhoneListenId === cleanId && this.activeServicePhoneDeviceUnsub) {
+      return;
+    }
+    this.detachServicePhoneDeviceListener();
+    this.activeServicePhoneListenId = cleanId;
+    try {
+      this.activeServicePhoneDeviceUnsub = listenServicePhoneDeviceFirestore(
+        cleanId,
+        (exists, record) => {
+          this.emit('SERVICE_PHONE_DEVICE_SNAPSHOT', { phoneId: cleanId, exists, record });
+        },
+        () => {}
+      );
+    } catch {}
+  }
+
+  public detachServicePhoneDeviceListener() {
+    this.activeServicePhoneListenId = null;
+    if (this.activeServicePhoneDeviceUnsub) {
+      try {
+        this.activeServicePhoneDeviceUnsub();
+      } catch {}
+      this.activeServicePhoneDeviceUnsub = null;
+    }
+  }
+
   public publishRaspberryBoardNow(
     overrides?: {
       sedi?: any[];
@@ -1626,6 +1731,12 @@ class RealtimeService {
         this.volunteerOpsUnsub();
       } catch {}
       this.volunteerOpsUnsub = null;
+    }
+    if (this.allServicePhonesUnsub) {
+      try {
+        this.allServicePhonesUnsub();
+      } catch {}
+      this.allServicePhonesUnsub = null;
     }
     // Mantiene attivi i listener radio_slots anche per i volontari PIN-only (whitelist 14 doc)
     if (this.radioSlotUnsubscribers.length === 0) {
@@ -3024,6 +3135,15 @@ class RealtimeService {
       }
     );
 
+    this.allServicePhonesUnsub = listenAllServicePhonesFirestore(
+      (devices: ServicePhoneDeviceRecord[]) => {
+        this.emit('SERVICE_PHONES_TELEMETRY_UPDATED', { devices });
+      },
+      (err) => {
+        console.warn('[Realtime] Errore listener service_phones:', err?.message);
+      }
+    );
+
     if (this.radioSlotUnsubscribers.length === 0) {
       this.attachRadioSlotListeners();
     }
@@ -3536,6 +3656,15 @@ class RealtimeService {
           this.cloudState.documentiAssociativiSop = merged.lista;
           this.cloudState.documentiSopUpdatedAt = merged.updatedAt;
           this.emit('DOCUMENTI_SOP_UPDATED', merged);
+        }
+      }
+      if (Array.isArray(payload.telefoniServizio)) {
+        const incomingTs = typeof payload.telefoniServizioUpdatedAt === 'number' ? payload.telefoniServizioUpdatedAt : 0;
+        if (incomingTs >= getTelefoniServizioUpdatedAt()) {
+          const clean = salvaTelefoniServizio(payload.telefoniServizio, incomingTs, { dispatchEvent: true });
+          this.cloudState.telefoniServizio = clean;
+          this.cloudState.telefoniServizioUpdatedAt = incomingTs || Date.now();
+          this.emit('TELEFONI_SERVIZIO_UPDATED', { telefoni: clean, updatedAt: this.cloudState.telefoniServizioUpdatedAt });
         }
       }
       if (Array.isArray(payload.convocazioniAssemblee) || Array.isArray(payload.sondaggiRapidi)) {
@@ -4083,6 +4212,10 @@ class RealtimeService {
             ? this.cloudState.documentiAssociativiSop.slice(0, 60)
             : undefined,
           documentiSopUpdatedAt: this.cloudState.documentiSopUpdatedAt || undefined,
+          telefoniServizio: Array.isArray(this.cloudState.telefoniServizio)
+            ? this.cloudState.telefoniServizio.slice(0, 80)
+            : undefined,
+          telefoniServizioUpdatedAt: this.cloudState.telefoniServizioUpdatedAt || undefined,
           convocazioniAssemblee: Array.isArray(this.cloudState.convocazioniAssemblee)
             ? this.cloudState.convocazioniAssemblee.slice(0, 50)
             : undefined,
@@ -6304,6 +6437,14 @@ class RealtimeService {
           assembleeSondaggiUpdatedAt: typeof data?.updatedAt === 'number' ? data.updatedAt : Date.now(),
         });
         break;
+      case 'UPDATE_TELEFONI_SERVIZIO':
+        if (Array.isArray(data?.telefoni)) {
+          this.scheduleShardWrite('config', {
+            telefoniServizio: normalizzaListaTelefoniServizio(data.telefoni).slice(0, 80),
+            telefoniServizioUpdatedAt: typeof data?.updatedAt === 'number' ? data.updatedAt : Date.now(),
+          });
+        }
+        break;
     }
   }
 
@@ -7464,9 +7605,10 @@ class RealtimeService {
       this.lastGpsSentAt = now;
 
       // Smartphone volontario PIN-only: pubblica posizione GPS live in /volunteer_activity/{volunteerId}
+      // (esclude esplicitamente i Telefoni di Servizio che usano /service_phones/{phoneId})
       if (!this.firebaseSession.isAuthorized && (forceImmediate || now - this.lastVolunteerCloudGpsAt >= 8000)) {
         const vol = this.getActivePinVolunteerIdentity();
-        if (vol) {
+        if (vol && !isTelefonoServizioId(vol.id)) {
           this.lastVolunteerCloudGpsAt = now;
           publishVolunteerActivityFirestore({
             volunteerId: vol.id,
@@ -7488,6 +7630,57 @@ class RealtimeService {
       }
     }
     return this.send('UPDATE_GPS', position);
+  }
+
+  public updateServicePhoneGps(
+    payload: {
+      telefonoId: string;
+      telefonoNome: string;
+      sedeNome?: string;
+      mezzoSigla?: string;
+      lat: number;
+      lng: number;
+      accuratezza?: number;
+      velocita?: number;
+      orario?: string;
+      online?: boolean;
+    },
+    forceImmediate = false
+  ) {
+    if (!payload || !isTelefonoServizioId(payload.telefonoId)) return false;
+    const lat = Number(payload.lat);
+    const lng = Number(payload.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+    const now = Date.now();
+    if (!forceImmediate && now - this.lastServicePhoneGpsSentAt < 6000) {
+      return false;
+    }
+    this.lastServicePhoneGpsSentAt = now;
+
+    const orario = payload.orario || formatTimeItaly();
+    publishServicePhoneGpsFirestore({
+      phoneId: payload.telefonoId,
+      online: payload.online !== false,
+      gpsLat: lat,
+      gpsLng: lng,
+      gpsAccuracy: typeof payload.accuratezza === 'number' ? payload.accuratezza : 0,
+      gpsSpeed: typeof payload.velocita === 'number' ? payload.velocita : 0,
+      gpsOrario: orario,
+    }).catch(() => {});
+
+    return this.send('UPDATE_SERVICE_PHONE_GPS', {
+      telefonoId: payload.telefonoId,
+      telefonoNome: payload.telefonoNome,
+      sedeNome: payload.sedeNome || '',
+      mezzoSigla: payload.mezzoSigla || '',
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      accuratezza: typeof payload.accuratezza === 'number' ? Math.round(payload.accuratezza) : 0,
+      velocita: typeof payload.velocita === 'number' ? Math.round(payload.velocita * 10) / 10 : 0,
+      orario,
+      updatedAtMs: now,
+      online: payload.online !== false,
+    });
   }
 
   public updateShift(shift: any) {
@@ -8446,6 +8639,32 @@ class RealtimeService {
     this.cloudState.documentiAssociativiSop = clean;
     this.cloudState.documentiSopUpdatedAt = ts;
     this.send('UPDATE_DOCUMENTI_SOP', { documenti: clean, updatedAt: ts });
+  }
+
+  public syncTelefoniServizio(
+    telefoni: TelefonoServizioProfile[],
+    deletedIds: string[] = [],
+    updatedAt?: number
+  ) {
+    const ts = typeof updatedAt === 'number' && updatedAt > 0 ? updatedAt : Date.now();
+    const clean = normalizzaListaTelefoniServizio(telefoni).slice(0, 80);
+    this.cloudState.telefoniServizio = clean;
+    this.cloudState.telefoniServizioUpdatedAt = ts;
+    if (this.firebaseSession.isAuthorized) {
+      syncServicePhoneRegistryFirestore(clean, deletedIds).catch(() => {});
+    }
+    this.send('UPDATE_TELEFONI_SERVIZIO', { telefoni: clean, deletedIds, updatedAt: ts });
+  }
+
+  public syncServicePhoneMissionCopy(
+    telefoni: TelefonoServizioProfile[],
+    missione: any | null,
+    tempi?: any
+  ) {
+    if (!this.firebaseSession.isAuthorized) return;
+    const list = Array.isArray(telefoni) && telefoni.length > 0 ? telefoni : getTelefoniServizio();
+    if (list.length === 0) return;
+    syncServicePhoneMissionCopyFirestore(list, missione, tempi).catch(() => {});
   }
 
   public syncAssembleeSondaggi(convocazioni: any[], sondaggi: any[], updatedAt?: number) {

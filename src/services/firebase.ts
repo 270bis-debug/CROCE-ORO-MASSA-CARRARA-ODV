@@ -31,6 +31,15 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { buildEmailResetHash, buildPinResetHash } from '../utils/hashReset';
 import { sortComunicazioniBacheca } from '../utils/bachecaSort';
+import {
+  TelefonoServizioProfile,
+  CopiaMissioneTelefonoServizio,
+  PIN_TELEFONO_SERVIZIO,
+  buildCopiaMissionePerTelefonoServizio,
+  isMissioneVisibileATelefonoServizio,
+  isTelefonoServizioId,
+  normalizzaListaTelefoniServizio,
+} from '../utils/telefoniServizioStore';
 
 export enum OperationType {
   CREATE = 'create',
@@ -4221,6 +4230,445 @@ export async function fetchBachecaMediaFirestore(postId: string): Promise<Bachec
     }
   }
 }
+
+// ============================================================================
+// TELEFONI DI SERVIZIO (public_service_phones/directory_v1 + service_phones/{phoneId})
+// Completamente separati dall'Anagrafica Volontari, PIN fisso 0000 non modificabile,
+// GPS continuo sempre attivo e copia servizi in sola lettura.
+// ============================================================================
+
+const PUBLIC_SERVICE_PHONES_DOC_ID = 'directory_v1';
+const SERVICE_PHONE_SCOPE = 'croce_oro_service_phone';
+
+export interface PublicServicePhoneDirectoryDoc {
+  docId: 'directory_v1';
+  version: number;
+  phones: Array<{
+    id: string;
+    nome: string;
+    sedeId?: string;
+    sedeNome?: string;
+    mezzoId?: string;
+    mezzoSigla?: string;
+    mezzoNome?: string;
+    attivo: boolean;
+    updatedAt: number;
+  }>;
+  updatedByUid: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface ServicePhoneDeviceRecord {
+  phoneId: string;
+  scope: 'croce_oro_service_phone';
+  nome: string;
+  sedeId: string;
+  sedeNome: string;
+  mezzoId: string;
+  mezzoSigla: string;
+  mezzoNome: string;
+  attivo: boolean;
+  pinHash: string;
+  verifyingPinHash: string;
+  online: boolean;
+  lastHeartbeatMs: number;
+  gpsLat: number;
+  gpsLng: number;
+  gpsAccuracy: number;
+  gpsSpeed: number;
+  gpsUpdatedAtMs: number;
+  gpsOrario: string;
+  activeMissionCopy: Partial<CopiaMissioneTelefonoServizio>;
+  activeMissionUpdatedAtMs: number;
+  updatedByUid: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+let lastPublicServicePhonesSig = '';
+
+export async function publishPublicServicePhoneDirectoryFirestore(
+  phones: TelefonoServizioProfile[],
+  force = false
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const clean = normalizzaListaTelefoniServizio(phones).slice(0, 80);
+  const minimalList = clean.map((p) => ({
+    id: p.id,
+    nome: p.nome,
+    sedeId: p.sedeId || '',
+    sedeNome: p.sedeNome || '',
+    mezzoId: p.mezzoId || '',
+    mezzoSigla: p.mezzoSigla || '',
+    mezzoNome: p.mezzoNome || '',
+    attivo: p.attivo !== false,
+    updatedAt: p.updatedAt || Date.now(),
+  }));
+  const sig = JSON.stringify(minimalList);
+  if (!force && sig === lastPublicServicePhonesSig) return true;
+
+  const docRef = doc(db, 'public_service_phones', PUBLIC_SERVICE_PHONES_DOC_ID);
+  const path = `public_service_phones/${PUBLIC_SERVICE_PHONES_DOC_ID}`;
+  try {
+    const snap = await getDoc(docRef);
+    const nextVersion = snap.exists() ? Number(snap.data()?.version || 1) + 1 : 1;
+    if (!snap.exists()) {
+      await setDoc(docRef, {
+        docId: PUBLIC_SERVICE_PHONES_DOC_ID,
+        version: nextVersion,
+        phones: minimalList,
+        updatedByUid: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(docRef, {
+        version: nextVersion,
+        phones: minimalList,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    lastPublicServicePhonesSig = sig;
+    return true;
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    } catch {
+      return false;
+    }
+  }
+}
+
+export async function readPublicServicePhoneDirectoryFromServer(): Promise<{
+  exists: boolean;
+  phones: TelefonoServizioProfile[];
+}> {
+  // 1. Lettura diretta REST API (veloce su iOS/Android senza Google Auth)
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId
+    )}/documents/public_service_phones/${PUBLIC_SERVICE_PHONES_DOC_ID}?key=${encodeURIComponent(
+      firebaseConfig.apiKey
+    )}`;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
+    });
+    if (timeoutId) clearTimeout(timeoutId);
+    if (res.status === 404) return { exists: false, phones: [] };
+    if (res.ok) {
+      const json = await res.json();
+      const decoded = decodeFirestoreRestValue({ mapValue: { fields: json?.fields || {} } });
+      if (decoded && Array.isArray(decoded.phones)) {
+        return {
+          exists: true,
+          phones: normalizzaListaTelefoniServizio(decoded.phones),
+        };
+      }
+    }
+  } catch {}
+
+  // 2. Fallback SDK
+  try {
+    const snap = await getDocFromServer(doc(db, 'public_service_phones', PUBLIC_SERVICE_PHONES_DOC_ID));
+    if (!snap.exists()) return { exists: false, phones: [] };
+    return {
+      exists: true,
+      phones: normalizzaListaTelefoniServizio(snap.data()?.phones),
+    };
+  } catch {
+    try {
+      const snap = await getDoc(doc(db, 'public_service_phones', PUBLIC_SERVICE_PHONES_DOC_ID));
+      if (!snap.exists()) return { exists: false, phones: [] };
+      return {
+        exists: true,
+        phones: normalizzaListaTelefoniServizio(snap.data()?.phones),
+      };
+    } catch {
+      return { exists: false, phones: [] };
+    }
+  }
+}
+
+export function listenPublicServicePhoneDirectoryFirestore(
+  onData: (phones: TelefonoServizioProfile[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = `public_service_phones/${PUBLIC_SERVICE_PHONES_DOC_ID}`;
+  return onSnapshot(
+    doc(db, 'public_service_phones', PUBLIC_SERVICE_PHONES_DOC_ID),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData([]);
+      } else {
+        onData(normalizzaListaTelefoniServizio(snapshot.data()?.phones));
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped: any) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function syncServicePhoneRegistryFirestore(
+  phones: TelefonoServizioProfile[],
+  deletedIds: string[] = []
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const clean = normalizzaListaTelefoniServizio(phones).slice(0, 80);
+
+  await publishPublicServicePhoneDirectoryFirestore(clean, true).catch(() => false);
+
+  for (const phone of clean) {
+    if (!isTelefonoServizioId(phone.id)) continue;
+    const pinHash = buildPinResetHash(phone.id, PIN_TELEFONO_SERVIZIO);
+    const ref = doc(db, 'service_phones', phone.id);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          phoneId: phone.id,
+          scope: SERVICE_PHONE_SCOPE,
+          nome: phone.nome.slice(0, 80),
+          sedeId: (phone.sedeId || '').slice(0, 80),
+          sedeNome: (phone.sedeNome || '').slice(0, 120),
+          mezzoId: (phone.mezzoId || '').slice(0, 80),
+          mezzoSigla: (phone.mezzoSigla || '').slice(0, 48),
+          mezzoNome: (phone.mezzoNome || '').slice(0, 120),
+          attivo: phone.attivo !== false,
+          pinHash,
+          verifyingPinHash: '----',
+          online: false,
+          lastHeartbeatMs: 0,
+          gpsLat: 0,
+          gpsLng: 0,
+          gpsAccuracy: 0,
+          gpsSpeed: 0,
+          gpsUpdatedAtMs: 0,
+          gpsOrario: '',
+          activeMissionCopy: {},
+          activeMissionUpdatedAtMs: 0,
+          updatedByUid: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          nome: phone.nome.slice(0, 80),
+          sedeId: (phone.sedeId || '').slice(0, 80),
+          sedeNome: (phone.sedeNome || '').slice(0, 120),
+          mezzoId: (phone.mezzoId || '').slice(0, 80),
+          mezzoSigla: (phone.mezzoSigla || '').slice(0, 48),
+          mezzoNome: (phone.mezzoNome || '').slice(0, 120),
+          attivo: phone.attivo !== false,
+          pinHash,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Non blocca gli altri device
+    }
+  }
+
+  for (const delId of deletedIds) {
+    if (!isTelefonoServizioId(delId)) continue;
+    try {
+      await deleteDoc(doc(db, 'service_phones', delId));
+    } catch {}
+  }
+  return true;
+}
+
+export async function syncServicePhoneMissionCopyFirestore(
+  phones: TelefonoServizioProfile[],
+  missione: any | null,
+  tempi?: any
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return false;
+  const clean = normalizzaListaTelefoniServizio(phones).slice(0, 80);
+  if (clean.length === 0) return true;
+
+  const nowMs = Date.now();
+  const baseCopy = missione ? buildCopiaMissionePerTelefonoServizio(missione, tempi) : null;
+
+  await Promise.all(
+    clean.map(async (phone) => {
+      if (!isTelefonoServizioId(phone.id)) return;
+      const shouldReceive = Boolean(baseCopy && isMissioneVisibileATelefonoServizio(missione, phone));
+      const copyPayload = shouldReceive && baseCopy ? sanitizeForFirestore(baseCopy) : {};
+      const ref = doc(db, 'service_phones', phone.id);
+      try {
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+          const pinHash = buildPinResetHash(phone.id, PIN_TELEFONO_SERVIZIO);
+          await setDoc(ref, {
+            phoneId: phone.id,
+            scope: SERVICE_PHONE_SCOPE,
+            nome: phone.nome.slice(0, 80),
+            sedeId: (phone.sedeId || '').slice(0, 80),
+            sedeNome: (phone.sedeNome || '').slice(0, 120),
+            mezzoId: (phone.mezzoId || '').slice(0, 80),
+            mezzoSigla: (phone.mezzoSigla || '').slice(0, 48),
+            mezzoNome: (phone.mezzoNome || '').slice(0, 120),
+            attivo: phone.attivo !== false,
+            pinHash,
+            verifyingPinHash: '----',
+            online: false,
+            lastHeartbeatMs: 0,
+            gpsLat: 0,
+            gpsLng: 0,
+            gpsAccuracy: 0,
+            gpsSpeed: 0,
+            gpsUpdatedAtMs: 0,
+            gpsOrario: '',
+            activeMissionCopy: copyPayload,
+            activeMissionUpdatedAtMs: nowMs,
+            updatedByUid: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, {
+            activeMissionCopy: copyPayload,
+            activeMissionUpdatedAtMs: nowMs,
+            updatedByUid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {}
+    })
+  );
+  return true;
+}
+
+export async function publishServicePhoneGpsFirestore(params: {
+  phoneId: string;
+  online: boolean;
+  gpsLat: number;
+  gpsLng: number;
+  gpsAccuracy?: number;
+  gpsSpeed?: number;
+  gpsOrario?: string;
+}): Promise<boolean> {
+  const phoneId = String(params.phoneId || '').trim();
+  if (!isTelefonoServizioId(phoneId)) return false;
+
+  const lat = Number(params.gpsLat);
+  const lng = Number(params.gpsLng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return false;
+  }
+
+  const nowMs = Date.now();
+  const verifyingPinHash = buildPinResetHash(phoneId, PIN_TELEFONO_SERVIZIO);
+  const safeAccuracy =
+    typeof params.gpsAccuracy === 'number' && Number.isFinite(params.gpsAccuracy)
+      ? Math.max(0, Math.min(50000, Math.round(params.gpsAccuracy)))
+      : 0;
+  const safeSpeed =
+    typeof params.gpsSpeed === 'number' && Number.isFinite(params.gpsSpeed)
+      ? Math.max(0, Math.min(400, Math.round(params.gpsSpeed * 10) / 10))
+      : 0;
+  const safeOrario = String(
+    params.gpsOrario || new Date(nowMs).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  )
+    .trim()
+    .slice(0, 32);
+
+  try {
+    await updateDoc(doc(db, 'service_phones', phoneId), {
+      online: Boolean(params.online),
+      lastHeartbeatMs: nowMs,
+      gpsLat: Number(lat.toFixed(6)),
+      gpsLng: Number(lng.toFixed(6)),
+      gpsAccuracy: safeAccuracy,
+      gpsSpeed: safeSpeed,
+      gpsUpdatedAtMs: nowMs,
+      gpsOrario: safeOrario,
+      verifyingPinHash,
+      updatedByUid: phoneId,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function listenServicePhoneDeviceFirestore(
+  phoneId: string,
+  onData: (exists: boolean, record: ServicePhoneDeviceRecord | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const cleanId = String(phoneId || '').trim();
+  if (!isTelefonoServizioId(cleanId)) {
+    return () => {};
+  }
+  const path = `service_phones/${cleanId}`;
+  return onSnapshot(
+    doc(db, 'service_phones', cleanId),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(false, null);
+      } else {
+        onData(true, snapshot.data() as ServicePhoneDeviceRecord);
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped: any) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export function listenAllServicePhonesFirestore(
+  onItems: (items: ServicePhoneDeviceRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'service_phones'),
+    where('scope', '==', SERVICE_PHONE_SCOPE)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: ServicePhoneDeviceRecord[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as ServicePhoneDeviceRecord;
+        if (d && isTelefonoServizioId(d.phoneId)) {
+          items.push(d);
+        }
+      });
+      onItems(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'service_phones');
+      } catch (wrapped: any) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
 
 
 

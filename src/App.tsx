@@ -295,15 +295,19 @@ import { useNomiSottosezioniCustom } from './hooks/useNomiDatabase';
 import {
   getMansioniCatalogo,
   getCategorieMansioni,
+  salvaMansioniCatalogo,
+  salvaCategorieMansioni,
   applicaMansioniConfigDaSync,
   RinominaMansioneGlobaleDetail,
 } from './utils/mansioniVolontari';
 import {
   getTipologieMezzoCatalogo,
+  salvaTipologieMezzoCatalogo,
   applicaTipologieMezzoDaSync,
 } from './utils/tipologieMezzo';
 import {
   getTipiTurnoCatalogo,
+  salvaTipiTurnoCatalogo,
   applicaTipiTurnoDaSync,
   aggiornaTurniDopoModificaMansione,
   getRegoleStrumentiPerTurno,
@@ -314,6 +318,28 @@ import {
   getCustomEmojiIcons,
 } from './utils/emojiIconsArchive';
 import { AdminTopNavbar } from './components/admin/AdminTopNavbar';
+import { BarraBackupMacroCategoria } from './components/admin/BarraBackupMacroCategoria';
+import { TerminaleTelefonoServizio } from './components/TerminaleTelefonoServizio';
+import {
+  analizzaFileMacroBackup,
+  buildAndDownloadMacroBackup,
+  getInfoMacroCategoria,
+} from './utils/macroCategoriaBackup';
+import {
+  CopiaMissioneTelefonoServizio,
+  SessioneTelefonoServizio,
+  TELEFONI_SERVIZIO_UPDATED_EVENT,
+  TelefonoServizioGpsState,
+  TelefonoServizioProfile,
+  buildCopiaMissionePerTelefonoServizio,
+  getSessioneTelefonoServizio,
+  getTelefoniServizio,
+  isMissioneVisibileATelefonoServizio,
+  normalizzaListaTelefoniServizio,
+  risolviTelefoniServizioPerMezzo,
+  salvaSessioneTelefonoServizio,
+  salvaTelefoniServizio,
+} from './utils/telefoniServizioStore';
 const SezioneVolontari = lazy(() =>
   import('./components/admin/SezioneVolontari').then(m => ({ default: m.SezioneVolontari }))
 );
@@ -405,7 +431,19 @@ import {
   SollecitoFirmaPinCampaign
 } from './types/adminTypes';
 import { RifornimentoCarburante } from './types/consumiTypes';
-import { creaVoceCostoGestioneDaRifornimento } from './utils/rifornimentiStore';
+import {
+  creaVoceCostoGestioneDaRifornimento,
+  getRifornimentiMezzi,
+  salvaRifornimentiMezzi,
+} from './utils/rifornimentiStore';
+import {
+  getSegnalazioniGuastiMezzi,
+  salvaSegnalazioniGuastiMezzi,
+} from './utils/guastiMezziStore';
+import {
+  getMetodiPagamentoCarburante,
+  salvaMetodiPagamentoCarburante,
+} from './utils/metodiPagamentoCarburanteStore';
 import { CONTATTI_INIZIALI } from './data/contattiMockData';
 import {
   TIMBRATURE_INIZIALI,
@@ -452,6 +490,7 @@ import {
 import {
   getRubricaNumeriUtili,
   getRubricaNumeriUtiliUpdatedAt,
+  salvaRubricaNumeriUtili,
   applicaRubricaNumeriUtiliDaSync,
   sincronizzaRubricaNumeriUtiliDaServer,
 } from './utils/rubricaNumeriUtiliStore';
@@ -746,6 +785,9 @@ interface MissionData {
   // Indirizzamento specifico del servizio a persone scelte (max 3) e presa in carico esclusiva al primo accesso
   destinatariVolontariIds?: string[];
   destinatariVolontariNomi?: string[];
+  // Copia in sola lettura indirizzata ai Telefoni di Servizio (scelti manualmente + abbinati al mezzo)
+  telefoniServizioDestinatariIds?: string[];
+  telefoniServizioDestinatariNomi?: string[];
   volontarioAssegnatoEsclusivoId?: string;
   volontarioAssegnatoEsclusivoNome?: string;
   autonomoVolontario?: boolean;
@@ -4331,6 +4373,31 @@ export default function App() {
 
   // Indirizzamento specifico del servizio a volontari selezionati (max 3)
   const [formDestinatariVolontari, setFormDestinatariVolontari] = useState<string[]>([]);
+  // Telefoni di Servizio (separati dall'Anagrafica Volontari, PIN fisso 0000, sola lettura + GPS + Radio)
+  const [telefoniServizio, setTelefoniServizio] = useState<TelefonoServizioProfile[]>(() => getTelefoniServizio());
+  const telefoniServizioRef = useRef<TelefonoServizioProfile[]>(telefoniServizio);
+  useEffect(() => {
+    telefoniServizioRef.current = telefoniServizio;
+  }, [telefoniServizio]);
+  const [telefoniServizioGps, setTelefoniServizioGps] = useState<Record<string, TelefonoServizioGpsState>>({});
+  const [sessioneTelefonoServizio, setSessioneTelefonoServizio] = useState<SessioneTelefonoServizio | null>(() => getSessioneTelefonoServizio());
+  const sessioneTelefonoServizioRef = useRef<SessioneTelefonoServizio | null>(sessioneTelefonoServizio);
+  useEffect(() => {
+    sessioneTelefonoServizioRef.current = sessioneTelefonoServizio;
+  }, [sessioneTelefonoServizio]);
+  const [copiaMissioneTelefonoServizio, setCopiaMissioneTelefonoServizio] = useState<CopiaMissioneTelefonoServizio | null>(null);
+  const [gpsTelefonoServizio, setGpsTelefonoServizio] = useState<{
+    lat: number;
+    lng: number;
+    accuratezza?: number;
+    orario?: string;
+    attivo: boolean;
+    errore?: string | null;
+  }>({ lat: 44.0354, lng: 10.1419, attivo: false, errore: null });
+  const [formDestinatariTelefoniServizio, setFormDestinatariTelefoniServizio] = useState<string[]>([]);
+  const [formTelefoniServizioModificatiManualmente, setFormTelefoniServizioModificatiManualmente] = useState<boolean>(false);
+  const lastServicePhoneMissionSyncSigRef = useRef<string>('');
+  const lastServicePhoneAlertedCodeRef = useRef<string>('');
   const handleToggleDestinatarioVolontario = (volontarioId: string) => {
     setFormDestinatariVolontari(prev => {
       if (prev.includes(volontarioId)) {
@@ -6258,6 +6325,27 @@ export default function App() {
     return check(utenteCentraleLive) || check(volontarioLoggatoCorrente);
   }, [accountSimulato, utenteCentraleLive, volontarioLoggatoCorrente]);
 
+  // Accesso alla Centrale Operativa (unico requisito per vedere la scheda "Telefoni di Servizio" nel Centro Direttivo ODV)
+  const canAccessCentraleOperativa = useMemo(() => {
+    const check = (u?: {
+      isAdmin?: boolean;
+      pin?: string;
+      profiloCentrale?: boolean;
+      qualifica?: string;
+      macroCategorieAbilitate?: string[];
+      sottosezioniAbilitate?: Record<string, string[]>;
+    } | null) => {
+      if (!u) return false;
+      if (u.isAdmin || u.pin === '4451') return true;
+      if (u.profiloCentrale || isQualificaOperatoreCentrale(u.qualifica)) return true;
+      if (Array.isArray(u.macroCategorieAbilitate) && u.macroCategorieAbilitate.includes('centrale')) return true;
+      if (Array.isArray(u.sottosezioniAbilitate?.centrale) && u.sottosezioniAbilitate.centrale.length > 0) return true;
+      return false;
+    };
+    if (accountSimulato) return check(accountSimulato);
+    return Boolean(isCentraleAdmin || check(utenteCentraleLive) || check(volontarioLoggatoCorrente));
+  }, [accountSimulato, isCentraleAdmin, utenteCentraleLive, volontarioLoggatoCorrente]);
+
   // Accesso esclusivo Amministratore & Presidente (Registro Attività Audit Log e Backup/Ripristino Completo)
   const isAdminOPresidenteDirettivo = useMemo(() => {
     const check = (u?: { isAdmin?: boolean; pin?: string; caricaConsiglioDirettivo?: string; qualifica?: string } | null) => {
@@ -6332,6 +6420,7 @@ export default function App() {
       movimentiMagazzino,
       contatti,
       giornaleBordo,
+      telefoniServizio,
       checklistsCompilate,
       libriSocialiVerbali: getVerbaliOrganiSociali(),
       libriSocialiDelibere: getDelibereSociOdv(),
@@ -6443,6 +6532,11 @@ export default function App() {
         const saved = salvaRichiesteReintegroMagazzino(data.richiesteReintegroMagazzino);
         realtime.syncRichiesteReintegroMagazzino(saved.lista, saved.updatedAt);
       }
+      if (Array.isArray(data.telefoniServizio)) {
+        const savedTel = salvaTelefoniServizio(data.telefoniServizio);
+        setTelefoniServizio(savedTel);
+        realtime.syncTelefoniServizio(savedTel);
+      }
       if (Array.isArray(data.auditLog)) {
         salvaAuditLogEntries(data.auditLog);
       }
@@ -6458,6 +6552,561 @@ export default function App() {
       return { ok: false, message: err?.message || 'Errore durante il ripristino del backup.' };
     }
   };
+
+  // ==================== GESTIONE TELEFONI DI SERVIZIO (SOLA LETTURA • GPS • RADIO • PIN 0000) ====================
+  const handleSalvaTelefoniServizio = useCallback(
+    (nextList: TelefonoServizioProfile[], deletedIds: string[] = []) => {
+      const saved = salvaTelefoniServizio(nextList);
+      setTelefoniServizio(saved);
+      realtime.syncTelefoniServizio(saved, deletedIds);
+      if (missioneRef.current) {
+        realtime.syncServicePhoneMissionCopy(saved, missioneRef.current, tempi);
+      }
+      registraAuditEvento(
+        'sistema',
+        'Aggiornamento Telefoni di Servizio',
+        `Configurati ${saved.length} telefoni di servizio (${saved.filter((t) => t.attivo).length} attivi)${deletedIds.length > 0 ? `, eliminati: ${deletedIds.length}` : ''}`,
+        'importante'
+      );
+    },
+    [registraAuditEvento, tempi]
+  );
+
+  const inviaPingGpsTelefonoServizio = useCallback(
+    (sess: SessioneTelefonoServizio, forceImmediate = false) => {
+      if (!sess?.attivo || typeof navigator === 'undefined' || !navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          const acc = Math.round(pos.coords.accuracy || 0);
+          const spd = typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) ? pos.coords.speed : 0;
+          const ora = formatTimeItaly();
+          setGpsTelefonoServizio({ lat, lng, accuratezza: acc, orario: ora, attivo: true, errore: null });
+          realtime.updateServicePhoneGps(
+            {
+              telefonoId: sess.telefonoId,
+              telefonoNome: sess.nome,
+              sedeNome: sess.sedeNome,
+              mezzoSigla: sess.mezzoSigla,
+              lat,
+              lng,
+              accuratezza: acc,
+              velocita: spd,
+              orario: ora,
+              online: true,
+            },
+            forceImmediate
+          );
+        },
+        (err) => {
+          setGpsTelefonoServizio((prev) => ({
+            ...prev,
+            attivo: false,
+            errore: err?.message || 'Consenti accesso GPS per mantenere la geolocalizzazione sempre attiva.',
+          }));
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
+      );
+    },
+    []
+  );
+
+  const handleSelectTelefonoServizio = useCallback(
+    (telefono: TelefonoServizioProfile) => {
+      const sess: SessioneTelefonoServizio = {
+        attivo: true,
+        telefonoId: telefono.id,
+        nome: telefono.nome,
+        sedeId: telefono.sedeId,
+        sedeNome: telefono.sedeNome,
+        mezzoId: telefono.mezzoId,
+        mezzoSigla: telefono.mezzoSigla,
+        mezzoNome: telefono.mezzoNome,
+        collegatoAlle: formatDateTimeItaly(undefined, false),
+      };
+      salvaSessioneTelefonoServizio(sess);
+      setSessioneTelefonoServizio(sess);
+      setProfiloScelto('volontario');
+      setRuolo('volontario');
+      // Verifica subito se c'è già una missione visibile in copia
+      if (missioneRef.current && isMissioneVisibileATelefonoServizio(missioneRef.current, telefono)) {
+        setCopiaMissioneTelefonoServizio(buildCopiaMissionePerTelefonoServizio(missioneRef.current, tempi));
+      } else {
+        setCopiaMissioneTelefonoServizio(null);
+      }
+      vhfRadioEngine.unlockAudio().catch(() => {});
+      inviaPingGpsTelefonoServizio(sess, true);
+    },
+    [inviaPingGpsTelefonoServizio, tempi]
+  );
+
+  const handleScollegaTelefonoServizio = useCallback(() => {
+    const curr = sessioneTelefonoServizioRef.current;
+    if (curr?.attivo && gpsTelefonoServizio.attivo) {
+      realtime.updateServicePhoneGps(
+        {
+          telefonoId: curr.telefonoId,
+          telefonoNome: curr.nome,
+          sedeNome: curr.sedeNome,
+          mezzoSigla: curr.mezzoSigla,
+          lat: gpsTelefonoServizio.lat,
+          lng: gpsTelefonoServizio.lng,
+          accuratezza: gpsTelefonoServizio.accuratezza,
+          orario: formatTimeItaly(),
+          online: false,
+        },
+        true
+      );
+    }
+    realtime.detachServicePhoneDeviceListener();
+    salvaSessioneTelefonoServizio(null);
+    setSessioneTelefonoServizio(null);
+    setCopiaMissioneTelefonoServizio(null);
+    setProfiloScelto(null);
+  }, [gpsTelefonoServizio]);
+
+  // Effetto ciclo vita Telefono di Servizio: GPS continuo sempre attivo + Wake Lock + listener Firestore copia servizi
+  useEffect(() => {
+    if (!sessioneTelefonoServizio?.attivo) {
+      realtime.detachServicePhoneDeviceListener();
+      return;
+    }
+
+    const sess = sessioneTelefonoServizio;
+    realtime.attachServicePhoneDeviceListener(sess.telefonoId);
+    inviaPingGpsTelefonoServizio(sess, true);
+
+    let watchId: number | null = null;
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          const acc = Math.round(pos.coords.accuracy || 0);
+          const spd = typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) ? pos.coords.speed : 0;
+          const ora = formatTimeItaly();
+          setGpsTelefonoServizio({ lat, lng, accuratezza: acc, orario: ora, attivo: true, errore: null });
+          realtime.updateServicePhoneGps(
+            {
+              telefonoId: sess.telefonoId,
+              telefonoNome: sess.nome,
+              sedeNome: sess.sedeNome,
+              mezzoSigla: sess.mezzoSigla,
+              lat,
+              lng,
+              accuratezza: acc,
+              velocita: spd,
+              orario: ora,
+              online: true,
+            },
+            false
+          );
+        },
+        (err) => {
+          setGpsTelefonoServizio((prev) => ({
+            ...prev,
+            attivo: false,
+            errore: err?.message || 'GPS non disponibile: abilita la localizzazione sul dispositivo.',
+          }));
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 3000 }
+      );
+    }
+
+    // Heartbeat GPS ogni 20 secondi per mantenere sempre aggiornato lo stato online in Centrale
+    const heartbeatTimer = window.setInterval(() => {
+      inviaPingGpsTelefonoServizio(sess, false);
+    }, 20000);
+
+    // Wake Lock schermo per mantenere il GPS attivo quando il telefono è in carica sul mezzo
+    let wakeLockSentinel: any = null;
+    const requestWakeLock = async () => {
+      try {
+        const nav: any = navigator;
+        if (nav?.wakeLock?.request && document.visibilityState === 'visible') {
+          wakeLockSentinel = await nav.wakeLock.request('screen');
+        }
+      } catch {}
+    };
+    requestWakeLock();
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') {
+        requestWakeLock();
+        inviaPingGpsTelefonoServizio(sess, true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    // Ascolto snapshot Firestore del singolo Telefono di Servizio (copia missione + stato attivo)
+    const unsubSnap = realtime.on('SERVICE_PHONE_DEVICE_SNAPSHOT', (snap: any) => {
+      if (!snap || snap.phoneId !== sess.telefonoId) return;
+      if (snap.active === false) {
+        salvaSessioneTelefonoServizio(null);
+        setSessioneTelefonoServizio(null);
+        setCopiaMissioneTelefonoServizio(null);
+        setProfiloScelto(null);
+        return;
+      }
+      const nextCopy = snap.activeMissionCopy && typeof snap.activeMissionCopy === 'object' ? snap.activeMissionCopy : null;
+      setCopiaMissioneTelefonoServizio(nextCopy);
+      if (nextCopy?.codice && !nextCopy.annullata && !nextCopy.completata && lastServicePhoneAlertedCodeRef.current !== nextCopy.codice) {
+        lastServicePhoneAlertedCodeRef.current = nextCopy.codice;
+        soundEngine.playStandardNotificationChime();
+      }
+    });
+
+    return () => {
+      if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+      window.clearInterval(heartbeatTimer);
+      document.removeEventListener('visibilitychange', onVisChange);
+      if (wakeLockSentinel && typeof wakeLockSentinel.release === 'function') {
+        wakeLockSentinel.release().catch(() => {});
+      }
+      unsubSnap();
+    };
+  }, [sessioneTelefonoServizio, inviaPingGpsTelefonoServizio]);
+
+  // Centrale Operativa: sincronizza automaticamente la copia missione su Firestore per i Telefoni di Servizio destinatari
+  useEffect(() => {
+    if (ruolo !== 'admin' || telefoniServizio.length === 0) return;
+    const sig = JSON.stringify({
+      codice: missione?.codice || null,
+      archiviata: Boolean(missione?.archiviata),
+      annullata: Boolean(missione?.annullata),
+      completata: Boolean(missione?.completata),
+      indirizzo: missione?.indirizzo || '',
+      destinazione: missione?.destinazione || '',
+      mezzo: missione?.mezzoAssegnato || '',
+      ids: missione?.telefoniServizioDestinatariIds || null,
+      tempi: tempi || {},
+      phones: telefoniServizio.map((t) => `${t.id}:${t.attivo}:${t.mezzoSigla || ''}`).join('|'),
+    });
+    if (sig === lastServicePhoneMissionSyncSigRef.current) return;
+    lastServicePhoneMissionSyncSigRef.current = sig;
+    realtime.syncServicePhoneMissionCopy(telefoniServizio, missione, tempi);
+  }, [ruolo, missione, tempi, telefoniServizio]);
+
+  // ==================== BACKUP & IMPORT SINGOLA MACRO CATEGORIA (TUTTE LE 10 MACRO CATEGORIE) ====================
+  const handleEsportaBackupMacroCategoria = useCallback(
+    (macroId: MacroCategoriaId): { fileName: string; totalRecords: number } => {
+      const payloadByMacro: Record<MacroCategoriaId, Record<string, any>> = {
+        centrale: {
+          serviziArchivio: archivioPDF,
+          giornaleBordo,
+          telefoniServizio,
+          rubricaNumeriUtili: getRubricaNumeriUtili(),
+        },
+        volontari: {
+          volontari,
+          timbratureVolontari,
+          luoghiTimbratura,
+          catalogoMansioni: getMansioniCatalogo(),
+          categorieMansioni: getCategorieMansioni(),
+        },
+        mezzi: {
+          mezziFlotta,
+          manutenzioniMezzi,
+          magazzinoMezzi,
+          magazzinoParti,
+          checklistsTemplates,
+          checklistsCompilate,
+          tipologieMezzo: getTipologieMezzoCatalogo(),
+          rifornimentiMezzi: getRifornimentiMezzi(),
+          metodiPagamentoCarburante: getMetodiPagamentoCarburante(),
+          segnalazioniGuastiMezzi: getSegnalazioniGuastiMezzi(),
+        },
+        contabilita: {
+          tessereAssociative,
+          noteDiDebito,
+          costiServizio,
+          altreEntrateUscite,
+          costiGestione,
+          ricevuteContabilita,
+        },
+        formazione: {
+          corsiFormazione,
+        },
+        magazzino: {
+          magazzinoVestiario,
+          attrezzatureOperative,
+          movimentiMagazzino,
+          richiesteReintegroMagazzino: getRichiesteReintegroMagazzino(),
+        },
+        sedi: {
+          sediAssociative,
+          luoghiTimbratura,
+        },
+        turni: {
+          turniSedi,
+          tipiTurno: getTipiTurnoCatalogo(),
+        },
+        bacheca: {
+          comunicazioniBacheca,
+        },
+        contatti: {
+          contatti,
+          indirizziCollezionati,
+        },
+      };
+
+      const customTitle = getNomiDatabaseCustom()[macroId] || getInfoMacroCategoria(macroId).titolo;
+      const result = buildAndDownloadMacroBackup(
+        macroId,
+        payloadByMacro[macroId] || {},
+        operatoreAuditNome,
+        customTitle
+      );
+      registraAuditEvento(
+        'backup',
+        `Esportato Backup Categoria "${customTitle}"`,
+        `${result.fileName} (${result.totalRecords} record)`,
+        'importante'
+      );
+      return result;
+    },
+    [
+      archivioPDF,
+      giornaleBordo,
+      telefoniServizio,
+      volontari,
+      timbratureVolontari,
+      luoghiTimbratura,
+      mezziFlotta,
+      manutenzioniMezzi,
+      magazzinoMezzi,
+      magazzinoParti,
+      checklistsTemplates,
+      checklistsCompilate,
+      tessereAssociative,
+      noteDiDebito,
+      costiServizio,
+      altreEntrateUscite,
+      costiGestione,
+      ricevuteContabilita,
+      corsiFormazione,
+      magazzinoVestiario,
+      attrezzatureOperative,
+      movimentiMagazzino,
+      sediAssociative,
+      turniSedi,
+      comunicazioniBacheca,
+      contatti,
+      indirizziCollezionati,
+      operatoreAuditNome,
+      registraAuditEvento,
+    ]
+  );
+
+  const handleAnalizzaBackupMacroCategoria = useCallback(
+    (macroId: MacroCategoriaId, jsonText: string, fileName: string) => {
+      const customTitle = getNomiDatabaseCustom()[macroId] || getInfoMacroCategoria(macroId).titolo;
+      return analizzaFileMacroBackup(macroId, jsonText, fileName, customTitle);
+    },
+    []
+  );
+
+  const handleRipristinaBackupMacroCategoria = useCallback(
+    (macroId: MacroCategoriaId, rawData: Record<string, any>): { ok: boolean; message: string } => {
+      try {
+        if (!rawData || typeof rawData !== 'object') {
+          return { ok: false, message: 'Dati di backup non validi.' };
+        }
+        let restoredKeysCount = 0;
+
+        if (macroId === 'centrale') {
+          if (Array.isArray(rawData.serviziArchivio)) {
+            setArchivioPDF(rawData.serviziArchivio);
+            try { localStorage.setItem('CROCE_ORO_ARCHIVIO_PDF', JSON.stringify(rawData.serviziArchivio)); } catch {}
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.giornaleBordo)) {
+            setGiornaleBordo(rawData.giornaleBordo);
+            try { localStorage.setItem('CROCE_ORO_GIORNALE_BORDO', JSON.stringify(rawData.giornaleBordo)); } catch {}
+            realtime.syncGiornaleBordo(rawData.giornaleBordo);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.telefoniServizio)) {
+            const savedTel = salvaTelefoniServizio(rawData.telefoniServizio);
+            setTelefoniServizio(savedTel);
+            realtime.syncTelefoniServizio(savedTel);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.rubricaNumeriUtili)) {
+            const savedRub = salvaRubricaNumeriUtili(rawData.rubricaNumeriUtili);
+            realtime.syncRubricaNumeriUtili(savedRub);
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'volontari') {
+          if (Array.isArray(rawData.volontari)) {
+            aggiornaVolontari(rawData.volontari);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.timbratureVolontari)) {
+            handleAggiornaTimbrature(rawData.timbratureVolontari);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.luoghiTimbratura)) {
+            handleAggiornaLuoghiTimbratura(rawData.luoghiTimbratura);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.catalogoMansioni) || Array.isArray(rawData.categorieMansioni)) {
+            if (Array.isArray(rawData.catalogoMansioni)) salvaMansioniCatalogo(rawData.catalogoMansioni);
+            if (Array.isArray(rawData.categorieMansioni)) salvaCategorieMansioni(rawData.categorieMansioni);
+            realtime.syncMansioniConfig(getMansioniCatalogo(), getCategorieMansioni(), getCustomEmojiIcons());
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'mezzi') {
+          if (Array.isArray(rawData.mezziFlotta)) {
+            handleAggiornaMezziFlotta(rawData.mezziFlotta);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.manutenzioniMezzi)) {
+            handleAggiornaManutenzioni(rawData.manutenzioniMezzi);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.magazzinoMezzi)) {
+            handleAggiornaMagazzinoMezzi(rawData.magazzinoMezzi);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.magazzinoParti)) {
+            handleAggiornaMagazzinoParti(rawData.magazzinoParti);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.checklistsTemplates)) {
+            handleAggiornaChecklistsTemplates(rawData.checklistsTemplates);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.checklistsCompilate)) {
+            handleAggiornaChecklistsCompilate(rawData.checklistsCompilate);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.tipologieMezzo)) {
+            const savedTipi = salvaTipologieMezzoCatalogo(rawData.tipologieMezzo);
+            realtime.syncTipologieMezzo(savedTipi);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.rifornimentiMezzi)) {
+            const savedRif = salvaRifornimentiMezzi(rawData.rifornimentiMezzi);
+            realtime.syncRifornimentiMezzi(savedRif.lista, savedRif.updatedAt);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.metodiPagamentoCarburante)) {
+            const savedMet = salvaMetodiPagamentoCarburante(rawData.metodiPagamentoCarburante);
+            realtime.syncMetodiPagamentoCarburante(savedMet.lista, savedMet.updatedAt);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.segnalazioniGuastiMezzi)) {
+            const savedGuasti = salvaSegnalazioniGuastiMezzi(rawData.segnalazioniGuastiMezzi);
+            realtime.syncSegnalazioniGuastiMezzi(savedGuasti.lista, savedGuasti.updatedAt);
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'contabilita') {
+          if (Array.isArray(rawData.tessereAssociative)) {
+            handleAggiornaTessere(rawData.tessereAssociative);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.noteDiDebito)) {
+            handleAggiornaNoteDiDebito(rawData.noteDiDebito);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.costiServizio)) {
+            handleAggiornaCostiServizio(rawData.costiServizio);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.altreEntrateUscite)) {
+            handleAggiornaAltreEntrateUscite(rawData.altreEntrateUscite);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.costiGestione)) {
+            handleAggiornaCostiGestione(rawData.costiGestione);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.ricevuteContabilita)) {
+            handleAggiornaRicevuteContabilita(rawData.ricevuteContabilita);
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'formazione') {
+          if (Array.isArray(rawData.corsiFormazione)) {
+            handleAggiornaCorsi(rawData.corsiFormazione);
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'magazzino') {
+          if (Array.isArray(rawData.magazzinoVestiario)) {
+            handleAggiornaMagazzinoVestiario(rawData.magazzinoVestiario);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.attrezzatureOperative)) {
+            handleAggiornaAttrezzature(rawData.attrezzatureOperative);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.movimentiMagazzino)) {
+            handleAggiornaMovimenti(rawData.movimentiMagazzino);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.richiesteReintegroMagazzino)) {
+            const savedReq = salvaRichiesteReintegroMagazzino(rawData.richiesteReintegroMagazzino);
+            realtime.syncRichiesteReintegroMagazzino(savedReq.lista, savedReq.updatedAt);
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'sedi') {
+          if (Array.isArray(rawData.sediAssociative)) {
+            handleAggiornaSedi(rawData.sediAssociative);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.luoghiTimbratura)) {
+            handleAggiornaLuoghiTimbratura(rawData.luoghiTimbratura);
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'turni') {
+          if (Array.isArray(rawData.turniSedi)) {
+            handleAggiornaTurni(rawData.turniSedi);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.tipiTurno)) {
+            const savedTipiTurno = salvaTipiTurnoCatalogo(rawData.tipiTurno);
+            realtime.syncTipiTurno(savedTipiTurno);
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'bacheca') {
+          if (Array.isArray(rawData.comunicazioniBacheca)) {
+            handleAggiornaComunicazioniBacheca(rawData.comunicazioniBacheca);
+            restoredKeysCount++;
+          }
+        } else if (macroId === 'contatti') {
+          if (Array.isArray(rawData.contatti)) {
+            handleAggiornaContatti(rawData.contatti);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.indirizziCollezionati)) {
+            handleAggiornaIndirizziCollezionati(rawData.indirizziCollezionati);
+            restoredKeysCount++;
+          }
+        }
+
+        if (restoredKeysCount === 0) {
+          return { ok: false, message: 'Nessun archivio compatibile trovato nel file di backup.' };
+        }
+
+        const customTitle = getNomiDatabaseCustom()[macroId] || getInfoMacroCategoria(macroId).titolo;
+        registraAuditEvento(
+          'backup',
+          `Importato Backup Categoria "${customTitle}"`,
+          `Ripristinati ${restoredKeysCount} archivi della sola categoria "${customTitle}" da ${operatoreAuditNome}`,
+          'critico'
+        );
+        return {
+          ok: true,
+          message: `Backup della categoria "${customTitle}" importato e sincronizzato su tutti i dispositivi!`,
+        };
+      } catch (err: any) {
+        return { ok: false, message: err?.message || 'Errore durante il ripristino della categoria.' };
+      }
+    },
+    [operatoreAuditNome, registraAuditEvento]
+  );
 
   const handleInviaAvvisoTurniScoperti = async (
     alerts: TurnoScopertoAlert[],
@@ -9902,6 +10551,13 @@ export default function App() {
     setFormKmInizioMezzo(kmAuto !== null ? String(kmAuto) : '');
   }, [mezzoEffettivo, formKmInizioMezzoModificato, getUltimiKmMezzo]);
 
+  // Auto-abbinamento Telefoni di Servizio collegati al mezzo selezionato nel modulo Centrale
+  useEffect(() => {
+    if (formTelefoniServizioModificatiManualmente) return;
+    const autoMatchedIds = risolviTelefoniServizioPerMezzo(telefoniServizio, mezzoEffettivo).map((t) => t.id);
+    setFormDestinatariTelefoniServizio(autoMatchedIds);
+  }, [mezzoEffettivo, telefoniServizio, formTelefoniServizioModificatiManualmente]);
+
   // Stato e monitoraggio Allerte Meteo Istituzionali (CFR Toscana www.cfr.toscana.it) e Segnalazioni Traffico WAZE (www.waze.com)
   const [meteoWazeLive, setMeteoWazeLive] = useState<{
     meteoLivello: string;
@@ -10392,6 +11048,12 @@ export default function App() {
   };
 
   const getLocalPttIdentity = (ctxRole: 'admin' | 'volontario') => {
+    if (ctxRole === 'volontario' && sessioneTelefonoServizioRef.current?.attivo) {
+      return {
+        speakerId: `${pttTabIdRef.current}-tel`,
+        speakerName: `📱 ${sessioneTelefonoServizioRef.current.nome}`,
+      };
+    }
     const adminNome = utenteCentrale?.nome
       ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
       : 'Centrale Operativa';
@@ -10466,7 +11128,9 @@ export default function App() {
     const mittente: 'CENTRALE' | 'BORDO MEZZO' = effectiveRole === 'admin' ? 'CENTRALE' : 'BORDO MEZZO';
     const mittenteNome = effectiveRole === 'admin'
       ? (utenteCentrale?.nome ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim() : 'Centrale Operativa')
-      : (sessioneTurno?.volontarioNome || 'Bordo Mezzo');
+      : (sessioneTelefonoServizioRef.current?.attivo
+          ? `📱 ${sessioneTelefonoServizioRef.current.nome}`
+          : (sessioneTurno?.volontarioNome || 'Bordo Mezzo'));
     const clientMsgId = `rad-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const grpLabel = targetGrp ? ` • GRUPPO: ${targetGrp.name}` : '';
     const testoNotifica = audioClip
@@ -10503,7 +11167,9 @@ export default function App() {
   // Sincronizza identità terminale (volontarioId, ruolo, canale sintonizzato) con WebSocket per isolamento stretto dei gruppi
   useEffect(() => {
     const effectiveVolId =
-      ruolo === 'admin'
+      sessioneTelefonoServizio?.attivo
+        ? sessioneTelefonoServizio.telefonoId
+        : ruolo === 'admin'
         ? (utenteCentrale?.id || 'vol-admin')
         : (sessioneTurno?.volontarioId || '');
     realtime.updateRadioClientIdentity({
@@ -10511,7 +11177,7 @@ export default function App() {
       role: ruolo,
       activeChannelId: selectedRadioChannelId || 'general',
     });
-  }, [ruolo, utenteCentrale?.id, sessioneTurno?.volontarioId, selectedRadioChannelId]);
+  }, [ruolo, utenteCentrale?.id, sessioneTurno?.volontarioId, sessioneTelefonoServizio?.attivo, sessioneTelefonoServizio?.telefonoId, selectedRadioChannelId]);
 
   const handleToggleRadioPttLive = async (nextEnabled: boolean) => {
     await vhfRadioEngine.unlockAudio();
@@ -10813,7 +11479,12 @@ export default function App() {
 
     realtime.startPtt(speakerId, speakerName, ctxRole, {
       channelId: targetChannel,
-      volontarioId: ctxRole === 'admin' ? (utenteCentrale?.id || 'vol-admin') : (sessioneTurno?.volontarioId || ''),
+      volontarioId:
+        ctxRole === 'admin'
+          ? (utenteCentrale?.id || 'vol-admin')
+          : sessioneTelefonoServizioRef.current?.attivo
+          ? sessioneTelefonoServizioRef.current.telefonoId
+          : (sessioneTurno?.volontarioId || ''),
       isEmergency: false,
       groupSnapshot: targetGrpForPtt
         ? {
@@ -11768,6 +12439,20 @@ export default function App() {
             .filter(Boolean)
         : undefined;
 
+      // Telefoni di Servizio destinatari della copia in sola lettura (manuali + auto abbinati al mezzo)
+      const telefoniAutoPerMezzo = risolviTelefoniServizioPerMezzo(telefoniServizio, mezzoEffettivo);
+      const telefoniIdsMerged = Array.from(
+        new Set(
+          formTelefoniServizioModificatiManualmente
+            ? formDestinatariTelefoniServizio
+            : [...formDestinatariTelefoniServizio, ...telefoniAutoPerMezzo.map((t) => t.id)]
+        )
+      ).filter((id) => telefoniServizio.some((t) => t.id === id && t.attivo));
+      const telefoniDestinatariIds = telefoniIdsMerged;
+      const telefoniDestinatariNomi = telefoniIdsMerged
+        .map((id) => telefoniServizio.find((t) => t.id === id)?.nome || id)
+        .filter(Boolean);
+
       const proprietarioImmobilePayload: ProprietarioImmobileData | undefined =
         isVet &&
         formSottoAmbitoVet === 'ASSISTENZA ATTO ESECUTIVO' &&
@@ -11814,6 +12499,8 @@ export default function App() {
         operatoreMittenteNome: utenteCentrale ? `${utenteCentrale.nome} ${utenteCentrale.cognome}`.trim() : 'Centrale Operativa',
         destinatariVolontariIds: destinatariIds,
         destinatariVolontariNomi: destinatariNomi,
+        telefoniServizioDestinatariIds: telefoniDestinatariIds,
+        telefoniServizioDestinatariNomi: telefoniDestinatariNomi.length > 0 ? telefoniDestinatariNomi : undefined,
         volontarioAssegnatoEsclusivoId: undefined,
         volontarioAssegnatoEsclusivoNome: undefined
       };
@@ -11846,6 +12533,9 @@ export default function App() {
       // Invia la scheda a tutti i dispositivi connessi (incluso il telefono del volontario)
       lastLocalDispatchAtRef.current = Date.now();
       realtime.dispatchMission(nuovaMissione, true);
+      if (telefoniServizio.length > 0) {
+        realtime.syncServicePhoneMissionCopy(telefoniServizio, nuovaMissione, {});
+      }
 
       // In Centrale emetti il segnale acustico radio di conferma invio
       playRadioChime();
@@ -11853,6 +12543,8 @@ export default function App() {
       // Riparte da zero per il servizio successivo: azzera selezione manuale e campi
       setMezzoManuale(null);
       setFormDestinatariVolontari([]);
+      setFormDestinatariTelefoniServizio([]);
+      setFormTelefoniServizioModificatiManualmente(false);
       setFormChiamante('');
       setFormTelefono('');
       setFormEnteIstituzionale(null);
@@ -13131,6 +13823,14 @@ KM TOTALI: ${kmTot} KM`;
             return s.sollecitoFirmaPin;
           });
         }
+        if (Array.isArray(s.telefoniServizio)) {
+          const cleanTel = normalizzaListaTelefoniServizio(s.telefoniServizio);
+          setTelefoniServizio(cleanTel);
+          salvaTelefoniServizio(cleanTel, s.telefoniServizioUpdatedAt, { dispatchEvent: false });
+        }
+        if (s.telefoniServizioGps && typeof s.telefoniServizioGps === 'object') {
+          setTelefoniServizioGps((prev) => ({ ...prev, ...s.telefoniServizioGps }));
+        }
         if (Array.isArray(s.mezziFlotta) && s.mezziFlotta.length > 0) {
           const ordinati = [...s.mezziFlotta].sort((a, b) => (a.sigla || '').localeCompare(b.sigla || '', 'it', { numeric: true, sensitivity: 'base' }));
           setMezziFlotta(ordinati);
@@ -13643,6 +14343,61 @@ KM TOTALI: ${kmTot} KM`;
             return s.sollecitoFirmaPin;
           });
         }
+        if (Array.isArray(s.telefoniServizio)) {
+          const cleanTel = normalizzaListaTelefoniServizio(s.telefoniServizio);
+          setTelefoniServizio(cleanTel);
+          salvaTelefoniServizio(cleanTel, s.telefoniServizioUpdatedAt, { dispatchEvent: false });
+        }
+        if (s.telefoniServizioGps && typeof s.telefoniServizioGps === 'object') {
+          setTelefoniServizioGps((prev) => ({ ...prev, ...s.telefoniServizioGps }));
+        }
+        if (sessioneTelefonoServizioRef.current?.attivo) {
+          const telSess = sessioneTelefonoServizioRef.current;
+          const telProfile = telefoniServizioRef.current.find((t) => t.id === telSess.telefonoId) || {
+            id: telSess.telefonoId,
+            mezzoSigla: telSess.mezzoSigla,
+            mezzoNome: telSess.mezzoNome,
+            attivo: true,
+          };
+          if (s.activeMission && isMissioneVisibileATelefonoServizio(s.activeMission, telProfile)) {
+            setCopiaMissioneTelefonoServizio(buildCopiaMissionePerTelefonoServizio(s.activeMission, s.operativeTimes));
+          } else if (!s.activeMission) {
+            setCopiaMissioneTelefonoServizio(null);
+          }
+        }
+      }),
+
+      // Aggiornamenti Telefoni di Servizio & GPS Live (WebSocket + Firestore)
+      realtime.on('TELEFONI_SERVIZIO_UPDATED', (payload: any) => {
+        if (payload && Array.isArray(payload.telefoni)) {
+          const cleanTel = normalizzaListaTelefoniServizio(payload.telefoni);
+          setTelefoniServizio(cleanTel);
+          salvaTelefoniServizio(cleanTel, payload.updatedAt, { dispatchEvent: false });
+          if (sessioneTelefonoServizioRef.current?.attivo) {
+            const found = cleanTel.find((t) => t.id === sessioneTelefonoServizioRef.current?.telefonoId);
+            if (!found || !found.attivo) {
+              salvaSessioneTelefonoServizio(null);
+              setSessioneTelefonoServizio(null);
+              setCopiaMissioneTelefonoServizio(null);
+              setProfiloScelto(null);
+            }
+          }
+        }
+      }),
+
+      realtime.on('SERVICE_PHONES_TELEMETRY_UPDATED', (payload: any) => {
+        if (payload?.telemetryMap && typeof payload.telemetryMap === 'object') {
+          setTelefoniServizioGps((prev) => ({ ...prev, ...payload.telemetryMap }));
+        }
+      }),
+
+      realtime.on('SERVICE_PHONE_GPS_UPDATED', (payload: any) => {
+        if (payload?.telefonoId) {
+          setTelefoniServizioGps((prev) => ({
+            ...prev,
+            [payload.telefonoId]: payload as TelefonoServizioGpsState,
+          }));
+        }
       }),
 
       // Monitoraggio costante connessione (WebSocket o HTTP Polling)
@@ -13686,6 +14441,22 @@ KM TOTALI: ${kmTot} KM`;
         );
 
         setMissione(payload.mission);
+        if (sessioneTelefonoServizioRef.current?.attivo) {
+          const telSess = sessioneTelefonoServizioRef.current;
+          const telProfile = telefoniServizioRef.current.find((t) => t.id === telSess.telefonoId) || {
+            id: telSess.telefonoId,
+            mezzoSigla: telSess.mezzoSigla,
+            mezzoNome: telSess.mezzoNome,
+            attivo: true,
+          };
+          if (isMissioneVisibileATelefonoServizio(payload.mission, telProfile)) {
+            setCopiaMissioneTelefonoServizio(buildCopiaMissionePerTelefonoServizio(payload.mission, {}));
+            if (codMissione && lastServicePhoneAlertedCodeRef.current !== codMissione) {
+              lastServicePhoneAlertedCodeRef.current = codMissione;
+              soundEngine.playStandardNotificationChime();
+            }
+          }
+        }
         if (!isAlreadyHandled) {
           setSchedaCompletataBloccata(false);
           setLetturaConfermata(false);
@@ -16486,6 +17257,56 @@ KM TOTALI: ${kmTot} KM`;
     );
   }
 
+  // Se il dispositivo è collegato come Telefono di Servizio (sola lettura servizi + GPS continuo + Radio completa, PIN fisso 0000)
+  if (sessioneTelefonoServizio?.attivo) {
+    const telPttId = getLocalPttIdentity('volontario');
+    return (
+      <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col">
+        <TerminaleTelefonoServizio
+          sessione={sessioneTelefonoServizio}
+          missioneCopia={copiaMissioneTelefonoServizio}
+          gps={gpsTelefonoServizio}
+          onAggiornaGps={() => inviaPingGpsTelefonoServizio(sessioneTelefonoServizio, true)}
+          onScollega={handleScollegaTelefonoServizio}
+          isPhoneRinging={isPhoneRinging}
+          ringingSource={ringingSource}
+          onArrestaSuoneria={() => arrestaSuoneria(true)}
+          notificheRadio={notificheCentrale}
+          speakerName={telPttId.speakerName}
+          localSpeakerId={telPttId.speakerId}
+          radioPttState={radioPttState}
+          radioGroups={radioGroups}
+          radioEmergency={radioEmergency}
+          selectedRadioChannelId={selectedRadioChannelId}
+          onSelectRadioChannel={setSelectedRadioChannelId}
+          volontariList={volontari}
+          isLocalTransmitting={localPttTransmittingId === telPttId.speakerId && !localPttIsEmergency}
+          txModulationLevel={pttTxLevel}
+          pttStatusMsg={pttFeedbackMsg}
+          onToggleLiveEnabled={handleToggleRadioPttLive}
+          onToggleGroupLive={handleToggleGroupLive}
+          onCreateGroup={handleCreateRadioGroup}
+          onUpdateGroupMembers={handleUpdateRadioGroupMembers}
+          onDeleteGroup={handleDeleteRadioGroup}
+          onPttStart={() => handleStartPtt('volontario', selectedRadioChannelId, false)}
+          onPttStop={() => handleStopPtt('volontario', selectedRadioChannelId)}
+          messaggioRadioInput={messaggioRadioInput}
+          onChangeMessaggioRadioInput={setMessaggioRadioInput}
+          onSendRadioText={() => inviaMessaggioRadio(undefined, undefined, 'volontario')}
+          onSendRadioAudio={(clip) => inviaMessaggioRadio('', clip, 'volontario')}
+          bgRadioArmed={bgRadioStatus.audioArmed}
+          bgPushSubscribed={bgRadioStatus.pushSubscribed}
+          bgPermission={bgRadioStatus.permission}
+          bgInIframe={bgRadioStatus.inIframe}
+          onToggleBgRadio={() => {
+            attivaAscoltoRadioBackground().catch(() => {});
+          }}
+          onTestPushRadio={handleTestPushRadio}
+        />
+      </div>
+    );
+  }
+
   // Se nessun profilo è ancora stato selezionato, mostra la schermata iniziale di scelta ruolo
   if (profiloScelto === null) {
     return (
@@ -16502,6 +17323,8 @@ KM TOTALI: ${kmTot} KM`;
           onApriDatabase={() => setModalDatabaseVolontariAperta(true)}
           infoConnessione={infoConnessione}
           onApriConnessione={() => setModalConnessioneAperta(true)}
+          telefoniServizio={telefoniServizio}
+          onSelectTelefonoServizio={handleSelectTelefonoServizio}
         />
         <DatabaseVolontariModal
           isOpen={modalDatabaseVolontariAperta}
@@ -17319,23 +18142,25 @@ KM TOTALI: ${kmTot} KM`;
                           </button>
                         )}
 
-                        {/* Centro Direttivo ODV & RUNTS (Cruscotto Scadenze, Libri Sociali, Report Ore, Audit Log, Backup) */}
-                        {puoAccedereCentroDirettivo && (
+                        {/* Centro Direttivo ODV & RUNTS (e scheda Telefoni di Servizio per Centrale Operativa) */}
+                        {(puoAccedereCentroDirettivo || canAccessCentraleOperativa) && (
                           <button
                             type="button"
                             onClick={() => {
                               setMenuHeaderAzioniAperto(false);
-                              setTabCentroDirettivo('scadenze');
+                              setTabCentroDirettivo(puoAccedereCentroDirettivo ? 'scadenze' : 'telefoni_servizio');
                               setModalCentroDirettivoAperta(true);
                             }}
                             className="w-full px-2.5 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/50 font-black text-xs flex items-center justify-between gap-2 cursor-pointer"
                           >
                             <span className="flex items-center gap-2 min-w-0">
                               <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
-                              <span className="truncate">Centro Direttivo ODV & RUNTS</span>
+                              <span className="truncate">
+                                {puoAccedereCentroDirettivo ? 'Centro Direttivo ODV & RUNTS' : 'Telefoni di Servizio (Centrale)'}
+                              </span>
                             </span>
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-[9px] font-black uppercase text-amber-300 shrink-0">
-                              ODV
+                              {puoAccedereCentroDirettivo ? 'ODV' : 'TEL'}
                             </span>
                           </button>
                         )}
@@ -17730,11 +18555,11 @@ KM TOTALI: ${kmTot} KM`;
                       </button>
                     )}
 
-                    {puoAccedereCentroDirettivo && (
+                    {(puoAccedereCentroDirettivo || canAccessCentraleOperativa) && (
                       <button
                         type="button"
                         onClick={() => {
-                          setTabCentroDirettivo('scadenze');
+                          setTabCentroDirettivo(puoAccedereCentroDirettivo ? 'scadenze' : 'telefoni_servizio');
                           setModalCentroDirettivoAperta(true);
                         }}
                         className={`px-2 py-1 rounded-lg font-black text-[11px] flex items-center gap-1 cursor-pointer border whitespace-nowrap transition-all ${
@@ -17743,10 +18568,14 @@ KM TOTALI: ${kmTot} KM`;
                             : 'bg-indigo-950/80 hover:bg-indigo-900/80 text-indigo-200 border-indigo-400/60'
                         }`}
                         style={isWeb ? { backgroundColor: '#e0e7ff', color: '#1e1b4b', borderColor: '#6366f1' } : undefined}
-                        title="Centro Direttivo ODV & RUNTS (Cruscotto Scadenze, Libri Sociali, Ore & Certificati, Audit Log, Backup)"
+                        title={
+                          puoAccedereCentroDirettivo
+                            ? 'Centro Direttivo ODV & RUNTS (Cruscotto Scadenze, Libri Sociali, Ore & Certificati, Audit Log, Backup, Telefoni di Servizio)'
+                            : 'Gestione Telefoni di Servizio (Centrale Operativa)'
+                        }
                       >
                         <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        <span>Centro ODV</span>
+                        <span>{puoAccedereCentroDirettivo ? 'Centro ODV' : 'Telefoni Servizio'}</span>
                       </button>
                     )}
 
@@ -17953,6 +18782,21 @@ KM TOTALI: ${kmTot} KM`;
           isPresidente={!!utenteCentrale?.caricaConsiglioDirettivo?.toLowerCase().includes('presidente')}
           isAdmin={isCentraleAdmin}
           allowedSections={sezioniAbilitateUtente}
+        />
+      )}
+
+      {/* BARRA BACKUP & IMPORTAZIONE DEDICATA ALLA SINGOLA MACRO CATEGORIA */}
+      {ruolo === 'admin' && adminSection !== 'dashboard' && (
+        <BarraBackupMacroCategoria
+          macroId={adminSection as MacroCategoriaId}
+          macroTitolo={
+            getNomiDatabaseCustom()[adminSection as MacroCategoriaId] ||
+            getInfoMacroCategoria(adminSection as MacroCategoriaId).titolo
+          }
+          macroIcona={getInfoMacroCategoria(adminSection as MacroCategoriaId).icona}
+          onEsporta={handleEsportaBackupMacroCategoria}
+          onAnalizza={handleAnalizzaBackupMacroCategoria}
+          onRipristina={handleRipristinaBackupMacroCategoria}
         />
       )}
 
@@ -23255,6 +24099,99 @@ KM TOTALI: ${kmTot} KM`;
                   </div>
                 </div>
 
+                {/* Selezione Telefoni di Servizio (Copia in Sola Lettura: Automatico per Mezzo + Scelta Manuale) */}
+                {(() => {
+                  const telefoniAttivi = telefoniServizio.filter((t) => t.attivo);
+                  const autoIds = risolviTelefoniServizioPerMezzo(telefoniAttivi, mezzoEffettivo).map((t) => t.id);
+                  return (
+                    <div className="p-2.5 rounded-xl bg-sky-950/35 border border-sky-500/40 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5">
+                          <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <span className="text-[11px] font-black uppercase text-sky-200">
+                            Copia a Telefoni di Servizio ({formDestinatariTelefoniServizio.length})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {formTelefoniServizioModificatiManualmente && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormTelefoniServizioModificatiManualmente(false);
+                                setFormDestinatariTelefoniServizio(autoIds);
+                              }}
+                              className="text-[10px] font-bold text-sky-300 hover:text-white underline cursor-pointer"
+                            >
+                              Ripristina Auto ({autoIds.length})
+                            </button>
+                          )}
+                          {canAccessCentraleOperativa && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTabCentroDirettivo('telefoni_servizio');
+                                setModalCentroDirettivoAperta(true);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 text-[10px] font-black uppercase cursor-pointer"
+                            >
+                              Gestisci Telefoni
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {telefoniAttivi.length === 0 ? (
+                        <p className="text-[10.5px] text-slate-400">
+                          Nessun Telefono di Servizio attivo configurato. Puoi crearli in <strong>Centro Direttivo ODV → Telefoni Servizio</strong>.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {telefoniAttivi.map((tel) => {
+                            const selected = formDestinatariTelefoniServizio.includes(tel.id);
+                            const isAutoMezzo = autoIds.includes(tel.id);
+                            return (
+                              <button
+                                key={tel.id}
+                                type="button"
+                                onClick={() => {
+                                  setFormTelefoniServizioModificatiManualmente(true);
+                                  setFormDestinatariTelefoniServizio((prev) =>
+                                    prev.includes(tel.id)
+                                      ? prev.filter((id) => id !== tel.id)
+                                      : [...prev, tel.id]
+                                  );
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                                  selected
+                                    ? 'bg-sky-500/25 border-sky-400 text-sky-100 shadow-sm'
+                                    : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                <Smartphone className="w-3 h-3 shrink-0" />
+                                <span>{tel.nome}</span>
+                                {tel.mezzoSigla && (
+                                  <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-slate-950/70 text-amber-300">
+                                    {tel.mezzoSigla}
+                                  </span>
+                                )}
+                                {isAutoMezzo && (
+                                  <span className="text-[9px] font-black uppercase px-1 rounded bg-emerald-500/20 text-emerald-300">
+                                    Auto
+                                  </span>
+                                )}
+                                {selected && <span className="text-sky-300 font-black">✓</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <p className="text-[10px] text-slate-400">
+                        Ricevono una copia in sola lettura (non interferisce con la presa in carico esclusiva del volontario).
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 {/* Pulsante Trasmetti Scheda, Squillo Radio & Condividi Posizione Live */}
                 <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-1">
                   <button
@@ -23640,6 +24577,94 @@ KM TOTALI: ${kmTot} KM`;
               haDichiaratoPartenza={Boolean(tempi.partenza)}
               autoMovimento={Boolean(tempi.partenza && !tempi.sulPosto)}
             />
+
+            {/* Pannello Live GPS Telefoni di Servizio (separato dai volontari loggati/timbrati) */}
+            {telefoniServizio.length > 0 && (
+              <div className="bg-slate-900 border border-sky-500/40 rounded-2xl p-3.5 shadow-xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                  <span className="text-xs font-black uppercase text-sky-300 flex items-center gap-1.5">
+                    <Smartphone className="w-4 h-4 text-sky-400" />
+                    <span>Telefoni di Servizio • GPS Live ({telefoniServizio.filter((t) => t.attivo).length} attivi)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTabCentroDirettivo('telefoni_servizio');
+                      setModalCentroDirettivoAperta(true);
+                    }}
+                    className="text-[10px] font-black uppercase px-2 py-0.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 cursor-pointer"
+                  >
+                    Configura
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {telefoniServizio
+                    .filter((t) => t.attivo)
+                    .map((tel) => {
+                      const gps = telefoniServizioGps[tel.id];
+                      const hasCoords = Boolean(gps && Number.isFinite(gps.lat) && Number.isFinite(gps.lng));
+                      const isLive = Boolean(
+                        hasCoords && gps.online && Date.now() - (gps.updatedAtMs || 0) < 10 * 60 * 1000
+                      );
+                      return (
+                        <div
+                          key={tel.id}
+                          className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col justify-between gap-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black text-white truncate">{tel.nome}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-black uppercase inline-flex items-center gap-1 shrink-0 ${
+                                isLive
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                  : 'bg-slate-800 text-slate-400'
+                              }`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full ${isLive ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+                              {isLive ? 'GPS Live' : 'Offline'}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1 text-[10px] text-slate-400">
+                            {tel.mezzoSigla && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold">
+                                Mezzo {tel.mezzoSigla}
+                              </span>
+                            )}
+                            {tel.sedeNome && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                                {tel.sedeNome}
+                              </span>
+                            )}
+                          </div>
+
+                          {hasCoords ? (
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[10px]">
+                              <span className="font-mono text-sky-300 truncate">
+                                {gps.lat.toFixed(5)}, {gps.lng.toFixed(5)}
+                                {gps.orario ? ` • ${gps.orario}` : ''}
+                              </span>
+                              <a
+                                href={`https://www.google.com/maps/search/?api=1&query=${gps.lat},${gps.lng}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-emerald-300 font-black uppercase hover:underline shrink-0"
+                              >
+                                Mappa
+                              </a>
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-slate-500 italic pt-0.5">
+                              In attesa di connessione GPS dal dispositivo...
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
 
             {/* Centro Notifiche Radio, Messaggi Audio e Ricetrasmittente Diretta VHF/UHF */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
@@ -27559,9 +28584,9 @@ KM TOTALI: ${kmTot} KM`;
       )}
 
       {/* ------------------------------------------------------------- */}
-      {/* CENTRO DIRETTIVO ODV & RUNTS (SCADENZE, LIBRI SOCIALI, ORE, AUDIT, BACKUP) */}
+      {/* CENTRO DIRETTIVO ODV & RUNTS (SCADENZE, LIBRI SOCIALI, ORE, AUDIT, BACKUP, TELEFONI DI SERVIZIO) */}
       {/* ------------------------------------------------------------- */}
-      {modalCentroDirettivoAperta && puoAccedereCentroDirettivo && (
+      {modalCentroDirettivoAperta && (puoAccedereCentroDirettivo || canAccessCentraleOperativa) && (
         <Suspense fallback={<LazyViewFallback label="Caricamento Centro Direttivo ODV..." />}>
           <ModalCentroDirettivoOdv
             isOpen={modalCentroDirettivoAperta}
@@ -27570,8 +28595,14 @@ KM TOTALI: ${kmTot} KM`;
             operatoreCorrente={operatoreAuditNome}
             canAccessAdminOrPresident={isAdminOPresidenteDirettivo}
             isDirettivoOAdmin={puoAccedereCentroDirettivo}
+            canAccessDirettivoOdv={puoAccedereCentroDirettivo}
+            canAccessCentraleOperativa={canAccessCentraleOperativa}
             volontari={volontari}
             mezziFlotta={mezziFlotta}
+            sediAssociative={sediAssociative}
+            telefoniServizio={telefoniServizio}
+            telefoniServizioGps={telefoniServizioGps}
+            onSalvaTelefoniServizio={handleSalvaTelefoniServizio}
             manutenzioni={manutenzioniMezzi}
             turni={turniSedi}
             timbrature={timbratureVolontari}

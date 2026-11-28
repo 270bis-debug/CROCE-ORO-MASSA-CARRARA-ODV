@@ -1311,6 +1311,169 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PublicServicePhoneDirectory": {
+      "title": "PublicServicePhoneDirectory",
+      "description": "Zero-PII published catalog of active Service Phone profiles (single document directory_v1) allowing dedicated Service Phone devices to log in with fixed PIN 0000 without touching the Volunteer Registry.",
+      "type": "object",
+      "properties": {
+        "docId": {
+          "type": "string",
+          "enum": ["directory_v1"],
+          "minLength": 12,
+          "maxLength": 12
+        },
+        "version": {
+          "type": "number"
+        },
+        "phones": {
+          "type": "array",
+          "description": "Bounded list (max 80) of zero-PII Service Phone descriptors (id, nome, sedeId, sedeNome, mezzoId, mezzoSigla, mezzoNome, attivo, updatedAt)"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["docId", "version", "phones", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "ServicePhoneDevice": {
+      "title": "ServicePhoneDevice",
+      "description": "Dedicated Service Phone live telemetry (continuous GPS, online heartbeat), fixed-PIN hash verification, and Centrale-managed read-only active mission copy.",
+      "type": "object",
+      "properties": {
+        "phoneId": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 96,
+          "pattern": "^tel-srv-[a-zA-Z0-9_\\-]+$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["croce_oro_service_phone"]
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "sedeId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "sedeNome": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "mezzoId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "mezzoSigla": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "mezzoNome": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "attivo": {
+          "type": "boolean"
+        },
+        "pinHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "verifyingPinHash": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "lastHeartbeatMs": {
+          "type": "number"
+        },
+        "gpsLat": {
+          "type": "number"
+        },
+        "gpsLng": {
+          "type": "number"
+        },
+        "gpsAccuracy": {
+          "type": "number"
+        },
+        "gpsSpeed": {
+          "type": "number"
+        },
+        "gpsUpdatedAtMs": {
+          "type": "number"
+        },
+        "gpsOrario": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "activeMissionCopy": {
+          "type": "object",
+          "description": "Read-only mission copy written exclusively by verified Centrale Operativa operators"
+        },
+        "activeMissionUpdatedAtMs": {
+          "type": "number"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "phoneId",
+        "scope",
+        "nome",
+        "sedeId",
+        "sedeNome",
+        "mezzoId",
+        "mezzoSigla",
+        "mezzoNome",
+        "attivo",
+        "pinHash",
+        "verifyingPinHash",
+        "online",
+        "lastHeartbeatMs",
+        "gpsLat",
+        "gpsLng",
+        "gpsAccuracy",
+        "gpsSpeed",
+        "gpsUpdatedAtMs",
+        "gpsOrario",
+        "activeMissionCopy",
+        "activeMissionUpdatedAtMs",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1389,6 +1552,14 @@
     "/bacheca_media/{postId}": {
       "schema": { "$ref": "#/entities/BachecaMedia" },
       "description": "Per-post image and protected document attachment storage loaded on demand by volunteer smartphones via exact postId get."
+    },
+    "/public_service_phones/{docId}": {
+      "schema": { "$ref": "#/entities/PublicServicePhoneDirectory" },
+      "description": "Zero-PII Service Phone login directory (single document directory_v1) separated from the Volunteer Registry."
+    },
+    "/service_phones/{phoneId}": {
+      "schema": { "$ref": "#/entities/ServicePhoneDevice" },
+      "description": "Per-device live GPS telemetry, fixed-PIN hash verification, and Centrale-managed read-only active mission copy for dedicated Service Phones."
     }
   }
 }

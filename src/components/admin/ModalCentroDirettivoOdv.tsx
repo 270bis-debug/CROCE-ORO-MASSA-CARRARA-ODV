@@ -26,8 +26,20 @@ import {
   ClipboardCheck,
   Vote,
   Library,
+  Smartphone,
+  Lock,
+  MapPin,
+  Edit2,
+  Building2,
+  Power,
 } from 'lucide-react';
 import { Volontario } from '../DatabaseVolontariModal';
+import {
+  PIN_TELEFONO_SERVIZIO,
+  TelefonoServizioGpsState,
+  TelefonoServizioProfile,
+  generaIdTelefonoServizio,
+} from '../../utils/telefoniServizioStore';
 import {
   CorsoFormazione,
   InterventoManutenzione,
@@ -102,7 +114,8 @@ export type TabCentroDirettivo =
   | 'report_ore'
   | 'statistiche'
   | 'audit_log'
-  | 'backup';
+  | 'backup'
+  | 'telefoni_servizio';
 
 export interface BackupPreviewInfo {
   fileName: string;
@@ -133,8 +146,14 @@ interface ModalCentroDirettivoOdvProps {
   operatoreCorrente: string;
   canAccessAdminOrPresident: boolean;
   isDirettivoOAdmin?: boolean;
+  canAccessDirettivoOdv?: boolean;
+  canAccessCentraleOperativa?: boolean;
   volontari: Volontario[];
   mezziFlotta: MezzoFlotta[];
+  sediAssociative?: Array<{ id: string; nome?: string; denominazione?: string; citta?: string; comune?: string }>;
+  telefoniServizio?: TelefonoServizioProfile[];
+  telefoniServizioGps?: Record<string, TelefonoServizioGpsState>;
+  onSalvaTelefoniServizio?: (lista: TelefonoServizioProfile[], deletedIds?: string[]) => void;
   manutenzioni?: InterventoManutenzione[];
   rifornimenti?: RifornimentoCarburante[];
   turni: TurnoSedeOperativa[];
@@ -170,8 +189,14 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
   operatoreCorrente,
   canAccessAdminOrPresident,
   isDirettivoOAdmin = false,
+  canAccessDirettivoOdv = true,
+  canAccessCentraleOperativa = false,
   volontari,
   mezziFlotta,
+  sediAssociative = [],
+  telefoniServizio = [],
+  telefoniServizioGps = {},
+  onSalvaTelefoniServizio,
   manutenzioni = [],
   rifornimenti: rifornimentiProp,
   turni,
@@ -190,11 +215,33 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
 }) => {
   const [tab, setTab] = useState<TabCentroDirettivo>(initialTab);
   const [feedback, setFeedback] = useState<{ tipo: 'ok' | 'err'; testo: string } | null>(null);
-  const canViewStatisticheDirettivo = Boolean(isDirettivoOAdmin || canAccessAdminOrPresident);
+  const canViewStatisticheDirettivo = Boolean(canAccessDirettivoOdv && (isDirettivoOAdmin || canAccessAdminOrPresident));
+
+  // Stato form scheda Telefoni di Servizio (solo Centrale Operativa)
+  const [telEditingId, setTelEditingId] = useState<string | null>(null);
+  const [telNome, setTelNome] = useState('');
+  const [telSedeId, setTelSedeId] = useState('');
+  const [telMezzoId, setTelMezzoId] = useState('');
+  const [telNote, setTelNote] = useState('');
+  const [telAttivo, setTelAttivo] = useState(true);
+  const [telDeleteConfirmId, setTelDeleteConfirmId] = useState<string | null>(null);
+
+  const resetFormTelefono = () => {
+    setTelEditingId(null);
+    setTelNome('');
+    setTelSedeId('');
+    setTelMezzoId('');
+    setTelNote('');
+    setTelAttivo(true);
+  };
 
   useEffect(() => {
     if (isOpen) {
-      if ((initialTab === 'audit_log' || initialTab === 'backup') && !canAccessAdminOrPresident) {
+      if (!canAccessDirettivoOdv && canAccessCentraleOperativa) {
+        setTab('telefoni_servizio');
+      } else if (initialTab === 'telefoni_servizio' && !canAccessCentraleOperativa) {
+        setTab('scadenze');
+      } else if ((initialTab === 'audit_log' || initialTab === 'backup') && !canAccessAdminOrPresident) {
         setTab('scadenze');
       } else if (initialTab === 'statistiche' && !canViewStatisticheDirettivo) {
         setTab('scadenze');
@@ -202,7 +249,7 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
         setTab(initialTab);
       }
     }
-  }, [isOpen, initialTab, canAccessAdminOrPresident, canViewStatisticheDirettivo]);
+  }, [isOpen, initialTab, canAccessAdminOrPresident, canViewStatisticheDirettivo, canAccessDirettivoOdv, canAccessCentraleOperativa]);
 
   const mostraFeedback = (tipo: 'ok' | 'err', testo: string) => {
     setFeedback({ tipo, testo });
@@ -661,45 +708,51 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
         {/* Corpo interamente scorrevole su Android/mobile (niente meta fissa ingombrante) */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-4">
           {/* Barra Navigazione stile Database (grid multi-colonna, tutto visibile senza tagli) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
-            <button
-              type="button"
-              onClick={() => setTab('scadenze')}
-              className={`px-2.5 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer ${
-                tab === 'scadenze'
-                  ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/25'
-                  : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
-              }`}
-            >
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">1. Scadenze ({countRossi + countGialli})</span>
-            </button>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
+            {canAccessDirettivoOdv && (
+              <button
+                type="button"
+                onClick={() => setTab('scadenze')}
+                className={`px-2.5 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer ${
+                  tab === 'scadenze'
+                    ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/25'
+                    : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">1. Scadenze ({countRossi + countGialli})</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setTab('libri_sociali')}
-              className={`px-2.5 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer ${
-                tab === 'libri_sociali'
-                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/25'
-                  : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">2. Libri &amp; RUNTS</span>
-            </button>
+            {canAccessDirettivoOdv && (
+              <button
+                type="button"
+                onClick={() => setTab('libri_sociali')}
+                className={`px-2.5 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer ${
+                  tab === 'libri_sociali'
+                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/25'
+                    : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">2. Libri &amp; RUNTS</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setTab('report_ore')}
-              className={`px-2.5 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer ${
-                tab === 'report_ore'
-                  ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25'
-                  : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
-              }`}
-            >
-              <Award className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">3. Ore &amp; Certificati</span>
-            </button>
+            {canAccessDirettivoOdv && (
+              <button
+                type="button"
+                onClick={() => setTab('report_ore')}
+                className={`px-2.5 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer ${
+                  tab === 'report_ore'
+                    ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25'
+                    : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">3. Ore &amp; Certificati</span>
+              </button>
+            )}
 
             {canViewStatisticheDirettivo && (
               <button
@@ -716,7 +769,7 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
               </button>
             )}
 
-            {canAccessAdminOrPresident && (
+            {canAccessDirettivoOdv && canAccessAdminOrPresident && (
               <button
                 type="button"
                 onClick={() => setTab('audit_log')}
@@ -731,7 +784,7 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
               </button>
             )}
 
-            {canAccessAdminOrPresident && (
+            {canAccessDirettivoOdv && canAccessAdminOrPresident && (
               <button
                 type="button"
                 onClick={() => setTab('backup')}
@@ -743,6 +796,21 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
               >
                 <Database className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">6. Backup</span>
+              </button>
+            )}
+
+            {canAccessCentraleOperativa && (
+              <button
+                type="button"
+                onClick={() => setTab('telefoni_servizio')}
+                className={`px-2.5 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer ${
+                  tab === 'telefoni_servizio'
+                    ? 'bg-sky-500 text-slate-950 shadow-lg shadow-sky-500/25'
+                    : 'bg-slate-900 text-sky-300 hover:text-white border border-sky-500/40'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Telefoni Servizio ({telefoniServizio.length})</span>
               </button>
             )}
           </div>
@@ -2195,6 +2263,396 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
                     </div>
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB 7: TELEFONI DI SERVIZIO (SOLO CENTRALE OPERATIVA) ==================== */}
+          {tab === 'telefoni_servizio' && canAccessCentraleOperativa && (
+            <div className="space-y-4">
+              {/* Banner Informativo */}
+              <div className="p-3.5 sm:p-4 rounded-2xl bg-sky-950/50 border border-sky-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sky-300 font-black text-xs sm:text-sm uppercase">
+                    <Smartphone className="w-4 h-4 shrink-0" />
+                    <span>Gestione Telefoni di Servizio (Sola Lettura • GPS Continuo • Radio)</span>
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-300 leading-relaxed">
+                    Questi dispositivi sono <strong>completamente separati dall'Anagrafica Volontari</strong>: non compaiono nei soci/volontari, nei turni o nelle timbrature. Ricevono solo una copia in sola lettura dei servizi (selezionati manualmente o abbinati automaticamente al mezzo), trasmettono sempre la posizione GPS live e hanno accesso alla Radio completa.
+                  </p>
+                </div>
+                <div className="shrink-0 px-3 py-2 rounded-xl bg-slate-900/90 border border-amber-500/40 text-center">
+                  <div className="text-[10px] uppercase font-bold text-slate-400 flex items-center justify-center gap-1">
+                    <Lock className="w-3 h-3 text-amber-400" />
+                    PIN Fisso Obbligatorio
+                  </div>
+                  <div className="text-base font-mono font-black tracking-[0.25em] text-amber-300 mt-0.5">
+                    {PIN_TELEFONO_SERVIZIO}
+                  </div>
+                  <div className="text-[9px] text-slate-400">Non modificabile</div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Form Creazione / Modifica */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!onSalvaTelefoniServizio) return;
+                    const nomePulito = telNome.trim();
+                    if (!nomePulito) {
+                      mostraFeedback('err', 'Inserisci un nome identificativo per il Telefono di Servizio.');
+                      return;
+                    }
+                    const sedeObj = sediAssociative.find((s) => s.id === telSedeId);
+                    const sedeLabel = sedeObj
+                      ? String(sedeObj.nome || sedeObj.denominazione || sedeObj.citta || sedeObj.comune || '').trim()
+                      : undefined;
+                    const mezzoObj = mezziFlotta.find((m) => m.id === telMezzoId);
+                    const mezzoSigla = mezzoObj ? String(mezzoObj.sigla || '').trim() : undefined;
+                    const mezzoNome = mezzoObj
+                      ? `${mezzoObj.sigla || ''}${mezzoObj.modello ? ` - ${mezzoObj.modello}` : ''}`.trim()
+                      : undefined;
+
+                    const nowMs = Date.now();
+                    if (telEditingId) {
+                      const updatedList = telefoniServizio.map((t) =>
+                        t.id === telEditingId
+                          ? {
+                              ...t,
+                              nome: nomePulito,
+                              sedeId: sedeObj?.id || undefined,
+                              sedeNome: sedeLabel || undefined,
+                              mezzoId: mezzoObj?.id || undefined,
+                              mezzoSigla: mezzoSigla || undefined,
+                              mezzoNome: mezzoNome || undefined,
+                              note: telNote.trim() || undefined,
+                              attivo: telAttivo,
+                              pin: PIN_TELEFONO_SERVIZIO,
+                              updatedAt: nowMs,
+                            }
+                          : t
+                      );
+                      onSalvaTelefoniServizio(updatedList);
+                      mostraFeedback('ok', `Telefono di Servizio "${nomePulito}" aggiornato e sincronizzato.`);
+                    } else {
+                      const nuovo: TelefonoServizioProfile = {
+                        id: generaIdTelefonoServizio(),
+                        nome: nomePulito,
+                        ...(sedeObj?.id ? { sedeId: sedeObj.id } : {}),
+                        ...(sedeLabel ? { sedeNome: sedeLabel } : {}),
+                        ...(mezzoObj?.id ? { mezzoId: mezzoObj.id } : {}),
+                        ...(mezzoSigla ? { mezzoSigla } : {}),
+                        ...(mezzoNome ? { mezzoNome } : {}),
+                        ...(telNote.trim() ? { note: telNote.trim() } : {}),
+                        attivo: telAttivo,
+                        pin: PIN_TELEFONO_SERVIZIO,
+                        creatoDa: operatoreCorrente,
+                        createdAt: formatDateTimeItaly(undefined, false),
+                        updatedAt: nowMs,
+                      };
+                      onSalvaTelefoniServizio([...telefoniServizio, nuovo]);
+                      mostraFeedback('ok', `Telefono di Servizio "${nomePulito}" creato con PIN fisso 0000.`);
+                    }
+                    resetFormTelefono();
+                  }}
+                  className="lg:col-span-5 p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3 h-fit"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                    <h3 className="text-xs font-black uppercase text-sky-300 flex items-center gap-1.5">
+                      <Plus className="w-4 h-4" />
+                      {telEditingId ? 'Modifica Telefono di Servizio' : 'Nuovo Telefono di Servizio'}
+                    </h3>
+                    {telEditingId && (
+                      <button
+                        type="button"
+                        onClick={resetFormTelefono}
+                        className="text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        Annulla modifica
+                      </button>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      Nome Dispositivo *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={telNome}
+                      onChange={(e) => setTelNome(e.target.value)}
+                      placeholder="Es. Telefono Bordo T4606 oppure Telefono Sede Massa"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1 flex items-center gap-1">
+                      <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Sede Operativa (opzionale)</span>
+                    </label>
+                    <select
+                      value={telSedeId}
+                      onChange={(e) => setTelSedeId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="">— Nessuna sede specifica —</option>
+                      {sediAssociative.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.nome || s.denominazione || s.citta || s.comune || s.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1 flex items-center gap-1">
+                      <Truck className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Mezzo Abbinato (opzionale • Invio automatico copia)</span>
+                    </label>
+                    <select
+                      value={telMezzoId}
+                      onChange={(e) => setTelMezzoId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="">— Nessun mezzo abbinato (solo invio manuale) —</option>
+                      {mezziFlotta.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.sigla} {m.modello ? `- ${m.modello}` : ''} {m.targa ? `(${m.targa})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Se abbini un mezzo, quando la Centrale assegna un servizio a quel mezzo la copia verrà inviata automaticamente anche a questo telefono.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      Note dispositivo (opzionale)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={250}
+                      value={telNote}
+                      onChange={(e) => setTelNote(e.target.value)}
+                      placeholder="Es. SIM aziendale, custodia gialla su cruscotto"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <div className="text-[10px] text-slate-400 font-bold uppercase flex items-center gap-1">
+                        <Lock className="w-3 h-3 text-amber-400" />
+                        PIN Preimpostato
+                      </div>
+                      <div className="text-xs font-mono font-black text-amber-300 mt-0.5">
+                        {PIN_TELEFONO_SERVIZIO} (fisso)
+                      </div>
+                    </div>
+
+                    <label className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-[11px] font-bold text-slate-200">Attivo</span>
+                      <input
+                        type="checkbox"
+                        checked={telAttivo}
+                        onChange={(e) => setTelAttivo(e.target.checked)}
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                    </label>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow cursor-pointer active:scale-[0.99] transition-all"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>{telEditingId ? 'Salva Modifiche Dispositivo' : 'Crea Profilo Telefono di Servizio'}</span>
+                  </button>
+                </form>
+
+                {/* Elenco Telefoni Configurati */}
+                <div className="lg:col-span-7 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-black uppercase text-slate-300">
+                      Dispositivi Configurati ({telefoniServizio.length})
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      Attivi: <strong className="text-emerald-400">{telefoniServizio.filter((t) => t.attivo).length}</strong>
+                    </span>
+                  </div>
+
+                  {telefoniServizio.length === 0 ? (
+                    <div className="p-6 rounded-2xl bg-slate-900/70 border border-dashed border-slate-700 text-center space-y-1.5">
+                      <Smartphone className="w-7 h-7 text-slate-500 mx-auto" />
+                      <div className="text-xs font-bold text-slate-300">
+                        Nessun Telefono di Servizio configurato
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Crea il primo profilo usando il modulo a sinistra: potrai collegarlo con PIN fisso 0000 dalla schermata iniziale.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {telefoniServizio.map((tel) => {
+                        const gps = telefoniServizioGps[tel.id];
+                        const isOnlineGps = Boolean(
+                          gps && gps.online && Date.now() - (gps.updatedAtMs || 0) < 10 * 60 * 1000
+                        );
+                        return (
+                          <div
+                            key={tel.id}
+                            className={`p-3.5 rounded-2xl border transition-all ${
+                              tel.attivo
+                                ? 'bg-slate-900 border-slate-700/80'
+                                : 'bg-slate-950/60 border-slate-800/70 opacity-70'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2 flex-wrap">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-black text-white">{tel.nome}</span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                                      tel.attivo
+                                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                        : 'bg-slate-800 text-slate-400 border border-slate-700'
+                                    }`}
+                                  >
+                                    {tel.attivo ? 'Attivo' : 'Disattivato'}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                    PIN {PIN_TELEFONO_SERVIZIO}
+                                  </span>
+                                  {isOnlineGps && (
+                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-sky-500/20 text-sky-300 border border-sky-500/40 inline-flex items-center gap-1">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                      GPS Live
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
+                                  {tel.sedeNome && (
+                                    <span className="px-2 py-0.5 rounded-lg bg-slate-800 text-slate-200 inline-flex items-center gap-1">
+                                      <Building2 className="w-3 h-3 text-slate-400" />
+                                      {tel.sedeNome}
+                                    </span>
+                                  )}
+                                  {tel.mezzoSigla && (
+                                    <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 inline-flex items-center gap-1 font-bold">
+                                      <Truck className="w-3 h-3 text-amber-400" />
+                                      Auto su Mezzo: {tel.mezzoNome || tel.mezzoSigla}
+                                    </span>
+                                  )}
+                                  {!tel.mezzoSigla && (
+                                    <span className="px-2 py-0.5 rounded-lg bg-slate-800/70 text-slate-400">
+                                      Solo invio manuale dalla Centrale
+                                    </span>
+                                  )}
+                                </div>
+
+                                {tel.note && (
+                                  <p className="text-[11px] text-slate-400 mt-1">{tel.note}</p>
+                                )}
+
+                                {gps && Number.isFinite(gps.lat) && Number.isFinite(gps.lng) && (
+                                  <div className="mt-2 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                                    <span className="text-sky-300 font-mono flex items-center gap-1.5">
+                                      <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                      {gps.lat.toFixed(5)}, {gps.lng.toFixed(5)}
+                                      {gps.orario ? ` • ${gps.orario}` : ''}
+                                    </span>
+                                    <a
+                                      href={`https://www.google.com/maps/search/?api=1&query=${gps.lat},${gps.lng}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-[10px] font-black uppercase text-emerald-300 hover:underline"
+                                    >
+                                      Apri Mappa
+                                    </a>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTelEditingId(tel.id);
+                                    setTelNome(tel.nome);
+                                    setTelSedeId(tel.sedeId || '');
+                                    setTelMezzoId(tel.mezzoId || '');
+                                    setTelNote(tel.note || '');
+                                    setTelAttivo(tel.attivo);
+                                    setTelDeleteConfirmId(null);
+                                  }}
+                                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+                                  title="Modifica dispositivo"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!onSalvaTelefoniServizio) return;
+                                    const updated = telefoniServizio.map((item) =>
+                                      item.id === tel.id
+                                        ? { ...item, attivo: !item.attivo, updatedAt: Date.now() }
+                                        : item
+                                    );
+                                    onSalvaTelefoniServizio(updated);
+                                    mostraFeedback(
+                                      'ok',
+                                      `Dispositivo "${tel.nome}" ${tel.attivo ? 'disattivato' : 'riattivato'}.`
+                                    );
+                                  }}
+                                  className={`p-2 rounded-xl cursor-pointer ${
+                                    tel.attivo
+                                      ? 'bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-300 border border-emerald-500/40'
+                                      : 'bg-slate-800 hover:bg-slate-700 text-slate-400'
+                                  }`}
+                                  title={tel.attivo ? 'Disattiva dispositivo' : 'Riattiva dispositivo'}
+                                >
+                                  <Power className="w-3.5 h-3.5" />
+                                </button>
+                                {telDeleteConfirmId === tel.id ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!onSalvaTelefoniServizio) return;
+                                      const next = telefoniServizio.filter((item) => item.id !== tel.id);
+                                      onSalvaTelefoniServizio(next, [tel.id]);
+                                      if (telEditingId === tel.id) resetFormTelefono();
+                                      setTelDeleteConfirmId(null);
+                                      mostraFeedback('ok', `Telefono di Servizio "${tel.nome}" eliminato.`);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-[10px] uppercase cursor-pointer"
+                                  >
+                                    Conferma
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setTelDeleteConfirmId(tel.id)}
+                                    className="p-2 rounded-xl bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-500/30 cursor-pointer"
+                                    title="Elimina dispositivo"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}
