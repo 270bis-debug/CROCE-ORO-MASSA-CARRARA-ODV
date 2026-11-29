@@ -594,7 +594,7 @@ export function generaDocumentoPDF(data: ReportDataPDF): jsPDF {
   const effAnimaleTipo = isVet ? (data.tipoAnimale || data.datiDestinazione?.animale?.tipo) : undefined;
   const isProtezioneCivile = Boolean(
     (data.ambito && data.ambito.toUpperCase().includes('PROTEZIONE CIVILE')) ||
-      (data.codice && (data.codice.includes('-PC-') || data.codice.includes('-PC_')))
+      (data.codice && (data.codice.toUpperCase().includes('-PC-') || data.codice.toUpperCase().includes('-PC_') || data.codice.toUpperCase().includes('PC-AUT')))
   );
   const showPcRow = isProtezioneCivile || Boolean(data.numeroSegreteriaSoupRt || data.allertaMeteo);
 

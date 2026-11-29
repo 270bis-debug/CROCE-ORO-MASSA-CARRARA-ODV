@@ -319,6 +319,15 @@ import {
 } from './utils/emojiIconsArchive';
 import { AdminTopNavbar } from './components/admin/AdminTopNavbar';
 import { BarraBackupMacroCategoria } from './components/admin/BarraBackupMacroCategoria';
+import { SezioneImpostazioniMacroCategoria } from './components/admin/SezioneImpostazioniMacroCategoria';
+import {
+  IMPOSTAZIONI_MACRO_EVENT,
+  IMPOSTAZIONI_MACRO_STORAGE_KEY,
+  ImpostazioniMacroCategorieStore,
+  canUserAccessMacroImpostazioni,
+  loadImpostazioniMacroCategorie,
+  saveImpostazioniMacroCategorie,
+} from './utils/impostazioniMacroCategorieStore';
 import { TerminaleTelefonoServizio } from './components/TerminaleTelefonoServizio';
 import {
   analizzaFileMacroBackup,
@@ -1511,8 +1520,53 @@ export default function App() {
     return 'dashboard';
   });
 
+  const [impostazioniMacroStore, setImpostazioniMacroStore] = useState<ImpostazioniMacroCategorieStore>(() =>
+    loadImpostazioniMacroCategorie()
+  );
+  const [impostazioniMacroAperta, setImpostazioniMacroAperta] = useState<boolean>(false);
+  const [apriBackupMacroTrigger, setApriBackupMacroTrigger] = useState<number>(0);
+
+  useEffect(() => {
+    const refreshStore = () => {
+      setImpostazioniMacroStore(loadImpostazioniMacroCategorie());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (
+        !e.key ||
+        e.key === IMPOSTAZIONI_MACRO_STORAGE_KEY ||
+        e.key === 'CROCE_ORO_REGOLA_SCADENZE_MEZZI' ||
+        e.key === 'CROCE_ORO_SCADENZE_FISCALI_ODV_V1'
+      ) {
+        refreshStore();
+      }
+    };
+    window.addEventListener(IMPOSTAZIONI_MACRO_EVENT, refreshStore);
+    window.addEventListener('storage', onStorage);
+    const unsubRealtime = realtime.on('IMPOSTAZIONI_MACRO_CATEGORIE_UPDATED', () => {
+      refreshStore();
+    });
+    return () => {
+      window.removeEventListener(IMPOSTAZIONI_MACRO_EVENT, refreshStore);
+      window.removeEventListener('storage', onStorage);
+      unsubRealtime();
+    };
+  }, []);
+
+  const handleSalvaImpostazioniMacroCategorie = useCallback(
+    (nextStore: ImpostazioniMacroCategorieStore, summaryLog?: string) => {
+      const saved = saveImpostazioniMacroCategorie(nextStore);
+      setImpostazioniMacroStore(saved);
+      realtime.syncImpostazioniMacroCategorie(saved);
+      if (summaryLog) {
+        aggiungiNotifica(`⚙️ ${summaryLog}`, 'sistema');
+      }
+    },
+    []
+  );
+
   const handleSelectAdminSection = (section: AdminSectionId) => {
     setAdminSection(section);
+    setImpostazioniMacroAperta(false);
     try {
       localStorage.setItem('CROCE_ORO_ADMIN_SECTION', section);
     } catch {}
@@ -7806,6 +7860,26 @@ export default function App() {
     return getAllowedSubtabsForDatabase(utenteCentraleLive, 'centrale');
   }, [isCentraleAdmin, utenteCentraleLive]);
 
+  const canAccessCurrentMacroImpostazioni = useMemo<boolean>(() => {
+    if (ruolo !== 'admin' || adminSection === 'dashboard') return false;
+    return canUserAccessMacroImpostazioni(
+      utenteCentraleLive,
+      isCentraleAdmin,
+      adminSection as MacroCategoriaId,
+      impostazioniMacroStore
+    );
+  }, [ruolo, adminSection, utenteCentraleLive, isCentraleAdmin, impostazioniMacroStore]);
+
+  const isImpostazioniMacroVistaAttiva = Boolean(
+    ruolo === 'admin' && adminSection !== 'dashboard' && impostazioniMacroAperta && canAccessCurrentMacroImpostazioni
+  );
+
+  useEffect(() => {
+    if (impostazioniMacroAperta && !canAccessCurrentMacroImpostazioni) {
+      setImpostazioniMacroAperta(false);
+    }
+  }, [impostazioniMacroAperta, canAccessCurrentMacroImpostazioni]);
+
   useEffect(() => {
     if (centraleAllowedSubtabs && !centraleAllowedSubtabs.includes(subSezioneCentrale)) {
       const prima = (['missioni', 'giornale_bordo'] as const).find((t) => centraleAllowedSubtabs.includes(t));
@@ -13038,6 +13112,10 @@ export default function App() {
       const prevKmFine = getUltimiKmMezzo(mezzoEffettivo);
       const kmPrecomp = dati.kmInizio?.trim() || (prevKmFine !== null ? String(prevKmFine) : '');
 
+      const isServizioProtezioneCivile = dati.ambito === 'PROTEZIONE CIVILE';
+      const soupRtPulito = isServizioProtezioneCivile ? (dati.numeroSegreteriaSoupRt?.trim() || undefined) : undefined;
+      const allertaMeteoEffettiva = isServizioProtezioneCivile ? (dati.allertaMeteo || 'Nessuna') : undefined;
+
       const nuovaMissione: MissionData = {
         codice: codiceGen,
         urgenza: dati.urgenza,
@@ -13053,6 +13131,8 @@ export default function App() {
         sintesi: `Servizio di ${dati.ambito.toLowerCase()} (${dati.tipologiaServizio}) inserito autonomamente dal volontario ${volNome}. Mezzo: ${mezzoEffettivo}.`,
         noteCritiche: dati.note ? `[AUTONOMO BORDO MEZZO]: ${dati.note}` : '[AUTONOMO BORDO MEZZO]: Servizio inserito direttamente da equipaggio a bordo.',
         mezzoAssegnato: mezzoEffettivo,
+        numeroSegreteriaSoupRt: soupRtPulito,
+        allertaMeteo: allertaMeteoEffettiva,
         autonomoVolontario: true,
         creatoDaVolontarioNome: volNome,
         creatoDaVolontarioId: volId,
@@ -13095,8 +13175,12 @@ export default function App() {
       aggiungiNotifica(`✅ SERVIZIO AUTONOMO AVVIATO: ${dati.ambito} (${codiceGen}) con mezzo ${mezzoEffettivo}. La Centrale Operativa è stata allertata che il mezzo si sta spostando!`, 'mezzo');
       playRadioChime();
 
+      const dettagliPc = isServizioProtezioneCivile
+        ? `${soupRtPulito ? ` | Soup_RT: ${soupRtPulito}` : ''}${allertaMeteoEffettiva && allertaMeteoEffettiva !== 'Nessuna' ? ` | Allerta Meteo: ${allertaMeteoEffettiva}` : ''}`
+        : '';
+
       notificaDatoAllaCentrale(
-        `🚨 MEZZO IN MOVIMENTO (SERVIZIO AUTONOMO): Il volontario ${volNome} ha avviato autonomamente un ${dati.ambito} (${dati.tipologiaServizio}) con il mezzo ${mezzoEffettivo}. IL MEZZO SI STA SPOSTANDO!`,
+        `🚨 MEZZO IN MOVIMENTO (SERVIZIO AUTONOMO): Il volontario ${volNome} ha avviato autonomamente un ${dati.ambito} (${dati.tipologiaServizio}) con il mezzo ${mezzoEffettivo}${dettagliPc}. IL MEZZO SI STA SPOSTANDO!`,
         'allarme'
       );
 
@@ -19016,7 +19100,7 @@ KM TOTALI: ${kmTot} KM`;
         />
       )}
 
-      {/* BARRA BACKUP & IMPORTAZIONE DEDICATA ALLA SINGOLA MACRO CATEGORIA */}
+      {/* BARRA BACKUP & IMPORTAZIONE + IMPOSTAZIONI DEDICATE ALLA SINGOLA MACRO CATEGORIA */}
       {ruolo === 'admin' && adminSection !== 'dashboard' && (
         <BarraBackupMacroCategoria
           macroId={adminSection as MacroCategoriaId}
@@ -19028,11 +19112,40 @@ KM TOTALI: ${kmTot} KM`;
           onEsporta={handleEsportaBackupMacroCategoria}
           onAnalizza={handleAnalizzaBackupMacroCategoria}
           onRipristina={handleRipristinaBackupMacroCategoria}
+          canOpenImpostazioni={canAccessCurrentMacroImpostazioni}
+          impostazioniAperte={isImpostazioniMacroVistaAttiva}
+          impostazioniCount={(impostazioniMacroStore.vociPerMacro?.[adminSection as MacroCategoriaId] || []).length}
+          isImpostazioniDelegato={!isCentraleAdmin && canAccessCurrentMacroImpostazioni}
+          onToggleImpostazioni={() => setImpostazioniMacroAperta((prev) => !prev)}
+          apriBackupTrigger={apriBackupMacroTrigger}
         />
       )}
 
       {/* Contenitore Principale Adattivo (Zero scroll orizzontale) */}
-      <main className={`flex-1 flex flex-col w-full max-w-full overflow-x-hidden ${ruolo === 'admin' && adminSection !== 'centrale' ? 'items-center p-2 sm:p-3 lg:p-4' : 'xl:flex-row items-start justify-center p-1.5 sm:p-3 lg:p-4'} gap-3 sm:gap-4`}>
+      <main className={`flex-1 flex flex-col w-full max-w-full overflow-x-hidden ${(ruolo === 'admin' && adminSection !== 'centrale') || isImpostazioniMacroVistaAttiva ? 'items-center p-2 sm:p-3 lg:p-4' : 'xl:flex-row items-start justify-center p-1.5 sm:p-3 lg:p-4'} gap-3 sm:gap-4`}>
+
+        {/* SEZIONE IMPOSTAZIONI DEDICATA ALLA MACRO CATEGORIA CORRENTE (SOLO ADMIN, PRESIDENTE O DELEGATI ABILITATI) */}
+        {isImpostazioniMacroVistaAttiva && (
+          <SezioneImpostazioniMacroCategoria
+            macroId={adminSection as MacroCategoriaId}
+            macroTitolo={
+              getNomiDatabaseCustom()[adminSection as MacroCategoriaId] ||
+              getInfoMacroCategoria(adminSection as MacroCategoriaId).titolo
+            }
+            macroIcona={getInfoMacroCategoria(adminSection as MacroCategoriaId).icona}
+            store={impostazioniMacroStore}
+            volontari={volontari}
+            canManageDelegations={isCentraleAdmin}
+            operatoreNome={
+              utenteCentrale?.nome
+                ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
+                : 'Amministratore'
+            }
+            onSaveStore={handleSalvaImpostazioniMacroCategorie}
+            onChiudi={() => setImpostazioniMacroAperta(false)}
+            onApriBackupCategoria={() => setApriBackupMacroTrigger((c) => c + 1)}
+          />
+        )}
 
         {/* VISTA 1: DASHBOARD PORTALE AMMINISTRATORE */}
         {ruolo === 'admin' && adminSection === 'dashboard' && (
@@ -19060,6 +19173,7 @@ KM TOTALI: ${kmTot} KM`;
         )}
 
         {/* SEZIONI DATABASE AMMINISTRATIVE (CARICATE ON-DEMAND CON REACT.LAZY PER AVVIO RAPIDO MOBILE) */}
+        {!isImpostazioniMacroVistaAttiva && (
         <Suspense fallback={<LazyViewFallback label="Apertura database in corso..." />}>
         {/* VISTA 2: DATABASE VOLONTARI, VESTIARIO, PIN, AMMISSIONI & REGISTRO TIMBRATURE */}
         {ruolo === 'admin' && adminSection === 'volontari' && (
@@ -19255,9 +19369,10 @@ KM TOTALI: ${kmTot} KM`;
           />
         )}
         </Suspense>
+        )}
 
         {/* 1. SEZIONE BORDO MEZZO (SIMULATORE SMARTPHONE / TERMINALE BORDO) */}
-        {(ruolo === 'volontario' || (ruolo === 'admin' && adminSection === 'centrale')) && (layoutView === 'both' || layoutView === 'smartphone') && (
+        {(ruolo === 'volontario' || (ruolo === 'admin' && adminSection === 'centrale' && !isImpostazioniMacroVistaAttiva)) && (layoutView === 'both' || layoutView === 'smartphone') && (
           <div className="w-full xl:w-auto flex-1 xl:flex-none flex flex-col items-center min-h-0">
             <div className={`w-full flex-1 flex flex-col ${layoutView === 'smartphone' ? 'max-w-xl' : 'max-w-[390px]'}`}>
               
@@ -21622,7 +21737,7 @@ KM TOTALI: ${kmTot} KM`;
         )}
 
         {/* 2. SEZIONE CENTRALE OPERATIVA (PANNELLO ADMIN / GESTIONE - ESCLUSIVO AMMINISTRATORE) */}
-        {ruolo === 'admin' && adminSection === 'centrale' && (layoutView === 'both' || layoutView === 'centrale') && (
+        {ruolo === 'admin' && adminSection === 'centrale' && !isImpostazioniMacroVistaAttiva && (layoutView === 'both' || layoutView === 'centrale') && (
           <div className={`w-full ${layoutView === 'centrale' ? 'max-w-5xl' : 'xl:flex-1 xl:max-w-5xl'} flex flex-col gap-4 min-w-0`}>
 
 

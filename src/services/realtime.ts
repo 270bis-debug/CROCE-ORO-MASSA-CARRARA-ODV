@@ -183,6 +183,10 @@ import {
   getAuleFormazioneUpdatedAt,
   risolviTargetAulaDidattica,
 } from '../utils/auleFormazione';
+import {
+  applicaImpostazioniMacroCategorieDaSync,
+  getImpostazioniMacroCategorieUpdatedAt,
+} from '../utils/impostazioniMacroCategorieStore';
 
 const stripLegacyCorsi = (list: any): any[] => {
   if (!Array.isArray(list)) return [];
@@ -4090,6 +4094,20 @@ class RealtimeService {
           updatedAt: payload.auleFormazioneUpdatedAt,
         });
       }
+      if (payload.impostazioniMacroCategorie && typeof payload.impostazioniMacroCategorie === 'object') {
+        this.cloudState.impostazioniMacroCategorie = payload.impostazioniMacroCategorie;
+        if (payload.impostazioniMacroCategorieUpdatedAt) {
+          this.cloudState.impostazioniMacroCategorieUpdatedAt = payload.impostazioniMacroCategorieUpdatedAt;
+        }
+        applicaImpostazioniMacroCategorieDaSync(
+          payload.impostazioniMacroCategorie,
+          payload.impostazioniMacroCategorieUpdatedAt
+        );
+        this.emit('IMPOSTAZIONI_MACRO_CATEGORIE_UPDATED', {
+          store: payload.impostazioniMacroCategorie,
+          updatedAt: payload.impostazioniMacroCategorieUpdatedAt,
+        });
+      }
       if (Array.isArray(payload.metodiPagamentoCustom)) {
         this.cloudState.metodiPagamentoCustom = payload.metodiPagamentoCustom;
         if (payload.metodiPagamentoCustomUpdatedAt) {
@@ -4734,6 +4752,11 @@ class RealtimeService {
           scadenzeFiscaliUpdatedAt: this.cloudState.scadenzeFiscaliUpdatedAt || undefined,
           auleFormazione: Array.isArray(this.cloudState.auleFormazione) ? this.cloudState.auleFormazione : undefined,
           auleFormazioneUpdatedAt: this.cloudState.auleFormazioneUpdatedAt || undefined,
+          impostazioniMacroCategorie:
+            this.cloudState.impostazioniMacroCategorie && typeof this.cloudState.impostazioniMacroCategorie === 'object'
+              ? this.cloudState.impostazioniMacroCategorie
+              : undefined,
+          impostazioniMacroCategorieUpdatedAt: this.cloudState.impostazioniMacroCategorieUpdatedAt || undefined,
           rubricaNumeriUtili: Array.isArray(this.cloudState.rubricaNumeriUtili) ? this.cloudState.rubricaNumeriUtili : undefined,
           rubricaNumeriUtiliUpdatedAt: this.cloudState.rubricaNumeriUtiliUpdatedAt || undefined,
           modelliAttestatiCategoria:
@@ -6973,6 +6996,14 @@ class RealtimeService {
           });
         }
         break;
+      case 'UPDATE_IMPOSTAZIONI_MACRO_CATEGORIE':
+        if (data?.store && typeof data.store === 'object') {
+          this.scheduleShardWrite('config', {
+            impostazioniMacroCategorie: data.store,
+            impostazioniMacroCategorieUpdatedAt: data?.updatedAt || Date.now(),
+          });
+        }
+        break;
       case 'UPDATE_RUBRICA_NUMERI_UTILI':
         if (Array.isArray(data?.rubrica)) {
           this.scheduleShardWrite('config', {
@@ -9081,6 +9112,13 @@ class RealtimeService {
     this.cloudState.auleFormazione = aule;
     this.cloudState.auleFormazioneUpdatedAt = updatedAt;
     this.send('UPDATE_AULE_FORMAZIONE', { aule, updatedAt });
+  }
+
+  public syncImpostazioniMacroCategorie(store: any) {
+    const updatedAt = getImpostazioniMacroCategorieUpdatedAt() || Date.now();
+    this.cloudState.impostazioniMacroCategorie = store;
+    this.cloudState.impostazioniMacroCategorieUpdatedAt = updatedAt;
+    this.send('UPDATE_IMPOSTAZIONI_MACRO_CATEGORIE', { store, updatedAt });
   }
 
   private mergePromemoriaCompleanniMap(

@@ -24,6 +24,8 @@ export interface DatiNuovoServizioAutonomo {
   urgenza: 'ROSSO' | 'GIALLO' | 'VERDE' | 'BIANCO';
   note: string;
   kmInizio?: string;
+  numeroSegreteriaSoupRt?: string;
+  allertaMeteo?: 'Rossa' | 'Arancione' | 'Giallo' | 'Verde' | 'Nessuna';
 }
 
 interface ModalNuovoServizioAutonomoProps {
@@ -65,12 +67,16 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
   const [kmInizioModificato, setKmInizioModificato] = useState<boolean>(false);
   const [urgenza, setUrgenza] = useState<'VERDE' | 'BIANCO' | 'GIALLO'>('VERDE');
   const [note, setNote] = useState<string>('');
+  const [numeroSegreteriaSoupRt, setNumeroSegreteriaSoupRt] = useState<string>('');
+  const [allertaMeteo, setAllertaMeteo] = useState<'Rossa' | 'Arancione' | 'Giallo' | 'Verde' | 'Nessuna'>('Nessuna');
 
   useEffect(() => {
     if (isOpen) {
       setMezzo(mezzoPredefinito || '');
       setErroreMezzo(null);
       setKmInizioModificato(false);
+      setNumeroSegreteriaSoupRt('');
+      setAllertaMeteo('Nessuna');
     }
   }, [isOpen, mezzoPredefinito]);
 
@@ -93,6 +99,8 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
   useEffect(() => {
     if (ambito === 'SERVIZIO D\'ISTITUTO') {
       setTipologia(TIPOLOGIE_SERVIZIO_ISTITUTO[0]);
+      setNumeroSegreteriaSoupRt('');
+      setAllertaMeteo('Nessuna');
     } else {
       setTipologia(TIPOLOGIE_PROTEZIONE_CIVILE[0]);
     }
@@ -109,6 +117,7 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
     }
     const tipologiaFinale = tipologiaCustom.trim() || tipologia;
     const luogoFinale = luogo.trim() || 'Territorio Massa-Carrara';
+    const isPc = ambito === 'PROTEZIONE CIVILE';
 
     onConferma({
       ambito,
@@ -117,7 +126,9 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
       mezzo: mezzo.trim(),
       urgenza,
       note: note.trim(),
-      kmInizio: kmInizio.trim() || undefined
+      kmInizio: kmInizio.trim() || undefined,
+      numeroSegreteriaSoupRt: isPc ? (numeroSegreteriaSoupRt.trim() || undefined) : undefined,
+      allertaMeteo: isPc ? allertaMeteo : undefined,
     });
     onClose();
   };
@@ -243,6 +254,53 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
                 />
               )}
             </div>
+
+            {/* CAMPI SPECIFICI PROTEZIONE CIVILE (STESSO RIQUADRO E REGOLE PDF DELLA CENTRALE OPERATIVA) */}
+            {ambito === 'PROTEZIONE CIVILE' && (
+              <div className="bg-blue-950/35 border border-blue-500/45 p-3 rounded-2xl space-y-2.5 animate-in fade-in">
+                <div className="flex items-center justify-between border-b border-blue-500/25 pb-1.5 flex-wrap gap-1.5">
+                  <span className="font-bold text-blue-300 text-xs flex items-center gap-1.5">
+                    <Shield className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    <span>Dati Protezione Civile (Compilazione Servizio Autonomo)</span>
+                  </span>
+                  <span className="text-[10px] text-blue-200/80 font-semibold">
+                    Stesse regole PDF Centrale Operativa
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-200 font-semibold mb-1 text-[11px]">
+                      Numero di Segreteria Soup_RT
+                    </label>
+                    <input
+                      type="text"
+                      value={numeroSegreteriaSoupRt}
+                      onChange={(e) => setNumeroSegreteriaSoupRt(e.target.value)}
+                      placeholder="Inserisci Numero di Segreteria Soup_RT..."
+                      className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono text-xs focus:ring-2 focus:ring-blue-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-200 font-semibold mb-1 text-[11px]">
+                      Eventuale allerta meteo in corso:
+                    </label>
+                    <select
+                      value={allertaMeteo}
+                      onChange={(e) => setAllertaMeteo(e.target.value as any)}
+                      className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-amber-300 font-bold text-xs focus:ring-2 focus:ring-blue-400 focus:outline-none cursor-pointer"
+                    >
+                      <option value="Rossa" className="bg-slate-900 text-red-400 font-bold">Rossa</option>
+                      <option value="Arancione" className="bg-slate-900 text-orange-400 font-bold">Arancione</option>
+                      <option value="Giallo" className="bg-slate-900 text-yellow-300 font-bold">Giallo</option>
+                      <option value="Verde" className="bg-slate-900 text-emerald-400 font-bold">Verde</option>
+                      <option value="Nessuna" className="bg-slate-900 text-slate-200 font-bold">Nessuna</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* LUOGO / DESTINAZIONE / OBIETTIVO */}
             <div>

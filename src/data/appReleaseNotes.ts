@@ -52,6 +52,31 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.6.3',
+    dataPubblicazione: '2026-11-29',
+    oraPubblicazione: '13:20',
+    updatedAt: 1795987200000,
+    titolo: 'Novità Aggiornamento App v5.6.3',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Servizi Autonomi Protezione Civile',
+        testo: 'Quando un volontario avvia un Servizio Autonomo di Protezione Civile ora compare il riquadro Dati Protezione Civile (Numero di Segreteria Soup_RT ed Eventuale allerta meteo in corso), con le stesse regole di stampa e compilazione sui fogli PDF della Centrale Operativa.',
+        scopes: ['volontario', 'centrale', 'admin'],
+      },
+      {
+        gruppoLabel: 'Impostazioni per Ogni Macro Categoria',
+        testo: 'Introdotta una sezione dedicata IMPOSTAZIONI in ciascuna macro categoria che raccoglie impostazioni, regole operative e notifiche esistenti con possibilità di aggiungerne di nuove, modificarle, attivarle/disattivarle o eliminarle.',
+        scopes: ['admin', 'direttivo'],
+      },
+      {
+        gruppoLabel: 'Accesso Riservato & Deleghe Macro Categorie',
+        testo: 'La sezione Impostazioni di ogni macro categoria è accessibile solo ad Amministratore e Presidente, che possono delegare l’accesso ad altri soggetti solo se già abilitati alla stessa macro categoria.',
+        scopes: ['admin', 'direttivo'],
+      },
+    ],
+  },
+  {
     version: '5.6.2',
     dataPubblicazione: '2026-11-29',
     oraPubblicazione: '13:05',

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Database,
   Download,
@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   ShieldCheck,
   FileJson,
+  Settings,
 } from 'lucide-react';
 import { MacroCategoriaId } from '../../constants/macroCategorie';
 import { MacroBackupPreview } from '../../utils/macroCategoriaBackup';
@@ -26,6 +27,12 @@ interface BarraBackupMacroCategoriaProps {
     macroId: MacroCategoriaId,
     rawData: Record<string, any>
   ) => { ok: boolean; message: string };
+  canOpenImpostazioni?: boolean;
+  impostazioniAperte?: boolean;
+  impostazioniCount?: number;
+  isImpostazioniDelegato?: boolean;
+  onToggleImpostazioni?: () => void;
+  apriBackupTrigger?: number;
 }
 
 export const BarraBackupMacroCategoria: React.FC<BarraBackupMacroCategoriaProps> = ({
@@ -35,11 +42,25 @@ export const BarraBackupMacroCategoria: React.FC<BarraBackupMacroCategoriaProps>
   onEsporta,
   onAnalizza,
   onRipristina,
+  canOpenImpostazioni = false,
+  impostazioniAperte = false,
+  impostazioniCount = 0,
+  isImpostazioniDelegato = false,
+  onToggleImpostazioni,
+  apriBackupTrigger = 0,
 }) => {
   const [modalAperta, setModalAperta] = useState(false);
   const [preview, setPreview] = useState<MacroBackupPreview | null>(null);
   const [feedback, setFeedback] = useState<{ tipo: 'ok' | 'err'; testo: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (apriBackupTrigger > 0) {
+      setFeedback(null);
+      setPreview(null);
+      setModalAperta(true);
+    }
+  }, [apriBackupTrigger]);
 
   const handleEsportaClick = () => {
     setFeedback(null);
@@ -86,22 +107,58 @@ export const BarraBackupMacroCategoria: React.FC<BarraBackupMacroCategoriaProps>
         <div className="flex items-center gap-1.5 text-[11px] text-slate-400 min-w-0">
           <span>{macroIcona}</span>
           <span className="font-bold text-slate-300 truncate">{macroTitolo}</span>
-          <span className="hidden sm:inline text-slate-500">• Gestione Backup Dedicato</span>
+          <span className="hidden sm:inline text-slate-500">
+            • {impostazioniAperte ? 'Sezione Impostazioni, Regole & Notifiche' : 'Gestione Backup Dedicato'}
+          </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setFeedback(null);
-            setPreview(null);
-            setModalAperta(true);
-          }}
-          className="px-3 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 border border-purple-500/50 font-black text-[11px] uppercase inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95 transition-all shrink-0"
-          title={`Esporta o importa il backup della sola macro categoria ${macroTitolo}`}
-        >
-          <Database className="w-3.5 h-3.5 text-purple-300 shrink-0" />
-          <span>Backup / Importa Categoria</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {canOpenImpostazioni && onToggleImpostazioni && (
+            <button
+              type="button"
+              onClick={onToggleImpostazioni}
+              className={`px-3 py-1.5 rounded-xl font-black text-[11px] uppercase inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95 transition-all shrink-0 border ${
+                impostazioniAperte
+                  ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-amber-500/25'
+                  : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-500/50'
+              }`}
+              title={`Gestisci impostazioni, regole e notifiche della macro categoria ${macroTitolo}`}
+            >
+              <Settings className={`w-3.5 h-3.5 shrink-0 ${impostazioniAperte ? 'text-slate-950 animate-[spin_6s_linear_infinite]' : 'text-amber-300'}`} />
+              <span>{impostazioniAperte ? 'Chiudi Impostazioni' : 'Impostazioni'}</span>
+              {impostazioniCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono leading-none ${
+                    impostazioniAperte
+                      ? 'bg-slate-950/20 text-slate-950'
+                      : 'bg-amber-500/25 text-amber-100'
+                  }`}
+                >
+                  {impostazioniCount}
+                </span>
+              )}
+              {isImpostazioniDelegato && !impostazioniAperte && (
+                <span className="hidden md:inline px-1.5 py-0.5 rounded-md text-[9px] bg-sky-500/20 text-sky-200 border border-sky-400/40 leading-none">
+                  Delegato
+                </span>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setFeedback(null);
+              setPreview(null);
+              setModalAperta(true);
+            }}
+            className="px-3 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 border border-purple-500/50 font-black text-[11px] uppercase inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95 transition-all shrink-0"
+            title={`Esporta o importa il backup della sola macro categoria ${macroTitolo}`}
+          >
+            <Database className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+            <span>Backup / Importa Categoria</span>
+          </button>
+        </div>
       </div>
 
       {modalAperta && (

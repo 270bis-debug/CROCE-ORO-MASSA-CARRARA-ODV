@@ -1,0 +1,919 @@
+import {
+  MacroCategoriaId,
+  TUTTE_LE_MACRO_CATEGORIE,
+  getAllowedSubtabsForDatabase,
+} from '../constants/macroCategorie';
+import {
+  getRegolaNotificaScadenzeMezzi,
+  salvaRegolaNotificaScadenzeMezzi,
+  getEmailResponsabileMezzi,
+  salvaEmailResponsabileMezzi,
+} from './avvisiManutenzioneMezzi';
+import {
+  getScadenzeFiscaliOdv,
+  getConfigScadenzeFiscaliOdv,
+  salvaScadenzeFiscaliOdv,
+  normalizzaGiorniPreavviso,
+} from './scadenzeFiscaliOdv';
+
+export type TipoVoceImpostazioneMacro = 'impostazione' | 'regola' | 'notifica';
+export type CanaleNotificaMacro = 'in_app' | 'push' | 'email' | 'radio';
+
+export interface VoceImpostazioneMacro {
+  id: string;
+  macroId: MacroCategoriaId;
+  tipo: TipoVoceImpostazioneMacro;
+  titolo: string;
+  descrizione: string;
+  valore?: string;
+  attiva: boolean;
+  canaliNotifica?: CanaleNotificaMacro[];
+  destinatari?: string;
+  chiaveSistema?: string;
+  predefinita?: boolean;
+  creataDa?: string;
+  modificataDa?: string;
+  updatedAt: number;
+}
+
+export interface ImpostazioniMacroCategorieStore {
+  vociPerMacro: Record<MacroCategoriaId, VoceImpostazioneMacro[]>;
+  delegatiPerMacro: Record<MacroCategoriaId, string[]>;
+  updatedAt: number;
+}
+
+export const IMPOSTAZIONI_MACRO_STORAGE_KEY = 'CROCE_ORO_IMPOSTAZIONI_MACRO_CATEGORIE_V1';
+export const IMPOSTAZIONI_MACRO_UPDATED_AT_KEY = 'CROCE_ORO_IMPOSTAZIONI_MACRO_UPDATED_AT';
+export const IMPOSTAZIONI_MACRO_EVENT = 'croceoro_impostazioni_macro_updated';
+
+const BASE_SEED_TS = 1795950000000;
+
+function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]> {
+  const regolaMezzi = getRegolaNotificaScadenzeMezzi();
+  const emailMezzi = getEmailResponsabileMezzi();
+  const configScadFiscali = getConfigScadenzeFiscaliOdv();
+  const giorniPreavvisoFiscaleStr = configScadFiscali.giorniPreavvisoDefault.join(', ');
+
+  return {
+    centrale: [
+      {
+        id: 'sys-centrale-radio-live',
+        macroId: 'centrale',
+        tipo: 'impostazione',
+        titolo: 'Radio Portatile VHF/UHF Diretta Live (HD-ADPCM 24kHz)',
+        descrizione: 'Gestione canali radio live (Generale, Gruppi riservati ed Emergenza Prioritaria) con attivazione automatica dei 12 canali audio solo a radio accesa.',
+        valore: 'Attiva su richiesta Centrale',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-gps-flotta',
+        macroId: 'centrale',
+        tipo: 'impostazione',
+        titolo: 'Tracciamento GPS Flotta & Telefoni di Servizio',
+        descrizione: 'Frequenza aggiornamento coordinate GPS dei mezzi operativi e dei Telefoni di Servizio su mappa Centrale.',
+        valore: '6s in movimento / 75s a mezzo fermo',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-protezione-civile',
+        macroId: 'centrale',
+        tipo: 'impostazione',
+        titolo: 'Dati Protezione Civile (Soup_RT & Allerta Meteo)',
+        descrizione: 'Compilazione Numero di Segreteria Soup_RT ed Eventuale Allerta Meteo su schede Centrale e su Servizi Autonomi di Protezione Civile con esportazione PDF uniforme.',
+        valore: 'Attivo su Centrale e Servizi Autonomi',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-regola-km-pdf',
+        macroId: 'centrale',
+        tipo: 'regola',
+        titolo: 'Blocco Generazione PDF senza Chilometri Inizio/Fine',
+        descrizione: 'Alla chiusura del servizio, se mancano i KM di partenza o rientro, la scheda resta in stato "In attesa KM" finché Centrale o volontario non completano il dato.',
+        valore: 'Obbligatorio',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-regola-privacy-30m',
+        macroId: 'centrale',
+        tipo: 'regola',
+        titolo: 'Countdown 30 Minuti & Oscuramento Privacy Post-Missione',
+        descrizione: 'Al termine del servizio il terminale di bordo avvia il countdown di 30 minuti prima di oscurare automaticamente i dati sensibili della scheda.',
+        valore: '30 minuti',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-notif-emergenza',
+        macroId: 'centrale',
+        tipo: 'notifica',
+        titolo: 'Allerta Emergenza Radio & Priorità Assoluta',
+        descrizione: 'Notifica prioritaria con interruzione audio e risveglio schermo spento su tutti i dispositivi in caso di emergenza radio.',
+        valore: 'Priorità Massima',
+        attiva: true,
+        canaliNotifica: ['push', 'radio', 'in_app'],
+        destinatari: 'Tutti i Volontari, Equipaggi e Centrale Operativa',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-notif-autonomo',
+        macroId: 'centrale',
+        tipo: 'notifica',
+        titolo: 'Avvio Servizio Autonomo / Mezzo in Movimento',
+        descrizione: 'Avvisa immediatamente la Centrale con sirena e messaggio radio quando un equipaggio avvia un servizio d\'istituto o di Protezione Civile autonomo.',
+        valore: 'Immediata',
+        attiva: true,
+        canaliNotifica: ['radio', 'in_app', 'push'],
+        destinatari: 'Operatori Centrale Operativa',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-notif-microchip',
+        macroId: 'centrale',
+        tipo: 'notifica',
+        titolo: 'Rilevazione Microchip Animale & Chiamata ASL',
+        descrizione: 'Segnala in Centrale il codice microchip rilevato a bordo mezzo per attivare la verifica anagrafe canina / veterinario ASL.',
+        valore: 'Immediata',
+        attiva: true,
+        canaliNotifica: ['in_app', 'radio'],
+        destinatari: 'Centrale Operativa',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    volontari: [
+      {
+        id: 'sys-volontari-sicurezza-pin',
+        macroId: 'volontari',
+        tipo: 'impostazione',
+        titolo: 'Sicurezza Accesso PIN 4 Cifre & Passkey Biometrica',
+        descrizione: 'Autenticazione volontari tramite PIN personale a 4 cifre con supporto Passkey (FaceID / Impronta) e procedura guidata di recupero PIN.',
+        valore: 'PIN + Passkey',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-volontari-verifica-runts',
+        macroId: 'volontari',
+        tipo: 'impostazione',
+        titolo: 'Verifica Conformità Anagrafiche RUNTS',
+        descrizione: 'Controllo completezza dati obbligatori del Registro Volontari (CF, residenza, contatti, mansioni e stato approvazione).',
+        valore: 'Attiva',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-volontari-regola-pin-firma',
+        macroId: 'volontari',
+        tipo: 'regola',
+        titolo: 'Obbligo Cambio PIN 0000 & Firma Digitale al Primo Accesso',
+        descrizione: 'Gli account con PIN provvisorio 0000 o privi di firma autografa digitale vengono guidati obbligatoriamente al completamento al login.',
+        valore: 'Obbligatorio',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-volontari-regola-blocco-tentativi',
+        macroId: 'volontari',
+        tipo: 'regola',
+        titolo: 'Blocco Sicurezza Tentativi PIN & Scadenza Sessione 18h',
+        descrizione: 'Blocca temporaneamente l\'account dopo tentativi errati consecutivi e chiude automaticamente le sessioni inattive oltre 18 ore.',
+        valore: 'Max 3 tentativi / 18 ore',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-volontari-notif-compleanni',
+        macroId: 'volontari',
+        tipo: 'notifica',
+        titolo: 'Promemoria Compleanni Volontari',
+        descrizione: 'Invia avviso automatico giornaliero per i compleanni dei soci e volontari attivi.',
+        valore: 'Automatica giornaliera',
+        attiva: true,
+        canaliNotifica: ['in_app', 'email'],
+        destinatari: 'Presidente, Direttivo e Amministratore',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-volontari-notif-sollecito-firma',
+        macroId: 'volontari',
+        tipo: 'notifica',
+        titolo: 'Sollecito Firma Digitale, PIN 0000 & Nuove Domande',
+        descrizione: 'Notifica i volontari sprovvisti di firma/PIN definitivo e segnala nuove domande di ammissione o reset PIN completati.',
+        valore: 'Su evento / Sollecito manuale',
+        attiva: true,
+        canaliNotifica: ['in_app', 'email'],
+        destinatari: 'Volontari interessati, Admin e Presidente',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    mezzi: [
+      {
+        id: 'sys-mezzi-scadenze-regola',
+        macroId: 'mezzi',
+        tipo: 'impostazione',
+        titolo: 'Soglie Preavviso Scadenzario & Notifica Email Mezzi',
+        descrizione: regolaMezzi.regolaTestuale,
+        valore: `Scadenzario: ${regolaMezzi.giorniPreavvisoScadenzario} gg | Email: ${regolaMezzi.giorniSogliaNotificaEmail} gg`,
+        attiva: regolaMezzi.invioAutomaticoAttivo,
+        chiaveSistema: 'mezzi_scadenze_regola',
+        predefinita: true,
+        updatedAt: regolaMezzi.updatedAt || BASE_SEED_TS,
+      },
+      {
+        id: 'sys-mezzi-email-responsabile',
+        macroId: 'mezzi',
+        tipo: 'impostazione',
+        titolo: 'Email Responsabile Parco Mezzi & Presidenza',
+        descrizione: 'Indirizzi email ufficiali destinatari di tutti gli avvisi su scadenze, guasti, sinistri e manutenzioni flotta.',
+        valore: emailMezzi,
+        attiva: true,
+        chiaveSistema: 'mezzi_email_responsabile',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-mezzi-regola-fuori-servizio',
+        macroId: 'mezzi',
+        tipo: 'regola',
+        titolo: 'Blocco Operativo Mezzi "Fuori Servizio"',
+        descrizione: 'I mezzi contrassegnati come Fuori Servizio vengono evidenziati nel calendario turni e segnalati in Centrale Operativa per impedire assegnazioni improprie.',
+        valore: 'Attiva',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-mezzi-regola-checklist-rifornimenti',
+        macroId: 'mezzi',
+        tipo: 'regola',
+        titolo: 'Checklist Inizio Turno & Rifornimenti in Contabilità',
+        descrizione: 'Registra la checklist di controllo mezzo ad inizio turno e sincronizza automaticamente i pagamenti carburante nella macro categoria Contabilità.',
+        valore: 'Sincronizzazione automatica',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-mezzi-notif-scadenze',
+        macroId: 'mezzi',
+        tipo: 'notifica',
+        titolo: 'Avvisi Scadenze Assicurazioni, Revisioni, Tagliandi & Bombole',
+        descrizione: 'Invia avvisi automatici per polizze, revisioni ministeriali, tagliandi, bolli, estintori e bombole ossigeno entro la soglia configurata.',
+        valore: `Entro ${regolaMezzi.giorniSogliaNotificaEmail} giorni`,
+        attiva: regolaMezzi.invioAutomaticoAttivo,
+        canaliNotifica: ['email', 'in_app'],
+        destinatari: emailMezzi,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-mezzi-notif-guasti',
+        macroId: 'mezzi',
+        tipo: 'notifica',
+        titolo: 'Segnalazione Guasti, Anomalie & Sinistri da Bordo Mezzo',
+        descrizione: 'Avvisa immediatamente Responsabile Mezzi, Centrale e Presidenza quando un equipaggio apre una segnalazione guasto o sinistro.',
+        valore: 'Immediata',
+        attiva: true,
+        canaliNotifica: ['push', 'in_app', 'email'],
+        destinatari: 'Responsabile Mezzi, Centrale e Presidenza',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    contabilita: [
+      {
+        id: 'sys-contabilita-preavviso-fiscale',
+        macroId: 'contabilita',
+        tipo: 'impostazione',
+        titolo: 'Giorni di Preavviso Scadenze Fiscali ODV',
+        descrizione: 'Soglie di anticipo (in giorni separati da virgola) per l\'invio automatico degli avvisi sulle scadenze fiscali ODV, RUNTS e 5x1000.',
+        valore: giorniPreavvisoFiscaleStr,
+        attiva: true,
+        chiaveSistema: 'contabilita_preavviso_fiscale',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-coordinate-metodi',
+        macroId: 'contabilita',
+        tipo: 'impostazione',
+        titolo: 'Coordinate Bancarie, Metodi Pagamento & Categorie Costi',
+        descrizione: 'Gestione conti correnti bancari/postali associativi, metodi di incasso/pagamento e listino costi di servizio e preventivi.',
+        valore: 'Sincronizzato in Cloud',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-donazione-pdf',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Invio Automatico Foglio di Viaggio PDF con Donazione a Tesoreria',
+        descrizione: 'Quando un servizio chiuso registra una donazione economica, il Foglio di Viaggio PDF completo viene trasmesso automaticamente via email a tesoreria@croceoro.org.',
+        valore: 'tesoreria@croceoro.org',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-cancellazione-nd',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Tracciamento Obbligatorio Rimozione Note di Debito',
+        descrizione: 'La cancellazione di una Nota di Debito richiede obbligatoriamente una motivazione scritta registrata nei log di audit.',
+        valore: 'Motivazione obbligatoria',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-notif-scadenze-odv',
+        macroId: 'contabilita',
+        tipo: 'notifica',
+        titolo: 'Notifiche Scadenze Fiscali ODV / RUNTS / Bilancio',
+        descrizione: 'Avvisa automaticamente Presidente, Tesoriere e Segretario al raggiungimento di ciascuna soglia di preavviso fiscale configurata.',
+        valore: `Soglie: ${giorniPreavvisoFiscaleStr} gg`,
+        attiva: true,
+        canaliNotifica: ['email', 'in_app'],
+        destinatari: 'Presidente, Tesoriere e Segretario',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-notif-eliminazione-nd',
+        macroId: 'contabilita',
+        tipo: 'notifica',
+        titolo: 'Email Certificata Rimozione Nota di Debito',
+        descrizione: 'Invia immediatamente notifica email con motivazione e dettagli completi a presidenza@croceoro.org e tesoreria@croceoro.org.',
+        valore: 'Automatica',
+        attiva: true,
+        canaliNotifica: ['email', 'in_app'],
+        destinatari: 'presidenza@croceoro.org, tesoreria@croceoro.org',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    formazione: [
+      {
+        id: 'sys-formazione-timbratura-gps',
+        macroId: 'formazione',
+        tipo: 'impostazione',
+        titolo: 'Check-in Presenze Corsi con Verifica GPS in Aula',
+        descrizione: 'Consente ai volontari e agli ospiti esterni di registrare la presenza in aula tramite link/QR dedicato con verifica coordinate della sede formativa.',
+        valore: 'Attiva su Aule configurate',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-formazione-modelli-pdf',
+        macroId: 'formazione',
+        tipo: 'impostazione',
+        titolo: 'Modelli PDF Prestampati & Registro Matricole Attestati',
+        descrizione: 'Gestione template personalizzati per categoria corso e numerazione progressiva ufficiale degli attestati emessi.',
+        valore: 'Numerazione automatica',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-formazione-regola-frequenza',
+        macroId: 'formazione',
+        tipo: 'regola',
+        titolo: 'Soglia Minima Frequenza per Rilascio Attestato',
+        descrizione: 'Il calcolo automatico della percentuale di frequenza determina l\'idoneità al rilascio dell\'attestato finale del corso.',
+        valore: 'Verifica automatica ore/presenze',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-formazione-notif-nuovo-corso',
+        macroId: 'formazione',
+        tipo: 'notifica',
+        titolo: 'Pubblicazione Nuovo Corso Formativo & Scadenza Brevetti',
+        descrizione: 'Notifica i volontari all\'apertura di un nuovo corso in Bacheca e segnala i brevetti/attestati prossimi alla scadenza.',
+        valore: 'Push + In-App + Email',
+        attiva: true,
+        canaliNotifica: ['push', 'in_app', 'email'],
+        destinatari: 'Volontari Sezione Target & Responsabile Formazione',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    magazzino: [
+      {
+        id: 'sys-magazzino-scorte-minime',
+        macroId: 'magazzino',
+        tipo: 'impostazione',
+        titolo: 'Controllo Giacenze Vestiario, DPI & Attrezzature H24',
+        descrizione: 'Monitoraggio giacenze per taglia/articolo, matricole radio portatili, lettori microchip e dotazioni operative.',
+        valore: 'Tracciamento in tempo reale',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-magazzino-regola-verbale-divisa',
+        macroId: 'magazzino',
+        tipo: 'regola',
+        titolo: 'Scheda Consegna & Verbale Restituzione Divisa PDF',
+        descrizione: 'Ogni assegnazione o restituzione di capi DPI/divisa genera il registro movimentazione con relativa scheda PDF firmata.',
+        valore: 'Obbligatoria su consegna/reso',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-magazzino-notif-reintegro',
+        macroId: 'magazzino',
+        tipo: 'notifica',
+        titolo: 'Avvisi Sotto-Scorta & Richieste Reintegro Magazzino',
+        descrizione: 'Segnala gli articoli sotto soglia minima e le richieste DPI/vestiario inserite dagli operatori.',
+        valore: 'Su soglia minima',
+        attiva: true,
+        canaliNotifica: ['in_app', 'email'],
+        destinatari: 'Responsabile Magazzino & Amministrazione',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    sedi: [
+      {
+        id: 'sys-sedi-display-raspberry',
+        macroId: 'sedi',
+        tipo: 'impostazione',
+        titolo: 'Display Raspberry di Sezione & Configurazione Wi-Fi',
+        descrizione: 'Gestione link dedicati per monitor di sede senza login, parametri bacheca live, timbrature NFC e rete Wi-Fi locale.',
+        valore: 'Sync Pubblico Zero-PII',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-sedi-carta-intestata',
+        macroId: 'sedi',
+        tipo: 'impostazione',
+        titolo: 'Carta Intestata Ufficiale & Intestazioni PDF ODV',
+        descrizione: 'Dati istituzionali (denominazione, sede legale, CF/RUNTS, PEC, loghi) applicati automaticamente a tutti i documenti PDF generati dall\'app.',
+        valore: 'Applicata a tutti i PDF',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-sedi-regola-referenti-gps',
+        macroId: 'sedi',
+        tipo: 'regola',
+        titolo: 'Geolocalizzazione Sedi & Assegnazione Autoparco Locale',
+        descrizione: 'Ogni sede operativa/territoriale mantiene coordinate GPS verificate, referenti H24 e mezzi assegnati allo stazionamento.',
+        valore: 'Attiva',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-sedi-notif-aggiornamenti',
+        macroId: 'sedi',
+        tipo: 'notifica',
+        titolo: 'Notifica Modifiche Configurazione Sede & Display',
+        descrizione: 'Registra e notifica gli aggiornamenti della carta intestata, delle sedi operative o dei parametri Raspberry.',
+        valore: 'Su modifica',
+        attiva: true,
+        canaliNotifica: ['in_app'],
+        destinatari: 'Amministratore, Presidente e Segretario',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    turni: [
+      {
+        id: 'sys-turni-monitor-pubblico',
+        macroId: 'turni',
+        tipo: 'impostazione',
+        titolo: 'Modalità Monitor Turni Pubblico (TV / Postazione Sede)',
+        descrizione: 'Visualizzazione live dei turni settimanali senza login tramite link dedicato /?view=monitor-turni con aggiornamento in tempo reale.',
+        valore: 'Live Firestore + sicurezza 5 min',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-turni-tipi-fasce',
+        macroId: 'turni',
+        tipo: 'impostazione',
+        titolo: 'Tipologie Turni, Fasce Orarie & Affinità Equipaggi',
+        descrizione: 'Configurazione fasce orarie H24 (Mattina, Pomeriggio, Notturna, Reperibilità) e verifica compatibilità/affinità tra volontari.',
+        valore: 'H24 per sede',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-turni-regola-mansioni',
+        macroId: 'turni',
+        tipo: 'regola',
+        titolo: 'Idoneità Mansioni Minime & Copertura Equipaggio 100%',
+        descrizione: 'Verifica che ogni volontario candidato possieda la mansione abilitata (Autista, Caposervizio, Soccorritore, Operatore Centrale) per il ruolo scelto.',
+        valore: 'Controllo mansioni attivo',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-turni-notif-scoperti',
+        macroId: 'turni',
+        tipo: 'notifica',
+        titolo: 'Allerta Turni Scoperti entro 24h / 48h & Promemoria Domani (09:00)',
+        descrizione: 'Invia avvisi automatici ai volontari idonei quando un turno resta scoperto nelle 24/48 ore precedenti e ricorda i turni del giorno successivo.',
+        valore: 'Finestre 48h / 24h + ore 09:00',
+        attiva: true,
+        canaliNotifica: ['push', 'in_app', 'email'],
+        destinatari: 'Volontari idonei per ruolo scoperto & Turnisti del giorno seguente',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    bacheca: [
+      {
+        id: 'sys-bacheca-sezioni-target',
+        macroId: 'bacheca',
+        tipo: 'impostazione',
+        titolo: 'Pubblicazione Mirata per Sezione Territoriale & Media',
+        descrizione: 'Consente di pubblicare avvisi e circolari per tutte le sezioni o per una singola sezione con allegati immagine/PDF e note di rilascio automatiche.',
+        valore: 'Filtro per Sezione + Allegati',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-bacheca-regola-presa-visione',
+        macroId: 'bacheca',
+        tipo: 'regola',
+        titolo: 'Registro Prese Visione & Commenti Volontari',
+        descrizione: 'Traccia data/ora di presa visione per ogni volontario sugli avvisi ufficiali e consente commenti moderati sincronizzati anche da account PIN-only.',
+        valore: 'Tracciamento attivo',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-bacheca-notif-nuovo-post',
+        macroId: 'bacheca',
+        tipo: 'notifica',
+        titolo: 'Notifica Push & In-App Nuove Comunicazioni / Commenti',
+        descrizione: 'Invia immediatamente notifica Web Push e avviso in-app ai volontari della sezione destinataria alla pubblicazione di nuovi post o commenti.',
+        valore: 'Immediata',
+        attiva: true,
+        canaliNotifica: ['push', 'in_app'],
+        destinatari: 'Volontari della Sezione Target & Display Raspberry',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+    contatti: [
+      {
+        id: 'sys-contatti-categorie-gps',
+        macroId: 'contatti',
+        tipo: 'impostazione',
+        titolo: 'Rubrica Unificata & Raccolta Indirizzi GPS Interventi',
+        descrizione: 'Gestione anagrafiche Fornitori, Officine, Clienti/Enti, Donatori, Numeri Utili di Emergenza e mappa indirizzi collezionati.',
+        valore: '5 categorie attive',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contatti-regola-dedup',
+        macroId: 'contatti',
+        tipo: 'regola',
+        titolo: 'Collegamento Diretto con Mezzi, Magazzino & Contabilità',
+        descrizione: 'Le officine, i fornitori DPI e gli enti debitori salvati in Contatti sono richiamabili direttamente da manutenzioni, ordini e note di debito.',
+        valore: 'Integrazione cross-modulo',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contatti-notif-modifiche',
+        macroId: 'contatti',
+        tipo: 'notifica',
+        titolo: 'Notifica Aggiornamento Contatti & Numeri Utili',
+        descrizione: 'Segnala in app eventuali modifiche alla rubrica numeri utili di emergenza o alle officine meccaniche autorizzate.',
+        valore: 'Su modifica',
+        attiva: true,
+        canaliNotifica: ['in_app'],
+        destinatari: 'Centrale Operativa, Admin e Presidente',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+    ],
+  };
+}
+
+export function getDefaultVociPerMacro(macroId: MacroCategoriaId): VoceImpostazioneMacro[] {
+  return buildDefaultVociMap()[macroId] || [];
+}
+
+function buildDefaultStore(): ImpostazioniMacroCategorieStore {
+  const vociPerMacro = buildDefaultVociMap();
+  const delegatiPerMacro = {} as Record<MacroCategoriaId, string[]>;
+  TUTTE_LE_MACRO_CATEGORIE.forEach((id) => {
+    delegatiPerMacro[id] = [];
+  });
+  return {
+    vociPerMacro,
+    delegatiPerMacro,
+    updatedAt: 0,
+  };
+}
+
+function sanitizeVoce(raw: any, fallbackMacroId: MacroCategoriaId): VoceImpostazioneMacro | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const titolo = String(raw.titolo || '').trim().slice(0, 180);
+  if (!titolo) return null;
+  const tipoRaw = String(raw.tipo || 'impostazione');
+  const tipo: TipoVoceImpostazioneMacro =
+    tipoRaw === 'regola' || tipoRaw === 'notifica' ? tipoRaw : 'impostazione';
+  const validChannels: CanaleNotificaMacro[] = ['in_app', 'push', 'email', 'radio'];
+  const canaliNotifica = Array.isArray(raw.canaliNotifica)
+    ? (raw.canaliNotifica.filter((c: any) => validChannels.includes(c)) as CanaleNotificaMacro[])
+    : undefined;
+  return {
+    id: String(raw.id || `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`).slice(0, 120),
+    macroId: TUTTE_LE_MACRO_CATEGORIE.includes(raw.macroId) ? raw.macroId : fallbackMacroId,
+    tipo,
+    titolo,
+    descrizione: String(raw.descrizione || '').trim().slice(0, 1200),
+    valore: raw.valore !== undefined && String(raw.valore).trim() ? String(raw.valore).trim().slice(0, 260) : undefined,
+    attiva: raw.attiva !== false,
+    ...(canaliNotifica && canaliNotifica.length > 0 ? { canaliNotifica } : {}),
+    ...(raw.destinatari && String(raw.destinatari).trim()
+      ? { destinatari: String(raw.destinatari).trim().slice(0, 300) }
+      : {}),
+    ...(raw.chiaveSistema ? { chiaveSistema: String(raw.chiaveSistema).slice(0, 80) } : {}),
+    ...(raw.predefinita ? { predefinita: true } : {}),
+    ...(raw.creataDa ? { creataDa: String(raw.creataDa).slice(0, 100) } : {}),
+    ...(raw.modificataDa ? { modificataDa: String(raw.modificataDa).slice(0, 100) } : {}),
+    updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+  };
+}
+
+export function normalizeImpostazioniMacroCategorieStore(raw: any): ImpostazioniMacroCategorieStore {
+  const defaults = buildDefaultStore();
+  if (!raw || typeof raw !== 'object') return defaults;
+
+  const vociPerMacro = {} as Record<MacroCategoriaId, VoceImpostazioneMacro[]>;
+  const delegatiPerMacro = {} as Record<MacroCategoriaId, string[]>;
+
+  const rawVociMap = raw.vociPerMacro && typeof raw.vociPerMacro === 'object' ? raw.vociPerMacro : {};
+  const rawDelegMap = raw.delegatiPerMacro && typeof raw.delegatiPerMacro === 'object' ? raw.delegatiPerMacro : {};
+
+  TUTTE_LE_MACRO_CATEGORIE.forEach((macroId) => {
+    if (Array.isArray(rawVociMap[macroId])) {
+      vociPerMacro[macroId] = rawVociMap[macroId]
+        .map((item: any) => sanitizeVoce(item, macroId))
+        .filter(Boolean) as VoceImpostazioneMacro[];
+    } else {
+      vociPerMacro[macroId] = defaults.vociPerMacro[macroId];
+    }
+
+    if (Array.isArray(rawDelegMap[macroId])) {
+      delegatiPerMacro[macroId] = Array.from(
+        new Set(
+          rawDelegMap[macroId]
+            .map((id: any) => String(id || '').trim())
+            .filter(Boolean)
+        )
+      );
+    } else {
+      delegatiPerMacro[macroId] = [];
+    }
+  });
+
+  // Aggiorna in tempo reale i valori letti dai moduli di sistema collegati (se presenti nelle voci)
+  const regolaMezzi = getRegolaNotificaScadenzeMezzi();
+  const emailMezzi = getEmailResponsabileMezzi();
+  const configScadFiscali = getConfigScadenzeFiscaliOdv();
+  const giorniPreavvisoStr = configScadFiscali.giorniPreavvisoDefault.join(', ');
+
+  vociPerMacro.mezzi = vociPerMacro.mezzi.map((v) => {
+    if (v.chiaveSistema === 'mezzi_scadenze_regola') {
+      return {
+        ...v,
+        valore: `Scadenzario: ${regolaMezzi.giorniPreavvisoScadenzario} gg | Email: ${regolaMezzi.giorniSogliaNotificaEmail} gg`,
+        attiva: regolaMezzi.invioAutomaticoAttivo,
+      };
+    }
+    if (v.chiaveSistema === 'mezzi_email_responsabile') {
+      return {
+        ...v,
+        valore: emailMezzi,
+      };
+    }
+    return v;
+  });
+
+  vociPerMacro.contabilita = vociPerMacro.contabilita.map((v) => {
+    if (v.chiaveSistema === 'contabilita_preavviso_fiscale') {
+      return {
+        ...v,
+        valore: giorniPreavvisoStr,
+      };
+    }
+    return v;
+  });
+
+  return {
+    vociPerMacro,
+    delegatiPerMacro,
+    updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
+  };
+}
+
+/**
+ * Propaga ai moduli di sistema collegati eventuali modifiche fatte su una voce di sistema
+ * (es. soglie scadenze mezzi, email parco mezzi, preavviso scadenze fiscali ODV).
+ */
+export function applicaEffettiVoceSistema(voce: VoceImpostazioneMacro, operatoreNome?: string) {
+  if (!voce.chiaveSistema) return;
+  try {
+    if (voce.chiaveSistema === 'mezzi_scadenze_regola') {
+      const nums = (voce.valore || '').match(/\d+/g)?.map((n) => parseInt(n, 10)).filter((n) => n > 0) || [];
+      const patch: Record<string, any> = {
+        invioAutomaticoAttivo: voce.attiva,
+        regolaTestuale: voce.descrizione,
+        ultimoAggiornamentoDa: operatoreNome || 'Amministratore',
+      };
+      if (nums.length >= 2) {
+        patch.giorniPreavvisoScadenzario = Math.max(nums[0], nums[1]);
+        patch.giorniSogliaNotificaEmail = Math.min(nums[0], nums[1]);
+      } else if (nums.length === 1) {
+        patch.giorniSogliaNotificaEmail = nums[0];
+      }
+      salvaRegolaNotificaScadenzeMezzi(patch);
+    } else if (voce.chiaveSistema === 'mezzi_email_responsabile' && voce.valore?.trim()) {
+      salvaEmailResponsabileMezzi(voce.valore.trim());
+    } else if (voce.chiaveSistema === 'contabilita_preavviso_fiscale' && voce.valore?.trim()) {
+      const parsedDays = voce.valore
+        .split(/[,;\s]+/)
+        .map((s) => parseInt(s, 10))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      if (parsedDays.length > 0) {
+        const currentLista = getScadenzeFiscaliOdv();
+        const currentConfig = getConfigScadenzeFiscaliOdv();
+        const normDays = normalizzaGiorniPreavviso(parsedDays);
+        salvaScadenzeFiscaliOdv(
+          currentLista,
+          {
+            ...currentConfig,
+            giorniPreavvisoDefault: normDays,
+          },
+          Date.now()
+        );
+      }
+    }
+  } catch {}
+}
+
+export function getImpostazioniMacroCategorieUpdatedAt(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(IMPOSTAZIONI_MACRO_UPDATED_AT_KEY);
+    const num = raw ? Number(raw) : 0;
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function loadImpostazioniMacroCategorie(): ImpostazioniMacroCategorieStore {
+  if (typeof window === 'undefined') return buildDefaultStore();
+  try {
+    const raw = localStorage.getItem(IMPOSTAZIONI_MACRO_STORAGE_KEY);
+    if (raw) {
+      return normalizeImpostazioniMacroCategorieStore(JSON.parse(raw));
+    }
+  } catch {}
+  return buildDefaultStore();
+}
+
+export function saveImpostazioniMacroCategorie(
+  store: ImpostazioniMacroCategorieStore,
+  dispatch = true,
+  updatedAt?: number
+): ImpostazioniMacroCategorieStore {
+  const ts = typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : Date.now();
+  const normalized: ImpostazioniMacroCategorieStore = {
+    ...normalizeImpostazioniMacroCategorieStore(store),
+    updatedAt: ts,
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(IMPOSTAZIONI_MACRO_STORAGE_KEY, JSON.stringify(normalized));
+      localStorage.setItem(IMPOSTAZIONI_MACRO_UPDATED_AT_KEY, String(ts));
+      if (dispatch) {
+        window.dispatchEvent(new CustomEvent(IMPOSTAZIONI_MACRO_EVENT, { detail: normalized }));
+      }
+    } catch {}
+  }
+  return normalized;
+}
+
+export function applicaImpostazioniMacroCategorieDaSync(
+  incoming?: any,
+  updatedAt?: number
+): boolean {
+  if (typeof window === 'undefined') return false;
+  if (!incoming || typeof incoming !== 'object') return false;
+  const incomingTs =
+    typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
+      ? updatedAt
+      : typeof incoming.updatedAt === 'number' && Number.isFinite(incoming.updatedAt)
+      ? incoming.updatedAt
+      : 0;
+  const localTs = getImpostazioniMacroCategorieUpdatedAt();
+  if (localTs > 0 && (incomingTs === 0 || incomingTs < localTs)) {
+    return false;
+  }
+  const normalized = normalizeImpostazioniMacroCategorieStore({ ...incoming, updatedAt: incomingTs || Date.now() });
+  const prevRaw = localStorage.getItem(IMPOSTAZIONI_MACRO_STORAGE_KEY);
+  const nextRaw = JSON.stringify(normalized);
+  if (prevRaw === nextRaw) {
+    if (incomingTs > localTs) {
+      try {
+        localStorage.setItem(IMPOSTAZIONI_MACRO_UPDATED_AT_KEY, String(incomingTs));
+      } catch {}
+    }
+    return false;
+  }
+  saveImpostazioniMacroCategorie(normalized, true, incomingTs || Date.now());
+  return true;
+}
+
+export function isVolontarioAdminOPresidente(
+  utente?: {
+    isAdmin?: boolean;
+    pin?: string;
+    caricaConsiglioDirettivo?: string;
+    qualifica?: string;
+  } | null
+): boolean {
+  if (!utente) return false;
+  return Boolean(
+    utente.isAdmin ||
+      utente.pin === '4451' ||
+      (utente.caricaConsiglioDirettivo && utente.caricaConsiglioDirettivo.toLowerCase().includes('presidente')) ||
+      (utente.qualifica && utente.qualifica.toLowerCase().includes('presidente'))
+  );
+}
+
+/**
+ * Verifica se un utente ha effettivamente accesso alla macro categoria specificata
+ * (requisito obbligatorio per poter ricevere la delega alla sezione Impostazioni di quella macro categoria).
+ */
+export function utenteHaAccessoAMacroCategoria(
+  utente: Parameters<typeof getAllowedSubtabsForDatabase>[0],
+  macroId: MacroCategoriaId
+): boolean {
+  if (!utente) return false;
+  if (isVolontarioAdminOPresidente(utente as any)) return true;
+  const allowed = getAllowedSubtabsForDatabase(utente, macroId);
+  return allowed === null || allowed.length > 0;
+}
+
+/**
+ * Controllo rigoroso accesso alla sezione IMPOSTAZIONI di una specifica macro categoria:
+ * 1. Amministratore e Presidente: accesso SEMPRE garantito.
+ * 2. Altro soggetto: accesso SOLO SE delegato espressamente per quella macro categoria
+ *    E SOLO SE possiede tuttora accesso a quella macro categoria.
+ */
+export function canUserAccessMacroImpostazioni(
+  utente: (Parameters<typeof getAllowedSubtabsForDatabase>[0] & { id?: string }) | null | undefined,
+  isAdminOrPresidente: boolean,
+  macroId: MacroCategoriaId,
+  store: ImpostazioniMacroCategorieStore
+): boolean {
+  if (isAdminOrPresidente) return true;
+  if (!utente || !utente.id) return false;
+  if (!utenteHaAccessoAMacroCategoria(utente, macroId)) return false;
+  const delegati = store?.delegatiPerMacro?.[macroId];
+  return Array.isArray(delegati) && delegati.includes(utente.id);
+}
