@@ -772,13 +772,16 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
         )
         .catch(() => {});
     }
-    realtime.refreshPublicBoard().catch(() => {});
-    onRefreshAutomatico?.();
+    if (onRefreshAutomatico) {
+      onRefreshAutomatico();
+    } else {
+      realtime.refreshPublicBoard(false).catch(() => {});
+    }
   };
 
   useEffect(() => {
-    // Sincronizzazione immediata all'apertura del tabellone su entrambi i link (Monitor e Volontario)
-    realtime.refreshPublicBoard().catch(() => {});
+    // Sincronizzazione iniziale (sfrutta cache/onSnapshot senza letture ridondanti se già aggiornato)
+    realtime.refreshPublicBoard(false).catch(() => {});
   }, []);
 
   useEffect(() => {

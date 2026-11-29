@@ -373,6 +373,7 @@ class RealtimeService {
   private volunteerActivitySignatureReconciling: Set<string> = new Set();
   private volunteerActivityLastPushAt: Map<string, number> = new Map();
   private volunteerActivityLastLoggedState: Map<string, boolean> = new Map();
+  private volunteerActivityLastMezzo: Map<string, string> = new Map();
   private bachecaAcksUnsub: (() => void) | null = null;
   private bachecaAcksReconciling: Set<string> = new Set();
   private pendingBachecaAcksQueue: BachecaAckRecord[] = [];
@@ -390,10 +391,13 @@ class RealtimeService {
   private publicBoardUnsub: (() => void) | null = null;
   private publicRaspberryUnsub: (() => void) | null = null;
   private publicServicePhonesUnsub: (() => void) | null = null;
+  private lastPublicBoardRefreshAt: number = 0;
+  private lastPublicRaspberryRefreshAt: number = 0;
   private allServicePhonesUnsub: (() => void) | null = null;
   private activeServicePhoneDeviceUnsub: (() => void) | null = null;
   private activeServicePhoneListenId: string | null = null;
   private lastServicePhoneGpsSentAt: number = 0;
+  private lastServicePhoneGpsCoords: { lat: number; lng: number } | null = null;
   private lastGpsSentAt: number = 0;
   private lastGpsSentCoords: { lat: number; lng: number } | null = null;
 
@@ -416,6 +420,8 @@ class RealtimeService {
   private seenRadioSeqByTx: Map<string, Set<number>> = new Map();
   private lastRadioTxCloudErrorTxId: string = '';
   private radioSlotUnsubscribers: Array<() => void> = [];
+  private radioAudioRingUnsubscribers: Array<() => void> = [];
+  private radioAudioRingDetachTimer: any = null;
   private radioSlotExists: Partial<Record<RadioSlotId, boolean>> = {};
   private radioRingSlotCursor: number = 0;
   private activeRadioTxId: string = '';
@@ -1051,16 +1057,79 @@ class RealtimeService {
     this.emitConnectionChange();
   }
 
+  private detectStandalonePublicView(): 'monitor-turni' | 'raspberry' | 'checkin' | 'app' {
+    if (typeof window === 'undefined') return 'app';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const view = (params.get('view') || '').trim().toLowerCase();
+      const path = (window.location.pathname || '').toLowerCase();
+      if (view === 'monitor-turni' || path.includes('monitor-turni')) return 'monitor-turni';
+      if (view === 'raspberry' || view === 'display-raspberry' || path.includes('raspberry')) return 'raspberry';
+      if (params.has('corso') || params.has('checkin') || view === 'checkin' || path.includes('checkin')) return 'checkin';
+    } catch {}
+    return 'app';
+  }
+
+  private attachPublicListenersForCurrentView() {
+    const view = this.detectStandalonePublicView();
+    if (view === 'monitor-turni') {
+      if (!this.publicRosterUnsub) this.attachPublicRosterListener();
+      if (!this.publicBoardUnsub) this.attachPublicBoardListener();
+      return;
+    }
+    if (view === 'raspberry') {
+      if (!this.publicRaspberryUnsub) this.attachPublicRaspberryListener();
+      return;
+    }
+    if (view === 'checkin') {
+      if (!this.publicRosterUnsub) this.attachPublicRosterListener();
+      if (!this.publicRaspberryUnsub) this.attachPublicRaspberryListener();
+      return;
+    }
+    if (!this.publicRosterUnsub) this.attachPublicRosterListener();
+    if (!this.publicBoardUnsub) this.attachPublicBoardListener();
+    if (!this.publicRaspberryUnsub) this.attachPublicRaspberryListener();
+    if (!this.publicServicePhonesUnsub) this.attachPublicServicePhonesListener();
+  }
+
+  private detachRedundantPublicListenersAfterAuth() {
+    const view = this.detectStandalonePublicView();
+    if (!this.firebaseSession.isAuthorized) return;
+    if (this.shardLoadedFromCloud['volontari'] && this.publicRosterUnsub) {
+      try {
+        this.publicRosterUnsub();
+      } catch {}
+      this.publicRosterUnsub = null;
+    }
+    if (this.shardLoadedFromCloud['turni'] && this.shardLoadedFromCloud['config'] && this.publicBoardUnsub) {
+      try {
+        this.publicBoardUnsub();
+      } catch {}
+      this.publicBoardUnsub = null;
+    }
+    if (
+      view === 'app' &&
+      this.shardLoadedFromCloud['bacheca'] &&
+      this.shardLoadedFromCloud['timbrature'] &&
+      this.shardLoadedFromCloud['config'] &&
+      this.publicRaspberryUnsub
+    ) {
+      try {
+        this.publicRaspberryUnsub();
+      } catch {}
+      this.publicRaspberryUnsub = null;
+    }
+  }
+
   private initFirebaseRealtime() {
     if (typeof window === 'undefined') return;
     try {
-      // Listener pubblici zero-PII + Radio VHF attivi subito all'avvio: consentono sia ai nuovi smartphone/iPhone
-      // (anche PIN-only senza Google Auth) sia alla Modalità Monitor di ricevere volontari, turni, bacheca e radio live.
-      this.attachPublicRosterListener();
-      this.attachPublicBoardListener();
-      this.attachPublicRaspberryListener();
-      this.attachPublicServicePhonesListener();
-      this.attachRadioSlotListeners();
+      const view = this.detectStandalonePublicView();
+      // Attacca solo i listener strettamente necessari per la vista corrente (zero spreco di letture Firestore su TV/Raspberry/Check-in)
+      this.attachPublicListenersForCurrentView();
+      if (view === 'app') {
+        this.attachRadioSlotListeners();
+      }
 
       subscribeToFirebaseAuth((session) => {
         this.firebaseSession = session;
@@ -1113,28 +1182,39 @@ class RealtimeService {
       this.publicRosterUnsub = null;
     }
 
-    // Fast-path immediato via HTTPS REST (immune a WebChannel stall su iPhone Safari / Private Relay)
-    readPublicVolunteerRosterFromServer()
-      .then((res) => {
-        if (res.exists && res.data) {
-          this.applyPublicRosterSnapshot(res.data);
-        } else if (res.status === 'error') {
-          setTimeout(() => {
-            readPublicVolunteerRosterFromServer()
-              .then((r2) => {
-                if (r2.exists && r2.data) {
-                  this.applyPublicRosterSnapshot(r2.data);
-                }
-              })
-              .catch(() => {});
-          }, 2500);
-        }
-      })
-      .catch(() => {});
+    let snapshotDelivered = false;
+    let detached = false;
+    let rawUnsub: (() => void) | null = null;
+
+    // Fallback HTTPS REST solo se onSnapshot non consegna entro 2.2s (es. WebChannel bloccato da iPhone Private Relay)
+    const fallbackTimer = setTimeout(() => {
+      if (snapshotDelivered || detached) return;
+      readPublicVolunteerRosterFromServer()
+        .then((res) => {
+          if (detached) return;
+          if (res.exists && res.data) {
+            this.applyPublicRosterSnapshot(res.data);
+          } else if (res.status === 'error') {
+            setTimeout(() => {
+              if (snapshotDelivered || detached) return;
+              readPublicVolunteerRosterFromServer()
+                .then((r2) => {
+                  if (!detached && r2.exists && r2.data) {
+                    this.applyPublicRosterSnapshot(r2.data);
+                  }
+                })
+                .catch(() => {});
+            }, 3000);
+          }
+        })
+        .catch(() => {});
+    }, 2200);
 
     try {
-      this.publicRosterUnsub = listenPublicVolunteerRosterFirestore(
+      rawUnsub = listenPublicVolunteerRosterFirestore(
         (exists, docData) => {
+          snapshotDelivered = true;
+          clearTimeout(fallbackTimer);
           if (exists && docData) {
             this.applyPublicRosterSnapshot(docData);
           }
@@ -1144,6 +1224,14 @@ class RealtimeService {
         }
       );
     } catch {}
+
+    this.publicRosterUnsub = () => {
+      detached = true;
+      clearTimeout(fallbackTimer);
+      try {
+        rawUnsub?.();
+      } catch {}
+    };
   }
 
   private getExistingSediForPublicMerge(): any[] {
@@ -1207,28 +1295,40 @@ class RealtimeService {
       this.publicBoardUnsub = null;
     }
 
-    // Fast-path immediato via HTTPS REST (funziona su ogni PC Monitor / TV / iPhone senza login)
-    readPublicBoardFromServer()
-      .then((res) => {
-        if (res.exists && res.data) {
-          this.applyPublicBoardSnapshot(res.data);
-        } else if (res.status === 'error') {
-          setTimeout(() => {
-            readPublicBoardFromServer()
-              .then((r2) => {
-                if (r2.exists && r2.data) {
-                  this.applyPublicBoardSnapshot(r2.data);
-                }
-              })
-              .catch(() => {});
-          }, 2500);
-        }
-      })
-      .catch(() => {});
+    let snapshotDelivered = false;
+    let detached = false;
+    let rawUnsub: (() => void) | null = null;
+
+    // Fallback HTTPS REST solo se onSnapshot non consegna entro 2.2s (dimezza le letture all'avvio)
+    const fallbackTimer = setTimeout(() => {
+      if (snapshotDelivered || detached) return;
+      readPublicBoardFromServer()
+        .then((res) => {
+          if (detached) return;
+          if (res.exists && res.data) {
+            this.applyPublicBoardSnapshot(res.data);
+          } else if (res.status === 'error') {
+            setTimeout(() => {
+              if (snapshotDelivered || detached) return;
+              readPublicBoardFromServer()
+                .then((r2) => {
+                  if (!detached && r2.exists && r2.data) {
+                    this.applyPublicBoardSnapshot(r2.data);
+                  }
+                })
+                .catch(() => {});
+            }, 3000);
+          }
+        })
+        .catch(() => {});
+    }, 2200);
 
     try {
-      this.publicBoardUnsub = listenPublicBoardFirestore(
+      rawUnsub = listenPublicBoardFirestore(
         (exists, docData) => {
+          snapshotDelivered = true;
+          clearTimeout(fallbackTimer);
+          this.lastPublicBoardRefreshAt = Date.now();
           if (exists && docData) {
             this.applyPublicBoardSnapshot(docData);
           }
@@ -1238,10 +1338,34 @@ class RealtimeService {
         }
       );
     } catch {}
+
+    this.publicBoardUnsub = () => {
+      detached = true;
+      clearTimeout(fallbackTimer);
+      try {
+        rawUnsub?.();
+      } catch {}
+    };
   }
 
-  public async refreshPublicBoard(): Promise<{ ok: boolean; turniCount: number; sediCount: number }> {
+  public async refreshPublicBoard(force = false): Promise<{ ok: boolean; turniCount: number; sediCount: number }> {
     try {
+      const now = Date.now();
+      const hasLiveTurni = Array.isArray(this.cloudState.turni) && this.cloudState.turni.length > 0;
+      const hasLiveSedi = Array.isArray(this.cloudState.sedi) && this.cloudState.sedi.length > 0;
+      const liveListenerActive = Boolean(this.publicBoardUnsub || (this.firebaseSession.isAuthorized && this.shardLoadedFromCloud['turni']));
+
+      // Se il listener real-time Firestore è già attivo e i dati sono recenti (< 5 min), evita letture ridondanti dal server
+      if (!force && liveListenerActive && (hasLiveTurni || hasLiveSedi) && now - this.lastPublicBoardRefreshAt < 300_000) {
+        return {
+          ok: true,
+          turniCount: Array.isArray(this.cloudState.turni) ? this.cloudState.turni.length : 0,
+          sediCount: Array.isArray(this.cloudState.sedi) ? this.cloudState.sedi.length : 0,
+        };
+      }
+
+      this.lastPublicBoardRefreshAt = now;
+
       if (this.firebaseSession.isAuthorized) {
         await Promise.all([
           this.refreshShardFromServer('turni').catch(() => {}),
@@ -1463,17 +1587,27 @@ class RealtimeService {
       this.publicRaspberryUnsub = null;
     }
 
-    readPublicRaspberryBoardFromServer()
-      .then((res) => {
-        if (res.exists && res.data) {
-          this.applyPublicRaspberrySnapshot(res.data);
-        }
-      })
-      .catch(() => {});
+    let snapshotDelivered = false;
+    let detached = false;
+    let rawUnsub: (() => void) | null = null;
+
+    const fallbackTimer = setTimeout(() => {
+      if (snapshotDelivered || detached) return;
+      readPublicRaspberryBoardFromServer()
+        .then((res) => {
+          if (!detached && res.exists && res.data) {
+            this.applyPublicRaspberrySnapshot(res.data);
+          }
+        })
+        .catch(() => {});
+    }, 2200);
 
     try {
-      this.publicRaspberryUnsub = listenPublicRaspberryBoardFirestore(
+      rawUnsub = listenPublicRaspberryBoardFirestore(
         (exists, docData) => {
+          snapshotDelivered = true;
+          clearTimeout(fallbackTimer);
+          this.lastPublicRaspberryRefreshAt = Date.now();
           if (exists && docData) {
             this.applyPublicRaspberrySnapshot(docData);
           }
@@ -1481,6 +1615,14 @@ class RealtimeService {
         () => {}
       );
     } catch {}
+
+    this.publicRaspberryUnsub = () => {
+      detached = true;
+      clearTimeout(fallbackTimer);
+      try {
+        rawUnsub?.();
+      } catch {}
+    };
   }
 
   public detachPublicRaspberryListener() {
@@ -1513,22 +1655,39 @@ class RealtimeService {
       this.emit('TELEFONI_SERVIZIO_UPDATED', { telefoni: clean, updatedAt: maxTs });
     };
 
-    readPublicServicePhoneDirectoryFromServer()
-      .then((res) => {
-        if (res.exists) {
-          applyPhones(res.phones);
-        }
-      })
-      .catch(() => {});
+    let snapshotDelivered = false;
+    let detached = false;
+    let rawUnsub: (() => void) | null = null;
+
+    const fallbackTimer = setTimeout(() => {
+      if (snapshotDelivered || detached) return;
+      readPublicServicePhoneDirectoryFromServer()
+        .then((res) => {
+          if (!detached && res.exists) {
+            applyPhones(res.phones);
+          }
+        })
+        .catch(() => {});
+    }, 2200);
 
     try {
-      this.publicServicePhonesUnsub = listenPublicServicePhoneDirectoryFirestore(
+      rawUnsub = listenPublicServicePhoneDirectoryFirestore(
         (phones) => {
+          snapshotDelivered = true;
+          clearTimeout(fallbackTimer);
           applyPhones(phones);
         },
         () => {}
       );
     } catch {}
+
+    this.publicServicePhonesUnsub = () => {
+      detached = true;
+      clearTimeout(fallbackTimer);
+      try {
+        rawUnsub?.();
+      } catch {}
+    };
   }
 
   public attachServicePhoneDeviceListener(phoneId: string) {
@@ -1606,13 +1765,28 @@ class RealtimeService {
     return syncPublicRaspberryBoardFirestore(sedi, bacheca, timbrature, config, force).catch(() => false);
   }
 
-  public async refreshPublicRaspberryBoard(): Promise<{
+  public async refreshPublicRaspberryBoard(force = false): Promise<{
     ok: boolean;
     sediCount: number;
     bachecaCount: number;
     timbratureCount: number;
   }> {
     try {
+      const now = Date.now();
+      const liveListenerActive = Boolean(
+        this.publicRaspberryUnsub || (this.firebaseSession.isAuthorized && this.shardLoadedFromCloud['bacheca'])
+      );
+      if (!force && liveListenerActive && now - this.lastPublicRaspberryRefreshAt < 180_000) {
+        return {
+          ok: true,
+          sediCount: Array.isArray(this.cloudState.sedi) ? this.cloudState.sedi.length : 0,
+          bachecaCount: Array.isArray(this.cloudState.bacheca) ? this.cloudState.bacheca.length : 0,
+          timbratureCount: Array.isArray(this.cloudState.timbrature) ? this.cloudState.timbrature.length : 0,
+        };
+      }
+
+      this.lastPublicRaspberryRefreshAt = now;
+
       if (this.firebaseSession.isAuthorized) {
         await Promise.all([
           this.refreshShardFromServer('bacheca').catch(() => {}),
@@ -1793,8 +1967,12 @@ class RealtimeService {
       } catch {}
       this.allServicePhonesUnsub = null;
     }
-    // Mantiene attivi i listener radio_slots anche per i volontari PIN-only (whitelist 14 doc)
-    if (this.radioSlotUnsubscribers.length === 0) {
+    // Ripristina i listener pubblici della vista corrente se l'operatore si è scollegato da Google Auth
+    if (!this.firebaseSession.isAuthorized) {
+      this.attachPublicListenersForCurrentView();
+    }
+    // Mantiene attivi i listener radio di controllo (2 doc) solo nella vista app principale
+    if (this.detectStandalonePublicView() === 'app' && this.radioSlotUnsubscribers.length === 0) {
       this.attachRadioSlotListeners();
     }
     this.firestoreActive = false;
@@ -1805,7 +1983,21 @@ class RealtimeService {
     });
   }
 
+  private detachRadioAudioRingListeners() {
+    if (this.radioAudioRingDetachTimer) {
+      clearTimeout(this.radioAudioRingDetachTimer);
+      this.radioAudioRingDetachTimer = null;
+    }
+    this.radioAudioRingUnsubscribers.forEach((unsub) => {
+      try {
+        unsub();
+      } catch {}
+    });
+    this.radioAudioRingUnsubscribers = [];
+  }
+
   private detachRadioSlotListeners() {
+    this.detachRadioAudioRingListeners();
     this.radioSlotUnsubscribers.forEach((unsub) => {
       try {
         unsub();
@@ -1813,6 +2005,35 @@ class RealtimeService {
     });
     this.radioSlotUnsubscribers = [];
     this.radioSlotExists = {};
+  }
+
+  private isAnyRadioChannelActive(): boolean {
+    if (this.activeRadioTxId) return true;
+    if (this.cloudState.radioPtt?.enabled || this.cloudState.radioPttEnabled) return true;
+    if (this.cloudState.radioEmergency?.active) return true;
+    const groups: any[] = Array.isArray(this.cloudState.radioGroups) ? this.cloudState.radioGroups : [];
+    return groups.some((g) => Boolean(g?.enabled));
+  }
+
+  private syncRadioAudioRingSubscription(forceAttach = false) {
+    if (this.detectStandalonePublicView() !== 'app') return;
+    if (forceAttach || this.isAnyRadioChannelActive()) {
+      if (this.radioAudioRingDetachTimer) {
+        clearTimeout(this.radioAudioRingDetachTimer);
+        this.radioAudioRingDetachTimer = null;
+      }
+      if (this.radioAudioRingUnsubscribers.length === 0) {
+        this.attachRadioAudioRingListeners();
+      }
+    } else if (this.radioAudioRingUnsubscribers.length > 0 && !this.radioAudioRingDetachTimer) {
+      // Finestra di grazia di 45s dopo la chiusura di tutti i canali radio per non perdere pacchetti finali o riaperture ravvicinate
+      this.radioAudioRingDetachTimer = setTimeout(() => {
+        this.radioAudioRingDetachTimer = null;
+        if (!this.isAnyRadioChannelActive()) {
+          this.detachRadioAudioRingListeners();
+        }
+      }, 45_000);
+    }
   }
 
   private sanitizeRadioGroupsForLiveState(groups: any[]): any[] {
@@ -2044,6 +2265,9 @@ class RealtimeService {
             }
           }
         }
+
+        // Attiva i 12 listener audio slot_0..slot_11 solo quando almeno un canale radio/gruppo/emergenza è attivo
+        this.syncRadioAudioRingSubscription();
       },
       () => {}
     );
@@ -2098,7 +2322,16 @@ class RealtimeService {
     );
     this.radioSlotUnsubscribers.push(unsubChat);
 
-    // 2. Listener sui 12 ring-slot audio (zero contesa 1-write/sec: ogni slot viene riscritto max ogni 1.92s!)
+    // Se un canale radio è già attivo in memoria (es. riconnessione), aggancia subito i 12 slot audio
+    if (this.isAnyRadioChannelActive()) {
+      this.attachRadioAudioRingListeners();
+    }
+  }
+
+  private attachRadioAudioRingListeners() {
+    if (this.radioAudioRingUnsubscribers.length > 0) return;
+
+    // 2. Listener sui 12 ring-slot audio (attivati on-demand solo a radio/gruppo/emergenza accesi: risparmia 12 letture/avvio per device!)
     RADIO_RING_SLOT_IDS.forEach((slotId) => {
       let slotLoaded = false;
       const unsubSlot = listenRadioSlotDoc(
@@ -2107,7 +2340,12 @@ class RealtimeService {
           const isFirst = !slotLoaded;
           slotLoaded = true;
           this.radioSlotExists[slotId] = exists;
-          if (isFirst || !exists || !docData || fromLocalPendingWrite) return;
+          if (!exists || !docData || fromLocalPendingWrite) return;
+          // Sul primo caricamento scarta gli slot vecchi (>3.5s), ma riproduci subito eventuali pacchetti appena trasmessi (es. Emergenza immediata)
+          if (isFirst) {
+            const sentAtMs = Number(docData.sentAtMs || 0);
+            if (!sentAtMs || Date.now() - sentAtMs > 3500) return;
+          }
 
           const txId = String(docData.txId || '');
           const chunks = Array.isArray(docData.payload?.chunks) ? docData.payload.chunks : [];
@@ -2163,7 +2401,7 @@ class RealtimeService {
         },
         () => {}
       );
-      this.radioSlotUnsubscribers.push(unsubSlot);
+      this.radioAudioRingUnsubscribers.push(unsubSlot);
     });
   }
 
@@ -3321,6 +3559,8 @@ class RealtimeService {
 
           if (!this.cloudShardsReadyEmitted && ALL_SHARD_IDS.every((id) => this.shardLoadedFromCloud[id])) {
             this.cloudShardsReadyEmitted = true;
+            // Disconnette i listener pubblici ridondanti ora che tutti gli shard privati live sono attivi
+            this.detachRedundantPublicListenersAfterAuth();
             if (typeof window !== 'undefined' && !isProtectedAiStudioHost(window.location.origin) && !this.cloudState.publicAppUrl) {
               const pubOrigin = saveConfiguredPublicUrlLocal(window.location.origin);
               if (pubOrigin) {
@@ -3352,7 +3592,8 @@ class RealtimeService {
               ((Array.isArray(this.cloudState.bacheca) && this.cloudState.bacheca.length > 0) ||
                 (Array.isArray(this.cloudState.sedi) && this.cloudState.sedi.length > 0))
             ) {
-              this.publishRaspberryBoardNow(undefined, true).catch(() => {});
+              // force=false: scrive public_raspberry solo se la firma dei dati è realmente cambiata (evita broadcast inutili ad ogni reload PC)
+              this.publishRaspberryBoardNow(undefined, false).catch(() => {});
             }
             if (this.pendingBachecaAcksQueue.length > 0) {
               this.applyPendingBachecaAcks(this.pendingBachecaAcksQueue).catch(() => {});
@@ -3450,7 +3691,7 @@ class RealtimeService {
       }
     );
 
-    if (this.radioSlotUnsubscribers.length === 0) {
+    if (this.detectStandalonePublicView() === 'app' && this.radioSlotUnsubscribers.length === 0) {
       this.attachRadioSlotListeners();
     }
 
@@ -5506,20 +5747,27 @@ class RealtimeService {
     }
   }
 
-  // Polling automatico di sicurezza su backend Express (NON dichiara più polling attivo in caso di 404/errore!)
+  // Polling automatico di sicurezza su backend Express (su Vercel statico usa solo listener Firestore live + rete di sicurezza ogni 15 min)
   private startFallbackPolling() {
     if (typeof window === 'undefined') return;
+    if (this.isServerlessStaticHost()) {
+      // Su hosting statico Vercel (www.croceoro.org) i listener Firestore onSnapshot (incl. pin_reset_profiles) sono già in tempo reale.
+      // Mantiene solo una verifica di sicurezza ogni 15 minuti a tab visibile invece di interrogare Firestore ogni 20 secondi!
+      this.pollTimer = setInterval(() => {
+        if (this.firebaseSession.isAuthorized && document.visibilityState === 'visible') {
+          this.reconcileCompletedPinResets().catch(() => {});
+        }
+      }, 15 * 60 * 1000);
+      return;
+    }
+
     let pollCount = 0;
     let lastPollSignature = '';
 
     const runPoll = async () => {
       pollCount++;
-      if (this.firebaseSession.isAuthorized && pollCount % 8 === 0) {
+      if (this.firebaseSession.isAuthorized && pollCount % 120 === 0 && document.visibilityState === 'visible') {
         this.reconcileCompletedPinResets().catch(() => {});
-      }
-      // Su hosting serverless statico (www.croceoro.org / Vercel) non interrogare Express /api/sync (evita 302 cross-origin e sovrascritture)
-      if (this.isServerlessStaticHost()) {
-        return;
       }
 
       if (!this.wsConnected || pollCount % 4 === 0) {
@@ -7116,12 +7364,16 @@ class RealtimeService {
     const now = Date.now();
     const prevAt = this.volunteerActivityLastPushAt.get(volId) || 0;
     const prevLogged = this.volunteerActivityLastLoggedState.get(volId);
-    const stateChanged = prevLogged !== input.loggato;
-    if (!input.force && !stateChanged && now - prevAt < 25000) {
+    const nextMezzo = String(input.mezzoScelto || '');
+    const prevMezzo = this.volunteerActivityLastMezzo.get(volId);
+    const stateChanged = prevLogged !== input.loggato || (prevMezzo !== undefined && prevMezzo !== nextMezzo);
+    // Invia immediatamente su login/logout/cambio mezzo; a stato invariato limita l'heartbeat a 1 ogni 2.5 minuti
+    if (!input.force && !stateChanged && now - prevAt < 150_000) {
       return;
     }
     this.volunteerActivityLastPushAt.set(volId, now);
     this.volunteerActivityLastLoggedState.set(volId, input.loggato);
+    this.volunteerActivityLastMezzo.set(volId, nextMezzo);
 
     const hashes = this.resolveVolunteerPinHashCandidates(volId);
     publishVolunteerActivityFirestore({
@@ -7828,6 +8080,7 @@ class RealtimeService {
   }
 
   public toggleRadioPttLive(enabled: boolean, role: 'admin' | 'volontario', operatorName: string) {
+    if (enabled) this.syncRadioAudioRingSubscription(true);
     return this.send('TOGGLE_RADIO_PTT_LIVE', {
       enabled,
       role,
@@ -7877,6 +8130,7 @@ class RealtimeService {
     role: 'admin' | 'volontario',
     groupSnapshot?: { id: string; name: string; memberIds: string[]; enabled?: boolean }
   ) {
+    if (enabled) this.syncRadioAudioRingSubscription(true);
     return this.send('TOGGLE_RADIO_GROUP_LIVE', {
       groupId,
       enabled,
@@ -7901,6 +8155,7 @@ class RealtimeService {
     role: 'admin' | 'volontario',
     message?: string
   ) {
+    if (active) this.syncRadioAudioRingSubscription(true);
     return this.send('TRIGGER_RADIO_EMERGENCY', {
       active,
       operatorName,
@@ -7961,6 +8216,7 @@ class RealtimeService {
       groupSnapshot?: { id: string; name: string; memberIds: string[]; enabled?: boolean };
     }
   ) {
+    this.syncRadioAudioRingSubscription(true);
     return this.send('PTT_START', {
       speakerId,
       speakerName,
@@ -8062,10 +8318,17 @@ class RealtimeService {
     const lng = Number(payload.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
     const now = Date.now();
-    if (!forceImmediate && now - this.lastServicePhoneGpsSentAt < 6000) {
+    const moved =
+      !this.lastServicePhoneGpsCoords ||
+      Math.abs(lat - this.lastServicePhoneGpsCoords.lat) > 0.00015 ||
+      Math.abs(lng - this.lastServicePhoneGpsCoords.lng) > 0.00015;
+    // Se il mezzo si sta muovendo aggiorna ogni 6s; se è fermo in sede riduce a 1 ping ogni 75s per risparmiare letture/scritture Firestore
+    const minIntervalMs = moved ? 6000 : 75_000;
+    if (!forceImmediate && now - this.lastServicePhoneGpsSentAt < minIntervalMs) {
       return false;
     }
     this.lastServicePhoneGpsSentAt = now;
+    this.lastServicePhoneGpsCoords = { lat, lng };
 
     const orario = payload.orario || formatTimeItaly();
     publishServicePhoneGpsFirestore({

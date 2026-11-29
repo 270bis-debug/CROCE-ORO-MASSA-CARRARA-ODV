@@ -3,10 +3,10 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 
 export const BUILD_INFO = {
-  "version": "5.6.1",
-  "buildId": "croce-oro-v5.6.1-1795952801349",
-  "buildTimestamp": 1795952801349,
-  "builtAt": "2026-11-29T11:46:41.349Z"
+  "version": "5.6.2",
+  "buildId": "croce-oro-v5.6.2-1795986173343",
+  "buildTimestamp": 1795986173343,
+  "builtAt": "2026-11-29T21:02:53.343Z"
 };
 
 export default function handler(req: IncomingMessage & { method?: string }, res: ServerResponse & { status?: (code: number) => any; json?: (data: any) => any }) {

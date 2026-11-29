@@ -1108,26 +1108,26 @@ const VistaDedicataTabelloneSenzaLogin: React.FC<{
             }
           })
           .catch(() => {});
+        fetch('/api/volontari')
+          .then((res) => res.json())
+          .then((data) => {
+            if (data?.volontari && Array.isArray(data.volontari) && data.volontari.length > 0) {
+              setVolontari(data.volontari);
+              localStorage.setItem('CROCE_ORO_VOLONTARI', JSON.stringify(data.volontari));
+            }
+          })
+          .catch(() => {});
+        fetch('/api/sedi')
+          .then((res) => res.json())
+          .then((data) => {
+            if (data?.sedi && Array.isArray(data.sedi) && data.sedi.length > 0) {
+              const normSedi = normalizzaListaSediAssociative(data.sedi);
+              setSedi(normSedi);
+              localStorage.setItem('CROCE_ORO_SEDI_COMPLETE', JSON.stringify(normSedi));
+            }
+          })
+          .catch(() => {});
       }
-      fetch('/api/volontari')
-        .then((res) => res.json())
-        .then((data) => {
-          if (data?.volontari && Array.isArray(data.volontari) && data.volontari.length > 0) {
-            setVolontari(data.volontari);
-            localStorage.setItem('CROCE_ORO_VOLONTARI', JSON.stringify(data.volontari));
-          }
-        })
-        .catch(() => {});
-      fetch('/api/sedi')
-        .then((res) => res.json())
-        .then((data) => {
-          if (data?.sedi && Array.isArray(data.sedi) && data.sedi.length > 0) {
-            const normSedi = normalizzaListaSediAssociative(data.sedi);
-            setSedi(normSedi);
-            localStorage.setItem('CROCE_ORO_SEDI_COMPLETE', JSON.stringify(normSedi));
-          }
-        })
-        .catch(() => {});
       const savedTurni = localStorage.getItem('CROCE_ORO_TURNI_SEDI');
       if (savedTurni) setTurni(normalizzaTurniSedi(JSON.parse(savedTurni)));
       const savedSedi = localStorage.getItem('CROCE_ORO_SEDI_COMPLETE');
@@ -1206,8 +1206,8 @@ const VistaDedicataTabelloneSenzaLogin: React.FC<{
       }
     });
 
-    // Sincronizzazione automatica frequente (ogni 15 secondi) di ridondanza
-    const timer = setInterval(ricaricaDati, 15000);
+    // Rete di sicurezza ogni 5 minuti (gli aggiornamenti live arrivano già in tempo reale via Firestore onSnapshot)
+    const timer = setInterval(ricaricaDati, 5 * 60 * 1000);
     window.addEventListener('storage', ricaricaDati);
     return () => {
       unsubTurni();
@@ -5704,21 +5704,23 @@ export default function App() {
 
       const startedPollAt = Date.now();
       let playedAnyChunk = false;
+      let serverlessAttempts = 0;
 
       const pollStep = async () => {
         if (unmounted || replayedTransmissionIdsRef.current.has(transmissionId)) {
           activeStreamPollersRef.current.delete(transmissionId);
           return;
         }
-        // Se nel frattempo il WebSocket live ha ripreso a consegnare pacchetti vocali, evita doppio audio
+        // Se nel frattempo il canale live ha ripreso a consegnare pacchetti vocali, evita doppio audio e letture superflue
         if (!forceReplay && !playedAnyChunk && Date.now() - lastWsRadioChunkAtRef.current < 1500) {
           activeStreamPollersRef.current.delete(transmissionId);
           return;
         }
 
         try {
-          // Su hosting statico Vercel (www.croceoro.org) usa direttamente Cloud Firestore radio_slots/last_tx
+          // Su hosting statico Vercel (www.croceoro.org) usa direttamente Cloud Firestore radio_slots/last_tx (max 3 tentativi distanziati di 2.5s)
           if (realtime.isServerlessStatic()) {
+            serverlessAttempts++;
             const cloudTx = await realtime.fetchLatestCloudRadioTransmission();
             if (cloudTx && Array.isArray(cloudTx.chunks) && cloudTx.chunks.length > 0) {
               const currentRole = ruoloRef.current === 'admin' ? 'admin' : 'volontario';
@@ -5745,6 +5747,10 @@ export default function App() {
                 markTransmissionFinished(transmissionId);
                 return;
               }
+            }
+            if (serverlessAttempts >= 3) {
+              activeStreamPollersRef.current.delete(transmissionId);
+              return;
             }
           } else {
             const currentRole = ruoloRef.current === 'admin' ? 'admin' : 'volontario';
@@ -5807,11 +5813,15 @@ export default function App() {
           }
         } catch {}
 
-        // Continua il polling incrementale finché la trasmissione è attiva (max 38s di finestra)
-        if (!unmounted && Date.now() - startedPollAt < 38000) {
+        // Continua il polling incrementale (su Vercel max 3 tentativi ogni 2.5s; su Express ogni 600ms per max 38s)
+        const nextDelayMs = realtime.isServerlessStatic() ? 2500 : 600;
+        const canContinue = realtime.isServerlessStatic()
+          ? serverlessAttempts < 3
+          : Date.now() - startedPollAt < 38000;
+        if (!unmounted && canContinue) {
           const timerId = window.setTimeout(() => {
             pollStep();
-          }, 600);
+          }, nextDelayMs);
           activeStreamPollersRef.current.set(transmissionId, timerId);
         } else {
           if (playedAnyChunk) {
@@ -5996,10 +6006,10 @@ export default function App() {
           if (d.postPreview) {
             applicaAnteprimaPostDaPushRef.current(d.postPreview);
           }
-          realtime.refreshPublicRaspberryBoard().catch(() => {});
+          realtime.refreshPublicRaspberryBoard(true).catch(() => {});
         } else if (d.tipo === 'mission_dispatch' || d.tipo === 'mission_ring' || d.tipo === 'turno_update') {
           realtime.ensureConnected();
-          realtime.refreshPublicRaspberryBoard().catch(() => {});
+          realtime.refreshPublicRaspberryBoard(false).catch(() => {});
         } else if (
           d.tipo === 'radio_emergency' ||
           d.tipo === 'radio_ptt' ||
@@ -6012,25 +6022,44 @@ export default function App() {
       }
     };
 
+    let hiddenAtMs = 0;
+    let lastWakeReplayAtMs = 0;
     const onAppWake = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtMs = Date.now();
+        return;
+      }
       if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        const hiddenDurationMs = hiddenAtMs > 0 ? now - hiddenAtMs : 0;
+        hiddenAtMs = 0;
         realtime.ensureConnected();
         vhfRadioEngine.armBackgroundReception().catch(() => {});
         silentResyncPush();
         aggiornaStatoRadioBackground();
-        realtime.refreshPublicRaspberryBoard().catch(() => {});
-        window.setTimeout(() => {
-          checkAndReplayMissedTransmissions();
-        }, 400);
+        if (hiddenDurationMs >= 60_000) {
+          realtime.refreshPublicRaspberryBoard(false).catch(() => {});
+        }
+        // Esegue il replay Cloud Firestore solo dopo un vero rientro dal background (>=8s) e max 1 volta ogni 20s
+        if (hiddenDurationMs >= 8_000 && now - lastWakeReplayAtMs >= 20_000) {
+          lastWakeReplayAtMs = now;
+          window.setTimeout(() => {
+            checkAndReplayMissedTransmissions();
+          }, 400);
+        }
       }
     };
 
     const onNetworkOnline = () => {
       realtime.ensureConnected();
       silentResyncPush();
-      window.setTimeout(() => {
-        checkAndReplayMissedTransmissions();
-      }, 600);
+      const now = Date.now();
+      if (now - lastWakeReplayAtMs >= 15_000) {
+        lastWakeReplayAtMs = now;
+        window.setTimeout(() => {
+          checkAndReplayMissedTransmissions();
+        }, 600);
+      }
     };
 
     const onAudioArmed = () => {
@@ -6046,30 +6075,38 @@ export default function App() {
 
     const unsubNetChanged = realtime.on('NETWORK_CHANGED', () => {
       silentResyncPush();
-      window.setTimeout(() => {
-        checkAndReplayMissedTransmissions();
-      }, 650);
+      const now = Date.now();
+      if (now - lastWakeReplayAtMs >= 15_000) {
+        lastWakeReplayAtMs = now;
+        window.setTimeout(() => {
+          checkAndReplayMissedTransmissions();
+        }, 650);
+      }
     });
 
-    // Fallback di soccorso HTTP: evita di martellare Cloud Firestore ogni 2.5s su Vercel quando
-    // il canale real-time Cloud è già connesso e la radio live è spenta (riduce carico CPU/rete su PC)
+    // Fallback di soccorso HTTP solo per modalità Express quando il WebSocket è giù.
+    // Su hosting statico Vercel (www.croceoro.org) i listener real-time Cloud Firestore (onSnapshot)
+    // consegnano già l'audio live e i rientri dal background gestiscono il replay: evitare polling ogni 2.5s
+    // risparmia oltre 34.000 letture Firestore al giorno per singolo dispositivo!
     let rescueTick = 0;
-    const httpRescueTimer = window.setInterval(() => {
-      if (unmounted) return;
-      if (localPttTransmittingIdRef.current) return;
-      if (document.visibilityState !== 'visible') return;
-      const conn = realtime.getConnectionInfo();
-      if (conn.websocketActive) return;
-      rescueTick++;
-      const radioAttiva =
-        radioPttStateRef.current.enabled ||
-        radioEmergencyRef.current.active ||
-        radioGroupsRef.current.some((g) => g.enabled);
-      if (conn.connected && !radioAttiva && rescueTick % 6 !== 0) {
-        return;
-      }
-      checkAndReplayMissedTransmissions();
-    }, 2500);
+    const httpRescueTimer = realtime.isServerlessStatic()
+      ? 0
+      : window.setInterval(() => {
+          if (unmounted) return;
+          if (localPttTransmittingIdRef.current) return;
+          if (document.visibilityState !== 'visible') return;
+          const conn = realtime.getConnectionInfo();
+          if (conn.websocketActive) return;
+          rescueTick++;
+          const radioAttiva =
+            radioPttStateRef.current.enabled ||
+            radioEmergencyRef.current.active ||
+            radioGroupsRef.current.some((g) => g.enabled);
+          if (conn.connected && !radioAttiva && rescueTick % 6 !== 0) {
+            return;
+          }
+          checkAndReplayMissedTransmissions();
+        }, 2500);
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', onSwMessage);
@@ -6246,7 +6283,7 @@ export default function App() {
     };
 
     inviaPresenzaAttiva();
-    const intervalId = window.setInterval(inviaPresenzaAttiva, 60000);
+    const intervalId = window.setInterval(inviaPresenzaAttiva, 180_000);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         inviaPresenzaAttiva();
@@ -6254,9 +6291,6 @@ export default function App() {
     };
     const onOnline = () => inviaPresenzaAttiva();
     const unsubInit = realtime.on('INIT_SYNC', () => {
-      inviaPresenzaAttiva();
-    });
-    const unsubVols = realtime.on('VOLONTARI_UPDATED', () => {
       inviaPresenzaAttiva();
     });
 
@@ -6268,7 +6302,6 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('online', onOnline);
       unsubInit();
-      unsubVols();
     };
   }, [
     sessioneTurno.attivo,
@@ -6810,10 +6843,10 @@ export default function App() {
       );
     }
 
-    // Heartbeat GPS ogni 20 secondi per mantenere sempre aggiornato lo stato online in Centrale
+    // Heartbeat GPS a mezzo fermo ogni 90 secondi (in movimento watchPosition aggiorna comunque ogni 6 secondi)
     const heartbeatTimer = window.setInterval(() => {
       inviaPingGpsTelefonoServizio(sess, false);
-    }, 20000);
+    }, 90_000);
 
     // Wake Lock schermo per mantenere il GPS attivo quando il telefono è in carica sul mezzo
     let wakeLockSentinel: any = null;

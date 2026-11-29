@@ -52,6 +52,31 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.6.2',
+    dataPubblicazione: '2026-11-29',
+    oraPubblicazione: '13:05',
+    updatedAt: 1795954000000,
+    titolo: 'Novità Aggiornamento App v5.6.2',
+    priorita: 'Ordinaria',
+    changes: [
+      {
+        gruppoLabel: 'Prestazioni Cloud & Risparmio Traffico',
+        testo: 'Ottimizzazione profonda dei collegamenti real-time Cloud Firestore (riduzione di circa l’85-90% delle letture giornaliere): i 12 canali audio della Radio VHF si attivano ora solo quando la radio o un gruppo è acceso e vengono scollegati automaticamente a riposo.',
+        scopes: ['tutti'],
+      },
+      {
+        gruppoLabel: 'Prestazioni Cloud & Risparmio Traffico',
+        testo: 'Eliminati i polling superflui su smartphone, PC Centrale, Monitor Turni e Display Raspberry: ogni schermata ascolta solo i dati necessari e i dispositivi autenticati disconnettono automaticamente i canali pubblici ridondanti.',
+        scopes: ['centrale', 'admin', 'direttivo', 'turni'],
+      },
+      {
+        gruppoLabel: 'GPS & Batteria',
+        testo: 'Ottimizzati gli heartbeat di presenza e il ping GPS dei Telefoni di Servizio quando il mezzo è fermo in sede, mantenendo invariato il tracciamento rapido in movimento.',
+        scopes: ['tutti'],
+      },
+    ],
+  },
+  {
     version: '5.6.1',
     dataPubblicazione: '2026-11-29',
     oraPubblicazione: '12:45',
