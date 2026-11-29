@@ -128,6 +128,7 @@ export async function attivaServiceWorkerEPush(
   inIframe?: boolean;
   endpoint?: string;
   reason?: string;
+  errorDetail?: string;
 }> {
   const inIframe = isRunningInEmbeddedIframe();
   if (typeof window === 'undefined') {
@@ -201,7 +202,7 @@ export async function attivaServiceWorkerEPush(
       new Promise<void>((resolve) => setTimeout(resolve, 4000)),
     ]);
 
-    // 4. Recupera la chiave pubblica VAPID prioritariamente dal proprio origin con timeout rapido (4.5s)
+    // 4. Recupera la chiave pubblica VAPID prioritariamente dal proprio origin con timeout mobile-friendly (9s + 1 retry)
     const sameOriginBase = typeof window !== 'undefined' ? window.location.origin.replace(/\/$/, '') : '';
     const pushBackendBase = realtime.getPushBackendBaseUrl().replace(/\/$/, '');
     const candidateBases = Array.from(
@@ -210,18 +211,37 @@ export async function attivaServiceWorkerEPush(
 
     let vapidKey = '';
     let activePushBase = sameOriginBase;
+    let lastVapidReason: 'vapid_not_configured' | 'vapid_server_error' | 'no_vapid_key' = 'no_vapid_key';
+    let lastVapidErrorDetail = '';
+
     for (const base of candidateBases) {
-      try {
-        const res = await fetchWithTimeout(`${base}/api/vapid-public-key`, { cache: 'no-store' }, 4500);
-        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-          const json = await res.json();
-          if (json && typeof json.publicKey === 'string' && json.publicKey.length > 20) {
+      let attemptOk = false;
+      for (let attempt = 0; attempt < 2 && !attemptOk; attempt++) {
+        try {
+          const res = await fetchWithTimeout(`${base}/api/vapid-public-key`, { cache: 'no-store' }, 9000);
+          const isJson = Boolean(res.headers.get('content-type')?.includes('application/json'));
+          const json = isJson ? await res.json().catch(() => null) : null;
+          if (res.ok && json && typeof json.publicKey === 'string' && json.publicKey.length > 20) {
             vapidKey = json.publicKey;
             activePushBase = base;
+            attemptOk = true;
             break;
           }
+          if (res.status === 503 || json?.code === 'VAPID_NOT_CONFIGURED') {
+            lastVapidReason = 'vapid_not_configured';
+            lastVapidErrorDetail = typeof json?.error === 'string' ? json.error : '';
+            attemptOk = true; // 503 configurazione mancante: inutile ritentare subito sullo stesso host
+            break;
+          }
+          if (res.status >= 500) {
+            lastVapidReason = 'vapid_server_error';
+            lastVapidErrorDetail = typeof json?.error === 'string' ? json.error : `Errore server (${res.status})`;
+          }
+        } catch {
+          // Ritenta una volta su timeout/rete mobile 4G/5G
         }
-      } catch {}
+      }
+      if (vapidKey) break;
     }
 
     if (!vapidKey) {
@@ -230,7 +250,8 @@ export async function attivaServiceWorkerEPush(
         permission,
         subscribed: false,
         inIframe,
-        reason: 'no_vapid_key'
+        reason: lastVapidReason,
+        errorDetail: lastVapidErrorDetail || undefined,
       };
     }
 
@@ -344,7 +365,12 @@ export async function inviaTestPushRadioLocale(): Promise<{ ok: boolean; error?:
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json?.success) {
       if (res.status === 401 || res.status === 403) {
-        return { ok: false, error: 'Sessione non autenticata per il test Push. Effettua il login con PIN o operatore.' };
+        return {
+          ok: false,
+          error:
+            json?.error ||
+            'Sessione non autenticata per il test Push. Collega l’account Google in Centrale o accedi con PIN operatore/volontario.',
+        };
       }
       return { ok: false, error: json?.error || `Errore server Push (${res.status})` };
     }

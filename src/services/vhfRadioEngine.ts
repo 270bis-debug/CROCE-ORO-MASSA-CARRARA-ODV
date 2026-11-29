@@ -269,13 +269,13 @@ class VhfRxRingProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     const sr = (options.processorOptions && options.processorOptions.sampleRate) || 48000;
-    this.capacity = Math.max(16384, Math.floor(sr * 2));
+    this.capacity = Math.max(48000, Math.floor(sr * 3.0));
     this.ring = new Float32Array(this.capacity);
     this.readIdx = 0;
     this.writeIdx = 0;
     this.count = 0;
-    this.prebufferThreshold = Math.floor(sr * 0.045); // 45ms jitter buffer ultra-reattivo stile Zello/BTtalk
-    this.maxBuffered = Math.floor(sr * 0.24);        // 240ms cap anti-latenza
+    this.prebufferThreshold = Math.floor(sr * 0.06); // 60ms jitter buffer fluido per burst Firestore/4G
+    this.maxBuffered = Math.floor(sr * 1.4);         // 1.4s cap per assorbire burst multi-slot senza tagliare parole
     this.playing = false;
     this.lastOut = 0;
 
@@ -364,6 +364,7 @@ class VhfRadioEngine {
   private captureWorkletNode: AudioWorkletNode | null = null;
   private captureProcessor: ScriptProcessorNode | null = null;
   private captureMuteGain: GainNode | null = null;
+  private captureWorkletWatchdog: any = null;
   private isCapturing: boolean = false;
   private captureRequested: boolean = false;
   private pendingAdpcmSamples: number[] = [];
@@ -679,6 +680,9 @@ class VhfRadioEngine {
         createdCtx.onstatechange = () => {
           if (createdCtx.state === 'running') {
             this.flushPendingRxPackets();
+            if (typeof document === 'undefined' || !document.hidden) {
+              this.flushBackgroundVoiceQueue();
+            }
           } else if (createdCtx.state === 'suspended' && this.bgReceptionArmed) {
             createdCtx.resume().catch(() => {});
           }
@@ -690,6 +694,9 @@ class VhfRadioEngine {
         .resume()
         .then(() => {
           this.flushPendingRxPackets();
+          if (typeof document === 'undefined' || !document.hidden) {
+            this.flushBackgroundVoiceQueue();
+          }
         })
         .catch(() => {});
     }
@@ -964,6 +971,14 @@ class VhfRadioEngine {
     }
     if (this.bgStreamChunks.length === 0) return;
     const batch = this.bgStreamChunks.splice(0, this.bgStreamChunks.length);
+    const isVisibleFg = typeof document === 'undefined' || document.hidden !== true;
+    // Se nel frattempo AudioContext si è risvegliato in primo piano, riproduci subito sulla catena HD WebAudio
+    if (isVisibleFg && this.audioCtx && this.audioCtx.state === 'running') {
+      for (const pkt of batch) {
+        this.enqueueEncodedChunk(pkt);
+      }
+      return;
+    }
     const wavUrl = this.buildWavBlobUrlFromChunks(batch);
     if (wavUrl) {
       this.enqueueBackgroundWavUrl(wavUrl);
@@ -2145,6 +2160,16 @@ class VhfRadioEngine {
         return false;
       }
 
+      // Assicura che AudioContext sia effettivamente in stato 'running' dopo getUserMedia (evita cattura muta su Chrome/iOS/Android)
+      if (ctx.state === 'suspended') {
+        try {
+          await Promise.race([
+            ctx.resume(),
+            new Promise<void>((resolve) => setTimeout(resolve, 300)),
+          ]);
+        } catch {}
+      }
+
       // Attendi worklet al massimo 180ms se non ancora pronto, altrimenti usa subito ScriptProcessor senza introdurre lag
       let workletsReady = this.workletsLoadedCtx.has(ctx);
       if (!workletsReady) {
@@ -2208,23 +2233,7 @@ class VhfRadioEngine {
         }
       };
 
-      if (workletsReady) {
-        const blockSize40ms = Math.round(ctx.sampleRate * 0.04); // 1920 @ 48kHz (40ms)
-        const workletNode = new AudioWorkletNode(ctx, 'vhf-capture-processor', {
-          numberOfInputs: 1,
-          numberOfOutputs: 1,
-          channelCount: 1,
-          processorOptions: { blockSize: blockSize40ms },
-        });
-        workletNode.port.onmessage = (ev) => {
-          if (!ev.data?.samples) return;
-          processCapturedBlock(ev.data.samples as Float32Array, ev.data.level);
-        };
-        source.connect(workletNode);
-        workletNode.connect(muteGain);
-        muteGain.connect(ctx.destination);
-        this.captureWorkletNode = workletNode;
-      } else {
+      const attachScriptProcessorFallback = () => {
         const processor = ctx.createScriptProcessor(2048, 1, 1);
         processor.onaudioprocess = (ev) => {
           const inputData = ev.inputBuffer.getChannelData(0);
@@ -2234,6 +2243,49 @@ class VhfRadioEngine {
         processor.connect(muteGain);
         muteGain.connect(ctx.destination);
         this.captureProcessor = processor;
+      };
+
+      if (workletsReady) {
+        let workletBlocksReceived = 0;
+        const blockSize40ms = Math.round(ctx.sampleRate * 0.04); // 1920 @ 48kHz (40ms)
+        const workletNode = new AudioWorkletNode(ctx, 'vhf-capture-processor', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+          processorOptions: { blockSize: blockSize40ms },
+        });
+        workletNode.port.onmessage = (ev) => {
+          if (!ev.data?.samples) return;
+          workletBlocksReceived += 1;
+          processCapturedBlock(ev.data.samples as Float32Array, ev.data.level);
+        };
+        source.connect(workletNode);
+        workletNode.connect(muteGain);
+        muteGain.connect(ctx.destination);
+        this.captureWorkletNode = workletNode;
+
+        // Watchdog anti-silenzio: se su browser/WebView particolari AudioWorklet non emette frame entro 450ms,
+        // commuta automaticamente su ScriptProcessorNode sullo stesso stream attivo
+        if (this.captureWorkletWatchdog) {
+          clearTimeout(this.captureWorkletWatchdog);
+        }
+        this.captureWorkletWatchdog = setTimeout(() => {
+          this.captureWorkletWatchdog = null;
+          if (!this.isCapturing || this.captureWorkletNode !== workletNode) return;
+          if (workletBlocksReceived > 0) return;
+          try {
+            if (ctx.state === 'suspended') {
+              ctx.resume().catch(() => {});
+            }
+            workletNode.port.onmessage = null;
+            workletNode.disconnect();
+            source.disconnect();
+            this.captureWorkletNode = null;
+            attachScriptProcessorFallback();
+          } catch {}
+        }, 450);
+      } else {
+        attachScriptProcessorFallback();
       }
 
       this.captureSource = source;
@@ -2262,6 +2314,10 @@ class VhfRadioEngine {
     this.pendingAdpcmSamples = [];
     this.notifyTxLevel(0);
     this.closeOpusEncoder();
+    if (this.captureWorkletWatchdog) {
+      clearTimeout(this.captureWorkletWatchdog);
+      this.captureWorkletWatchdog = null;
+    }
 
     if (this.captureWorkletNode) {
       try {
@@ -2348,7 +2404,7 @@ class VhfRadioEngine {
     source.connect(rxInput);
 
     const now = ctx.currentTime;
-    if (this.nextPlaybackTime < now + 0.015 || this.nextPlaybackTime > now + 0.75) {
+    if (this.nextPlaybackTime < now + 0.015 || this.nextPlaybackTime > now + 1.4) {
       this.nextPlaybackTime = now + 0.09;
     }
     const startAt = this.nextPlaybackTime;

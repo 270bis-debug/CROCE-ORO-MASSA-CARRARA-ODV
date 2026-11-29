@@ -52,6 +52,28 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.6.1',
+    dataPubblicazione: '2026-11-29',
+    oraPubblicazione: '12:45',
+    updatedAt: 1795952800000,
+    titolo: 'Novità Aggiornamento App v5.6.1',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Radio Live PTT & Audio',
+        scopes: ['tutti'],
+        testo:
+          'Risolto il problema dell’audio muto nella Radio Live PTT su PC, Android e iPhone: abilitata la trasmissione anche per gli Operatori di Centrale autenticati tramite PIN, ampliato il buffer di ricezione per i pacchetti 4G/5G ed eliminata l’interruzione accidentale dei primi frammenti vocali in arrivo.',
+      },
+      {
+        gruppoLabel: 'Notifiche Push & Test Radio',
+        scopes: ['centrale', 'admin', 'tutti'],
+        testo:
+          'Risolto l’errore di autenticazione del pulsante Test Push su PC/Vercel (con rinnovo automatico del token) e migliorata l’attivazione delle notifiche Push VAPID su rete mobile con diagnostica chiara in caso di chiavi VAPID non ancora impostate sul server.',
+      },
+    ],
+  },
+  {
     version: '5.6.0',
     dataPubblicazione: '2026-11-29',
     oraPubblicazione: '11:15',

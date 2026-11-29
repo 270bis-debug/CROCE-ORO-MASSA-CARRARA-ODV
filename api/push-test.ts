@@ -34,12 +34,18 @@ export default async function handler(
       return sendJson(401, { success: false, error: caller.reason || 'Non autorizzato' });
     }
 
-    const pub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+    const pub = (
+      process.env.VAPID_PUBLIC_KEY ||
+      process.env.VITE_VAPID_PUBLIC_KEY ||
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ||
+      ''
+    ).trim();
     const priv = (process.env.VAPID_PRIVATE_KEY || '').trim();
     if (!pub || !priv) {
       return sendJson(503, {
         success: false,
-        error: 'Chiavi VAPID non configurate sul server (imposta VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY).',
+        code: 'VAPID_NOT_CONFIGURED',
+        error: 'Chiavi VAPID non configurate sul server (imposta VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY su Vercel).',
       });
     }
     try {

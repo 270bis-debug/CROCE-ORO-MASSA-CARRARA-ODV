@@ -1470,6 +1470,7 @@ export async function writeRadioSlotDoc(params: {
       } catch (err: any) {
         const code = String(err?.code || '');
         if (code !== 'not-found' && !String(err?.message || '').includes('No document to update')) {
+          console.warn('[RadioSlot] updateDoc operatore fallito:', params.slotId, code, err?.message);
           return false;
         }
       }
@@ -1586,7 +1587,8 @@ export async function writeRadioSlotDoc(params: {
         });
         knownRadioSlotExistsCache.add(params.slotId);
         return true;
-      } catch {
+      } catch (err: any) {
+        console.warn('[RadioSlot] scrittura PIN fallita:', params.slotId, senderVolId, err?.code || err?.message);
         // Prova eventuale hash successivo
       }
     }
@@ -3431,6 +3433,18 @@ export function getCachedVolunteerPinHashes(
   // per account già loggati prima della v5.3.4 o autenticati con Passkey/biometria
   try {
     if (typeof localStorage !== 'undefined') {
+      // Controlla anche la sessione attiva Operatore Centrale (PIN) o Volontario loggato
+      for (const sessionKey of ['CROCE_ORO_UTENTE_CENTRALE', 'CROCE_ORO_VOLONTARIO_LOGGATO']) {
+        const rawSess = localStorage.getItem(sessionKey);
+        if (!rawSess) continue;
+        const parsedSess = JSON.parse(rawSess);
+        if (!parsedSess || typeof parsedSess !== 'object') continue;
+        if (String(parsedSess.id || '').trim() !== volId) continue;
+        if (typeof parsedSess.pinHash === 'string') pushValid(parsedSess.pinHash);
+        if (typeof parsedSess.pin === 'string' && /^[0-9]{4}$/.test(parsedSess.pin.trim())) {
+          pushValid(buildPinResetHash(volId, parsedSess.pin.trim()));
+        }
+      }
       for (const lsKey of ['CROCE_ORO_VOLONTARI_DB', 'CROCE_ORO_VOLONTARI']) {
         const raw = localStorage.getItem(lsKey);
         if (!raw) continue;

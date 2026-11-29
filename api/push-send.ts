@@ -5,12 +5,17 @@ import webpush from 'web-push';
 import { applyStrictCors, readJsonBody, verifyApiCaller } from '../server-lib/apiAuth.js';
 
 function configureWebPush(): { ok: boolean; error?: string } {
-  const pub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const pub = (
+    process.env.VAPID_PUBLIC_KEY ||
+    process.env.VITE_VAPID_PUBLIC_KEY ||
+    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ||
+    ''
+  ).trim();
   const priv = (process.env.VAPID_PRIVATE_KEY || '').trim();
   if (!pub || !priv) {
     return {
       ok: false,
-      error: 'Chiavi VAPID non configurate sul server (imposta VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY).',
+      error: 'Chiavi VAPID non configurate sul server (imposta VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY su Vercel).',
     };
   }
   try {

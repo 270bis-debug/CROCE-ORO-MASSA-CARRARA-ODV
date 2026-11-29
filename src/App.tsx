@@ -5563,6 +5563,14 @@ export default function App() {
         mostraBgPushFeedback('Audio radio attivo. Apri l’app dal link diretto (fuori dall’anteprima) per abilitare le Push.');
       } else if (pushRes.reason === 'permission_denied') {
         mostraBgPushFeedback('Notifiche bloccate sul browser: sbloccale dalle impostazioni del sito per ricevere Push.');
+      } else if (pushRes.reason === 'vapid_not_configured') {
+        mostraBgPushFeedback(
+          'Audio radio attivo. Chiavi VAPID Push mancanti su Vercel: imposta VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY nelle Environment Variables del progetto Vercel e riesegui il deploy.'
+        );
+      } else if (pushRes.reason === 'vapid_server_error') {
+        mostraBgPushFeedback(
+          `Audio radio attivo. Errore server Push VAPID: ${pushRes.errorDetail || 'riprova tra poco.'}`
+        );
       } else if (pushRes.reason === 'no_vapid_key') {
         mostraBgPushFeedback('Audio radio attivo. Server Push VAPID temporaneamente non raggiungibile, riprova tra poco.');
       } else if (pushRes.reason === 'cloud_save_failed') {
@@ -15136,7 +15144,9 @@ KM TOTALI: ${kmTot} KM`;
             }
             if (!isSilentSync && nextSpeaker.speakerId !== localId && nextSpeaker.speakerId !== prevRemoteSpeakerIdRef.current) {
               vhfRadioEngine.armBackgroundReception(`🔒 GRUPPO ${grp.name}: ${nextSpeaker.speakerName}`).catch(() => {});
-              vhfRadioEngine.interruptPlayback();
+              if (prevRemoteSpeakerIdRef.current && prevRemoteSpeakerIdRef.current !== nextSpeaker.speakerId) {
+                vhfRadioEngine.interruptPlayback();
+              }
               vhfRadioEngine.playVhfKeyUp(nextSpeaker.isCentralePriority ? 'priority' : 'normal');
             }
             prevRemoteSpeakerIdRef.current = nextSpeaker.speakerId;
@@ -15173,7 +15183,9 @@ KM TOTALI: ${kmTot} KM`;
                 }
               } else {
                 vhfRadioEngine.armBackgroundReception(`📻 LIVE: ${nextSpeaker.speakerName}`).catch(() => {});
-                vhfRadioEngine.interruptPlayback();
+                if (prevRemoteId && prevRemoteId !== nextSpeaker.speakerId) {
+                  vhfRadioEngine.interruptPlayback();
+                }
                 vhfRadioEngine.playVhfKeyUp(nextSpeaker.isCentralePriority ? 'priority' : 'normal');
               }
             }
@@ -15289,6 +15301,13 @@ KM TOTALI: ${kmTot} KM`;
             setPttTxLevel(0);
           }
           mostraFeedbackPtt(payload?.reason || 'Canale radio PTT non disponibile in questo momento.');
+        }
+      }),
+
+      // 7g. Avviso immediato se la trasmissione vocale non riesce a scrivere sul ponte radio cloud
+      realtime.on('PTT_TX_CLOUD_ERROR', (payload: any) => {
+        if (payload?.reason) {
+          mostraFeedbackPtt(String(payload.reason));
         }
       }),
 

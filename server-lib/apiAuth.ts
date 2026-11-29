@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 
 interface FirebaseAppletConfig {
@@ -14,9 +15,31 @@ interface FirebaseAppletConfig {
 
 let cachedFirebaseConfig: FirebaseAppletConfig | null = null;
 
+function parseFirebaseConfigObject(parsed: any): FirebaseAppletConfig | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : undefined;
+  const projectId = typeof parsed.projectId === 'string' ? parsed.projectId.trim() : undefined;
+  const firestoreDatabaseId =
+    typeof parsed.firestoreDatabaseId === 'string' ? parsed.firestoreDatabaseId.trim() : undefined;
+  if (!apiKey && !projectId) return null;
+  return { apiKey, projectId, firestoreDatabaseId };
+}
+
 function getFirebaseConfig(): FirebaseAppletConfig {
   if (cachedFirebaseConfig) return cachedFirebaseConfig;
 
+  // 1. Caricamento statico tracciato automaticamente dal bundler serverless Vercel (@vercel/nft)
+  try {
+    const req = createRequire(import.meta.url);
+    const bundled = req('../firebase-applet-config.json');
+    const parsed = parseFirebaseConfigObject(bundled);
+    if (parsed) {
+      cachedFirebaseConfig = parsed;
+      return cachedFirebaseConfig;
+    }
+  } catch {}
+
+  // 2. Fallback lettura filesystem (Node/tsx locale o includeFiles)
   const candidatePaths: string[] = [];
   try {
     const thisDir = path.dirname(fileURLToPath(import.meta.url));
@@ -28,20 +51,16 @@ function getFirebaseConfig(): FirebaseAppletConfig {
     try {
       if (fs.existsSync(filePath)) {
         const raw = fs.readFileSync(filePath, 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          cachedFirebaseConfig = {
-            apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : undefined,
-            projectId: typeof parsed.projectId === 'string' ? parsed.projectId.trim() : undefined,
-            firestoreDatabaseId:
-              typeof parsed.firestoreDatabaseId === 'string' ? parsed.firestoreDatabaseId.trim() : undefined,
-          };
+        const parsed = parseFirebaseConfigObject(JSON.parse(raw));
+        if (parsed) {
+          cachedFirebaseConfig = parsed;
           return cachedFirebaseConfig;
         }
       }
     } catch {}
   }
 
+  // 3. Fallback variabili d'ambiente server
   cachedFirebaseConfig = {
     apiKey: (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim() || undefined,
     projectId: (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim() || undefined,

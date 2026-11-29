@@ -4,6 +4,7 @@
 // authenticate both Centrale/Admin operators and PIN-only volunteer smartphones.
 
 import { auth, getCachedVolunteerPinHashes, resolveVolunteerPinHashesWithRosterFallback } from '../services/firebase';
+import { buildPinResetHash } from './hashReset';
 import {
   TELEFONI_SERVIZIO_SESSION_KEY,
   isTelefonoServizioId,
@@ -12,41 +13,79 @@ import {
 
 let interceptorInstalled = false;
 
-function readActiveVolunteerIdFromStorage(): string {
-  if (typeof localStorage === 'undefined') return '';
+interface StoredPinIdentity {
+  volId: string;
+  inlinePin?: string;
+}
+
+function readActivePinIdentityFromStorage(): StoredPinIdentity | null {
+  if (typeof localStorage === 'undefined') return null;
   try {
     // 1. Active service phone session
     const rawPhone = localStorage.getItem(TELEFONI_SERVIZIO_SESSION_KEY);
     if (rawPhone) {
       const parsed = JSON.parse(rawPhone);
       const telId = String(parsed?.telefonoId || '').trim();
-      if (parsed?.attivo && isTelefonoServizioId(telId)) return telId;
+      if (parsed?.attivo && isTelefonoServizioId(telId)) {
+        return { volId: telId };
+      }
     }
   } catch {}
   try {
-    // 2. Active volunteer profile stored by App.tsx
+    // 2. Active Centrale operator profile (PIN-authenticated operator registered in volunteer roster)
+    const rawCentrale = localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE');
+    if (rawCentrale) {
+      const parsed = JSON.parse(rawCentrale);
+      const id = String(parsed?.id || '').trim();
+      const pin = typeof parsed?.pin === 'string' && /^\d{4}$/.test(parsed.pin.trim()) ? parsed.pin.trim() : undefined;
+      if (id && id !== 'vol-admin' && id !== 'admin-centrale-root') {
+        return { volId: id, inlinePin: pin };
+      }
+    }
+  } catch {}
+  try {
+    // 3. Active volunteer profile stored by App.tsx
     const rawActive = localStorage.getItem('CROCE_ORO_VOLONTARIO_LOGGATO');
     if (rawActive) {
       const parsed = JSON.parse(rawActive);
       const id = String(parsed?.id || '').trim();
-      if (id && id !== 'vol-admin' && id !== 'admin-centrale-root') return id;
+      const pin = typeof parsed?.pin === 'string' && /^\d{4}$/.test(parsed.pin.trim()) ? parsed.pin.trim() : undefined;
+      if (id && id !== 'vol-admin' && id !== 'admin-centrale-root') {
+        return { volId: id, inlinePin: pin };
+      }
     }
   } catch {}
   try {
     const rawSub = String(localStorage.getItem('CROCE_ORO_SUBSCRIBED_VOL_ID') || '').trim();
-    if (rawSub && rawSub !== 'vol-admin' && rawSub !== 'admin-centrale-root') return rawSub;
+    if (rawSub && rawSub !== 'vol-admin' && rawSub !== 'admin-centrale-root') {
+      return { volId: rawSub };
+    }
   } catch {}
-  return '';
+  return null;
 }
 
-export async function getApiAuthHeaders(): Promise<Record<string, string>> {
+async function waitForAuthStateReady(timeoutMs: number = 900): Promise<void> {
+  try {
+    if (typeof (auth as any)?.authStateReady === 'function') {
+      await Promise.race([
+        (auth as any).authStateReady(),
+        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+      ]);
+    }
+  } catch {}
+}
+
+export async function getApiAuthHeaders(forceRefreshToken: boolean = false): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
 
   // 1. Firebase Auth ID Token (for Google-signed Admin / Centrale Operator terminals)
   try {
+    if (!auth.currentUser) {
+      await waitForAuthStateReady(900);
+    }
     const user = auth.currentUser;
-    if (user && user.emailVerified) {
-      const token = await user.getIdToken();
+    if (user && !user.isAnonymous) {
+      const token = await user.getIdToken(forceRefreshToken);
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
         return headers;
@@ -54,21 +93,25 @@ export async function getApiAuthHeaders(): Promise<Record<string, string>> {
     }
   } catch {}
 
-  // 2. PIN-verified volunteer or service phone credentials (for PIN-only smartphones)
+  // 2. PIN-verified Centrale Operator, Volunteer, or Service Phone credentials
   try {
-    const volId = readActiveVolunteerIdFromStorage();
-    if (volId) {
-      if (isTelefonoServizioId(volId)) {
-        headers['X-Croce-Oro-Vol-Id'] = volId;
-        headers['X-Croce-Oro-Pin-Hash'] = buildPinHashTelefonoServizio(volId);
+    const ident = readActivePinIdentityFromStorage();
+    if (ident?.volId) {
+      if (isTelefonoServizioId(ident.volId)) {
+        headers['X-Croce-Oro-Vol-Id'] = ident.volId;
+        headers['X-Croce-Oro-Pin-Hash'] = buildPinHashTelefonoServizio(ident.volId);
         return headers;
       }
-      let hashes = getCachedVolunteerPinHashes(volId);
+      let hashes = getCachedVolunteerPinHashes(ident.volId);
+      if (hashes.length === 0 && ident.inlinePin) {
+        const inlineHash = buildPinResetHash(ident.volId, ident.inlinePin);
+        if (inlineHash) hashes = [inlineHash];
+      }
       if (hashes.length === 0) {
-        hashes = await resolveVolunteerPinHashesWithRosterFallback(volId);
+        hashes = await resolveVolunteerPinHashesWithRosterFallback(ident.volId);
       }
       if (hashes.length > 0) {
-        headers['X-Croce-Oro-Vol-Id'] = volId;
+        headers['X-Croce-Oro-Vol-Id'] = ident.volId;
         headers['X-Croce-Oro-Pin-Hash'] = hashes[0];
       }
     }
@@ -95,33 +138,59 @@ function isProtectedSameOriginApiRequest(input: RequestInfo | URL): boolean {
   }
 }
 
+async function performAuthenticatedFetch(
+  baseFetch: typeof window.fetch,
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const existingHeaders = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined)
+  );
+  const alreadyHasAuth =
+    existingHeaders.has('Authorization') ||
+    (existingHeaders.has('X-Croce-Oro-Vol-Id') && existingHeaders.has('X-Croce-Oro-Pin-Hash'));
+
+  if (!alreadyHasAuth) {
+    const authHeaders = await getApiAuthHeaders(false);
+    for (const [k, v] of Object.entries(authHeaders)) {
+      if (v && !existingHeaders.has(k)) {
+        existingHeaders.set(k, v);
+      }
+    }
+  }
+
+  const response = await baseFetch(input, {
+    ...(init || {}),
+    headers: existingHeaders,
+  });
+
+  // Se il token Firebase era scaduto (es. PC risvegliato dallo standby), rigenera una sola volta
+  if (response.status === 401 && !alreadyHasAuth && auth.currentUser && !auth.currentUser.isAnonymous) {
+    try {
+      const refreshedHeaders = await getApiAuthHeaders(true);
+      if (refreshedHeaders['Authorization']) {
+        const retryHeaders = new Headers(
+          init?.headers ?? (input instanceof Request ? input.headers : undefined)
+        );
+        retryHeaders.set('Authorization', refreshedHeaders['Authorization']);
+        return baseFetch(input, {
+          ...(init || {}),
+          headers: retryHeaders,
+        });
+      }
+    } catch {}
+  }
+
+  return response;
+}
+
 export async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const nativeFetch = window.fetch.bind(window);
   if (!isProtectedSameOriginApiRequest(input)) {
     return nativeFetch(input, init);
   }
   try {
-    const existingHeaders = new Headers(
-      init?.headers ?? (input instanceof Request ? input.headers : undefined)
-    );
-    const alreadyHasAuth =
-      existingHeaders.has('Authorization') ||
-      (existingHeaders.has('X-Croce-Oro-Vol-Id') && existingHeaders.has('X-Croce-Oro-Pin-Hash'));
-
-    if (!alreadyHasAuth) {
-      const authHeaders = await getApiAuthHeaders();
-      for (const [k, v] of Object.entries(authHeaders)) {
-        if (v && !existingHeaders.has(k)) {
-          existingHeaders.set(k, v);
-        }
-      }
-    }
-
-    const nextInit: RequestInit = {
-      ...(init || {}),
-      headers: existingHeaders,
-    };
-    return nativeFetch(input, nextInit);
+    return await performAuthenticatedFetch(nativeFetch, input, init);
   } catch {
     return nativeFetch(input, init);
   }
@@ -144,27 +213,7 @@ export function installApiAuthFetchInterceptor(): void {
     }
 
     try {
-      const existingHeaders = new Headers(
-        init?.headers ?? (input instanceof Request ? input.headers : undefined)
-      );
-      const alreadyHasAuth =
-        existingHeaders.has('Authorization') ||
-        (existingHeaders.has('X-Croce-Oro-Vol-Id') && existingHeaders.has('X-Croce-Oro-Pin-Hash'));
-
-      if (!alreadyHasAuth) {
-        const authHeaders = await getApiAuthHeaders();
-        for (const [k, v] of Object.entries(authHeaders)) {
-          if (v && !existingHeaders.has(k)) {
-            existingHeaders.set(k, v);
-          }
-        }
-      }
-
-      const nextInit: RequestInit = {
-        ...(init || {}),
-        headers: existingHeaders,
-      };
-      return originalFetch(input, nextInit);
+      return await performAuthenticatedFetch(originalFetch, input, init);
     } catch {
       return originalFetch(input, init);
     }

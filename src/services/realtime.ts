@@ -413,7 +413,8 @@ class RealtimeService {
   private pttCloudFlushTimer: any = null;
   private lastProcessedCloudBurstId: string = '';
   private seenWsAudioSeqBySpeaker: Map<string, number> = new Map();
-  private seenRadioSeqByTx: Map<string, number> = new Map();
+  private seenRadioSeqByTx: Map<string, Set<number>> = new Map();
+  private lastRadioTxCloudErrorTxId: string = '';
   private radioSlotUnsubscribers: Array<() => void> = [];
   private radioSlotExists: Partial<Record<RadioSlotId, boolean>> = {};
   private radioRingSlotCursor: number = 0;
@@ -554,25 +555,8 @@ class RealtimeService {
     pinHashes: string[];
   } | null {
     if (typeof localStorage === 'undefined') return null;
-    let id = String(this.localRadioClientMeta.volontarioId || '').trim();
-    let nome = '';
-    let qualifica = '';
-    let mezzo = '';
-    let orarioInizio = '';
-    try {
-      const rawActive = localStorage.getItem('CROCE_ORO_VOLONTARIO_LOGGATO');
-      if (rawActive) {
-        const parsed = JSON.parse(rawActive);
-        if (parsed && typeof parsed === 'object') {
-          if (!id && typeof parsed.id === 'string') id = parsed.id.trim();
-          nome = `${parsed.nome || ''} ${parsed.cognome || ''}`.trim() || String(parsed.volontarioNome || '').trim();
-          qualifica = String(parsed.qualifica || '').trim();
-          mezzo = String(parsed.mezzoAttivo || parsed.mezzoScelto || '').trim();
-          orarioInizio = String(parsed.orarioInizio || parsed.ultimoAccesso || '').trim();
-        }
-      }
-    } catch {}
-    // Se attivo un Telefono di Servizio (PIN fisso 0000), fornisce l'identità per la Radio PTT senza toccare l'anagrafica volontari
+
+    // 1. Se attivo un Telefono di Servizio (PIN fisso 0000), fornisce l'identità per la Radio PTT senza toccare l'anagrafica volontari
     const servicePhoneSession = getSessioneTelefonoServizio();
     if (servicePhoneSession && servicePhoneSession.attivo && isTelefonoServizioId(servicePhoneSession.telefonoId)) {
       return {
@@ -585,18 +569,66 @@ class RealtimeService {
       };
     }
 
+    const isUsableVolId = (v: string) => Boolean(v && v !== 'vol-admin' && v !== 'admin-centrale-root');
+    let id = String(this.localRadioClientMeta.volontarioId || '').trim();
+    if (!isUsableVolId(id)) id = '';
+    let nome = '';
+    let qualifica = '';
+    let mezzo = '';
+    let orarioInizio = '';
+    const extraHashes: string[] = [];
+
+    const readSessionObj = (storageKey: string) => {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return;
+        const parsedId = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+        if (!id && isUsableVolId(parsedId)) {
+          id = parsedId;
+        }
+        const effectiveId = isUsableVolId(parsedId) ? parsedId : id;
+        if (effectiveId && parsedId === effectiveId) {
+          if (typeof parsed.pinHash === 'string' && parsed.pinHash.trim().length === 64) {
+            extraHashes.push(parsed.pinHash.trim().toLowerCase());
+          }
+          if (typeof parsed.pin === 'string' && /^\d{4}$/.test(parsed.pin.trim())) {
+            extraHashes.push(buildPinResetHash(effectiveId, parsed.pin.trim()));
+          }
+        }
+        if (!nome) {
+          nome = `${parsed.nome || ''} ${parsed.cognome || ''}`.trim() || String(parsed.volontarioNome || '').trim();
+        }
+        if (!qualifica) {
+          qualifica = String(parsed.qualifica || (storageKey === 'CROCE_ORO_UTENTE_CENTRALE' ? 'Operatore Centrale' : '')).trim();
+        }
+        if (!mezzo) {
+          mezzo = String(parsed.mezzoAttivo || parsed.mezzoScelto || '').trim();
+        }
+        if (!orarioInizio) {
+          orarioInizio = String(parsed.orarioInizio || parsed.ultimoAccesso || '').trim();
+        }
+      } catch {}
+    };
+
+    // 2. Sessione Volontario attivo o Operatore di Centrale loggato via PIN (es. da smartphone senza Google Auth)
+    readSessionObj('CROCE_ORO_VOLONTARIO_LOGGATO');
+    readSessionObj('CROCE_ORO_UTENTE_CENTRALE');
+
     if (!id) {
       try {
-        id = String(localStorage.getItem('CROCE_ORO_SUBSCRIBED_VOL_ID') || '').trim();
+        const subId = String(localStorage.getItem('CROCE_ORO_SUBSCRIBED_VOL_ID') || '').trim();
+        if (isUsableVolId(subId)) id = subId;
       } catch {}
     }
-    if (!id || id === 'vol-admin' || id === 'admin-centrale-root') return null;
+    if (!isUsableVolId(id)) return null;
     if (!nome) {
       try {
         nome = String(localStorage.getItem('CROCE_ORO_SUBSCRIBED_VOL_NOME') || '').trim();
       } catch {}
     }
-    const pinHashes = this.resolveVolunteerPinHashCandidates(id);
+    const pinHashes = this.resolveVolunteerPinHashCandidates(id, extraHashes);
     return {
       id,
       nome: nome || 'Volontario',
@@ -2086,16 +2118,24 @@ class RealtimeService {
             const spkId = String(ch.speakerId || '');
             const seqNum = Number(ch.seq || 0);
             const dedupKey = txId || spkId || 'tx';
-            const lastSeenTxSeq = this.seenRadioSeqByTx.get(dedupKey) || 0;
-            const lastWsSeq = spkId ? (this.seenWsAudioSeqBySpeaker.get(spkId) || 0) : 0;
-            if (seqNum > 0 && (seqNum <= lastSeenTxSeq || (!txId && seqNum <= lastWsSeq))) {
-              continue;
-            }
-            if (seqNum > lastSeenTxSeq) {
-              this.seenRadioSeqByTx.set(dedupKey, seqNum);
+            let seenSet = this.seenRadioSeqByTx.get(dedupKey);
+            if (!seenSet) {
+              seenSet = new Set<number>();
+              this.seenRadioSeqByTx.set(dedupKey, seenSet);
               if (this.seenRadioSeqByTx.size > 40) {
                 const oldestKey = this.seenRadioSeqByTx.keys().next().value;
                 if (oldestKey) this.seenRadioSeqByTx.delete(oldestKey);
+              }
+            }
+            const lastWsSeq = spkId ? (this.seenWsAudioSeqBySpeaker.get(spkId) || 0) : 0;
+            if (seqNum > 0 && (seenSet.has(seqNum) || (!txId && seqNum <= lastWsSeq))) {
+              continue;
+            }
+            if (seqNum > 0) {
+              seenSet.add(seqNum);
+              if (seenSet.size > 600) {
+                const firstVal = seenSet.values().next().value;
+                if (typeof firstVal === 'number') seenSet.delete(firstVal);
               }
             }
             if (spkId && seqNum > lastWsSeq) {
@@ -2220,9 +2260,23 @@ class RealtimeService {
         },
       })
         .then((ok) => {
-          if (ok) this.radioSlotExists[slotId] = true;
+          if (ok) {
+            this.radioSlotExists[slotId] = true;
+          } else if (this.lastRadioTxCloudErrorTxId !== txId) {
+            this.lastRadioTxCloudErrorTxId = txId;
+            this.emit('PTT_TX_CLOUD_ERROR', {
+              reason:
+                'Impossibile inviare la voce sul ponte radio cloud: verifica il login Google in Centrale oppure accedi con il tuo PIN operatore/volontario.',
+            });
+          }
         })
         .catch(() => {});
+    } else if (this.isServerlessStaticHost() && this.lastRadioTxCloudErrorTxId !== txId) {
+      this.lastRadioTxCloudErrorTxId = txId;
+      this.emit('PTT_TX_CLOUD_ERROR', {
+        reason:
+          'Trasmissione vocale non autenticata sul cloud: collega l’account Google in Centrale o accedi con un PIN operatore/volontario valido.',
+      });
     }
 
     // Fallback HTTP radio-burst solo quando su Express locale/Cloud Run con WS temporaneamente giù
@@ -5876,6 +5930,10 @@ class RealtimeService {
       case 'PTT_START': {
         const chId = String(data?.channelId || 'general');
         const isEmerg = Boolean(data?.isEmergency || chId === 'emergency');
+        const incomingVolId = String(data?.volontarioId || '').trim();
+        if (incomingVolId && incomingVolId !== 'vol-admin' && incomingVolId !== 'admin-centrale-root') {
+          this.localRadioClientMeta.volontarioId = incomingVolId;
+        }
         const txId = `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         this.activeRadioTxId = txId;
         this.radioTxRecordedChunks = [];
@@ -7007,18 +7065,40 @@ class RealtimeService {
   }
 
   private resolveVolunteerPinHashCandidates(volId: string, extra?: Array<string | undefined | null>): string[] {
-    const candidates: Array<string | undefined | null> = Array.isArray(extra) ? [...extra] : [];
+    const ordered: string[] = [];
+    const pushHash = (val?: string | null) => {
+      const clean = String(val || '').trim().toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(clean) && !ordered.includes(clean)) {
+        ordered.push(clean);
+      }
+    };
+    if (Array.isArray(extra)) {
+      extra.forEach(pushHash);
+    }
+    if (typeof localStorage !== 'undefined') {
+      for (const sessionKey of ['CROCE_ORO_UTENTE_CENTRALE', 'CROCE_ORO_VOLONTARIO_LOGGATO']) {
+        try {
+          const raw = localStorage.getItem(sessionKey);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && String(parsed.id || '').trim() === volId) {
+            if (typeof parsed.pinHash === 'string') pushHash(parsed.pinHash);
+            if (typeof parsed.pin === 'string' && /^\d{4}$/.test(parsed.pin.trim())) {
+              pushHash(buildPinResetHash(volId, parsed.pin.trim()));
+            }
+          }
+        } catch {}
+      }
+    }
     const list = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
     const found = list.find((v: any) => v && v.id === volId);
     if (found) {
-      if (typeof found.pinHash === 'string' && found.pinHash.length === 64) {
-        candidates.push(found.pinHash);
-      }
+      if (typeof found.pinHash === 'string') pushHash(found.pinHash);
       if (typeof found.pin === 'string' && /^\d{4}$/.test(found.pin.trim())) {
-        candidates.push(buildPinResetHash(volId, found.pin.trim()));
+        pushHash(buildPinResetHash(volId, found.pin.trim()));
       }
     }
-    return candidates.filter((c): c is string => typeof c === 'string' && c.length === 64);
+    return ordered;
   }
 
   private pushVolunteerPresenceToCloud(input: {
