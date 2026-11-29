@@ -89,6 +89,33 @@ export async function getPushSubscriptionStatus(): Promise<{
   }
 }
 
+export function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+}
+
+export function isStandalonePwaMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (window.navigator as any)?.standalone === true
+  );
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number = 4500): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller ? controller.signal : undefined,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function attivaServiceWorkerEPush(
   ruolo: 'volontario' | 'admin',
   volontarioId?: string,
@@ -116,6 +143,17 @@ export async function attivaServiceWorkerEPush(
   const effectiveVolId = volontarioId || (typeof window !== 'undefined' ? localStorage.getItem('CROCE_ORO_SUBSCRIBED_VOL_ID') || undefined : undefined);
   const effectiveVolNome = volontarioNome || (typeof window !== 'undefined' ? localStorage.getItem('CROCE_ORO_SUBSCRIBED_VOL_NOME') || undefined : undefined);
 
+  // Su iPhone/iPad Apple, Web Push richiede obbligatoriamente l'apertura dall'icona su Schermata Home (PWA Standalone)
+  if (isIosDevice() && !isStandalonePwaMode() && (!('Notification' in window) || !('PushManager' in window))) {
+    return {
+      supported: false,
+      permission: 'default',
+      subscribed: false,
+      inIframe,
+      reason: 'ios_requires_home_screen',
+    };
+  }
+
   // 1. Verifica supporto Service Worker e Notifiche
   if (!('serviceWorker' in navigator) || !('Notification' in window)) {
     console.warn('[Push] Service Worker o Notifiche non supportate su questo browser.');
@@ -142,27 +180,39 @@ export async function attivaServiceWorkerEPush(
     };
   }
 
+  if (!('PushManager' in window)) {
+    return {
+      supported: true,
+      permission,
+      subscribed: false,
+      inIframe,
+      reason: isIosDevice() && !isStandalonePwaMode() ? 'ios_requires_home_screen' : 'no_push_manager',
+    };
+  }
+
   try {
     // 3. Registra il Service Worker /sw.js
     const registration = await navigator.serviceWorker.register('/sw.js', {
       scope: '/',
       updateViaCache: 'none'
     });
-    await navigator.serviceWorker.ready;
+    await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+    ]);
 
-    // 4. Recupera la chiave pubblica VAPID dal proprio origin (Vercel /api/vapid-public-key o Express locale)
-    // evitando il vecchio redirect 302 verso ais-pre su cross-origin
+    // 4. Recupera la chiave pubblica VAPID prioritariamente dal proprio origin con timeout rapido (4.5s)
     const sameOriginBase = typeof window !== 'undefined' ? window.location.origin.replace(/\/$/, '') : '';
     const pushBackendBase = realtime.getPushBackendBaseUrl().replace(/\/$/, '');
     const candidateBases = Array.from(
-      new Set([sameOriginBase, '', pushBackendBase, realtime.getApiBaseUrl().replace(/\/$/, '')])
+      new Set([sameOriginBase, pushBackendBase].filter(Boolean))
     );
 
     let vapidKey = '';
     let activePushBase = sameOriginBase;
     for (const base of candidateBases) {
       try {
-        const res = await fetch(`${base}/api/vapid-public-key`, { cache: 'no-store' });
+        const res = await fetchWithTimeout(`${base}/api/vapid-public-key`, { cache: 'no-store' }, 4500);
         if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
           const json = await res.json();
           if (json && typeof json.publicKey === 'string' && json.publicKey.length > 20) {
@@ -174,13 +224,13 @@ export async function attivaServiceWorkerEPush(
       } catch {}
     }
 
-    if (!vapidKey || !('PushManager' in window)) {
+    if (!vapidKey) {
       return {
         supported: true,
         permission,
         subscribed: false,
         inIframe,
-        reason: !('PushManager' in window) ? 'no_push_manager' : 'no_vapid_key'
+        reason: 'no_vapid_key'
       };
     }
 
@@ -233,23 +283,30 @@ export async function attivaServiceWorkerEPush(
 
       // 6b. Registrazione same-origin Express / Vercel
       const registerTargets = Array.from(
-        new Set([activePushBase, sameOriginBase].filter((x) => typeof x === 'string'))
+        new Set([activePushBase, sameOriginBase].filter((x) => typeof x === 'string' && x.length > 0))
       );
       for (const base of registerTargets) {
         try {
           const cleanBase = base.replace(/\/$/, '');
-          const resp = await fetch(`${cleanBase}/api/push-subscribe`, {
+          const resp = await fetchWithTimeout(`${cleanBase}/api/push-subscribe`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: subBody,
             cache: 'no-store'
-          });
+          }, 4500);
           if (resp.ok) registeredOk = true;
         } catch {}
       }
 
       console.log(`[Push] Sottoscrizione Push registrata (${registeredOk ? 'OK' : 'WARN'}) per ruolo: ${ruolo}${effectiveVolId ? ` (volId: ${effectiveVolId})` : ''}`);
-      return { supported: true, permission, subscribed: registeredOk, inIframe, endpoint: subscription.endpoint };
+      return {
+        supported: true,
+        permission,
+        subscribed: registeredOk,
+        inIframe,
+        endpoint: subscription.endpoint,
+        reason: registeredOk ? undefined : 'cloud_save_failed',
+      };
     }
   } catch (err) {
     console.error('[Push] Errore durante registrazione push:', err);
@@ -273,7 +330,7 @@ export async function inviaTestPushRadioLocale(): Promise<{ ok: boolean; error?:
     }
   } catch {}
   if (!endpoint && !subscriptionJson?.endpoint) {
-    return { ok: false, error: 'Sottoscrizione Push non ancora registrata su questo dispositivo.' };
+    return { ok: false, error: 'Sottoscrizione Push non ancora registrata su questo dispositivo. Premi prima "Attiva Ora".' };
   }
   const sameOriginBase = typeof window !== 'undefined' ? window.location.origin.replace(/\/$/, '') : '';
   const pushBase = sameOriginBase || realtime.getPushBackendBaseUrl().replace(/\/$/, '');
@@ -286,6 +343,9 @@ export async function inviaTestPushRadioLocale(): Promise<{ ok: boolean; error?:
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json?.success) {
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, error: 'Sessione non autenticata per il test Push. Effettua il login con PIN o operatore.' };
+      }
       return { ok: false, error: json?.error || `Errore server Push (${res.status})` };
     }
     return { ok: true };

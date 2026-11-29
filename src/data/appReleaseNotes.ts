@@ -52,6 +52,46 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.6.0',
+    dataPubblicazione: '2026-11-29',
+    oraPubblicazione: '11:15',
+    updatedAt: 1795947300000,
+    titolo: 'Novità Aggiornamento App v5.6.0',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Radio VHF/UHF, PTT & Messaggi Vocali',
+        scopes: ['tutti'],
+        testo:
+          'Eliminati i ritardi alla pressione dei pulsanti Radio su PC, Android e Apple iPhone/iPad: attivazione canale, gruppi, PTT e pulsante Emergenza rispondono subito senza blocchi audio e con microfono pronto tra chiamate consecutive.',
+      },
+      {
+        gruppoLabel: 'Radio VHF/UHF, PTT & Messaggi Vocali',
+        scopes: ['tutti'],
+        testo:
+          'Messaggi vocali asincroni esportati in formato universale riproducibile correttamente anche su Apple iPhone/iPad (Safari) oltre che su Android e PC, con invio automatico affidabile al limite di 45 secondi.',
+      },
+      {
+        gruppoLabel: 'Radio VHF/UHF, PTT & Messaggi Vocali',
+        scopes: ['tutti'],
+        testo:
+          'Sincronizzazione live completa di chat radio, clip vocali, gruppi radio e squilli anche per i volontari autenticati con solo PIN e per i Telefoni di Servizio.',
+      },
+      {
+        gruppoLabel: 'Walkie-Talkie Background & Notifiche Push',
+        scopes: ['tutti'],
+        testo:
+          'Unificato il pannello Walkie-Talkie Background nella finestra Radio (rimosso il doppio banner) con stato di attivazione e Test Push immediati, messaggi di diagnostica chiari per iPhone/iPad e supporto completo ai Telefoni di Servizio.',
+      },
+      {
+        gruppoLabel: 'Centrale Operativa & Emergenza Radio',
+        scopes: ['centrale', 'admin'],
+        testo:
+          'Pulsante EMERGENZA ottimizzato anche per Apple iPhone/iPad: il microfono viene autorizzato subito al tocco e aperto automaticamente al termine dell’annuncio vocale senza blocchi del browser.',
+      },
+    ],
+  },
+  {
     version: '5.5.0',
     dataPubblicazione: '2026-11-28',
     oraPubblicazione: '12:30',

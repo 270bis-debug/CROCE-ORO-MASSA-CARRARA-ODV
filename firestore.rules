@@ -99,6 +99,7 @@ service cloud.firestore {
       return slotId in [
         'live_state',
         'last_tx',
+        'chat_feed',
         'slot_0',
         'slot_1',
         'slot_2',
@@ -1598,8 +1599,18 @@ service cloud.firestore {
             isValidId(incoming().volontarioId) &&
             incoming().ownerUid == incoming().volontarioId &&
             incoming().verifyingPinHash.size() == 64 &&
-            exists(/databases/$(database)/documents/pin_reset_profiles/$(incoming().volontarioId)) &&
-            incoming().verifyingPinHash == get(/databases/$(database)/documents/pin_reset_profiles/$(incoming().volontarioId)).data.pinHash
+            (
+              (
+                exists(/databases/$(database)/documents/pin_reset_profiles/$(incoming().volontarioId)) &&
+                incoming().verifyingPinHash == get(/databases/$(database)/documents/pin_reset_profiles/$(incoming().volontarioId)).data.pinHash
+              ) ||
+              (
+                isValidServicePhoneId(incoming().volontarioId) &&
+                exists(/databases/$(database)/documents/service_phones/$(incoming().volontarioId)) &&
+                get(/databases/$(database)/documents/service_phones/$(incoming().volontarioId)).data.attivo == true &&
+                incoming().verifyingPinHash == get(/databases/$(database)/documents/service_phones/$(incoming().volontarioId)).data.pinHash
+              )
+            )
           )
         );
       allow update: if isValidId(subId) &&
@@ -1625,8 +1636,18 @@ service cloud.firestore {
             existing().ownerUid == existing().volontarioId &&
             incoming().ownerUid == existing().ownerUid &&
             incoming().verifyingPinHash.size() == 64 &&
-            exists(/databases/$(database)/documents/pin_reset_profiles/$(existing().volontarioId)) &&
-            incoming().verifyingPinHash == get(/databases/$(database)/documents/pin_reset_profiles/$(existing().volontarioId)).data.pinHash &&
+            (
+              (
+                exists(/databases/$(database)/documents/pin_reset_profiles/$(existing().volontarioId)) &&
+                incoming().verifyingPinHash == get(/databases/$(database)/documents/pin_reset_profiles/$(existing().volontarioId)).data.pinHash
+              ) ||
+              (
+                isValidServicePhoneId(existing().volontarioId) &&
+                exists(/databases/$(database)/documents/service_phones/$(existing().volontarioId)) &&
+                get(/databases/$(database)/documents/service_phones/$(existing().volontarioId)).data.attivo == true &&
+                incoming().verifyingPinHash == get(/databases/$(database)/documents/service_phones/$(existing().volontarioId)).data.pinHash
+              )
+            ) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['endpoint', 'p256dh', 'auth', 'verifyingPinHash', 'updatedAt'])
           )
         );

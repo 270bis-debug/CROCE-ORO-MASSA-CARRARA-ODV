@@ -3,14 +3,28 @@
 // (X-Croce-Oro-Vol-Id + X-Croce-Oro-Pin-Hash) so serverless email & Web Push routes
 // authenticate both Centrale/Admin operators and PIN-only volunteer smartphones.
 
-import { auth, getCachedVolunteerPinHashes } from '../services/firebase';
+import { auth, getCachedVolunteerPinHashes, resolveVolunteerPinHashesWithRosterFallback } from '../services/firebase';
+import {
+  TELEFONI_SERVIZIO_SESSION_KEY,
+  isTelefonoServizioId,
+  buildPinHashTelefonoServizio,
+} from './telefoniServizioStore';
 
 let interceptorInstalled = false;
 
 function readActiveVolunteerIdFromStorage(): string {
   if (typeof localStorage === 'undefined') return '';
   try {
-    // 1. Active volunteer profile stored by App.tsx
+    // 1. Active service phone session
+    const rawPhone = localStorage.getItem(TELEFONI_SERVIZIO_SESSION_KEY);
+    if (rawPhone) {
+      const parsed = JSON.parse(rawPhone);
+      const telId = String(parsed?.telefonoId || '').trim();
+      if (parsed?.attivo && isTelefonoServizioId(telId)) return telId;
+    }
+  } catch {}
+  try {
+    // 2. Active volunteer profile stored by App.tsx
     const rawActive = localStorage.getItem('CROCE_ORO_VOLONTARIO_LOGGATO');
     if (rawActive) {
       const parsed = JSON.parse(rawActive);
@@ -40,11 +54,19 @@ export async function getApiAuthHeaders(): Promise<Record<string, string>> {
     }
   } catch {}
 
-  // 2. PIN-verified volunteer credentials (for PIN-only smartphones)
+  // 2. PIN-verified volunteer or service phone credentials (for PIN-only smartphones)
   try {
     const volId = readActiveVolunteerIdFromStorage();
     if (volId) {
-      const hashes = getCachedVolunteerPinHashes(volId);
+      if (isTelefonoServizioId(volId)) {
+        headers['X-Croce-Oro-Vol-Id'] = volId;
+        headers['X-Croce-Oro-Pin-Hash'] = buildPinHashTelefonoServizio(volId);
+        return headers;
+      }
+      let hashes = getCachedVolunteerPinHashes(volId);
+      if (hashes.length === 0) {
+        hashes = await resolveVolunteerPinHashesWithRosterFallback(volId);
+      }
       if (hashes.length > 0) {
         headers['X-Croce-Oro-Vol-Id'] = volId;
         headers['X-Croce-Oro-Pin-Hash'] = hashes[0];

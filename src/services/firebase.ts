@@ -1362,7 +1362,10 @@ export const RADIO_RING_SLOT_IDS = [
   'slot_11',
 ] as const;
 
-export type RadioSlotId = 'live_state' | 'last_tx' | (typeof RADIO_RING_SLOT_IDS)[number];
+export type RadioSlotId = 'live_state' | 'last_tx' | 'chat_feed' | (typeof RADIO_RING_SLOT_IDS)[number];
+
+const knownRadioSlotExistsCache = new Set<string>();
+const radioPinHashMemoryCache = new Map<string, { hashes: string[]; ts: number }>();
 
 export interface FirestorePushSubRecord {
   subId: string;
@@ -1387,6 +1390,7 @@ export function listenRadioSlotDoc(
       if (!snapshot.exists()) {
         onData(false, null, snapshot.metadata.hasPendingWrites);
       } else {
+        knownRadioSlotExistsCache.add(slotId);
         onData(true, snapshot.data(), snapshot.metadata.hasPendingWrites);
       }
     },
@@ -1442,8 +1446,14 @@ export async function writeRadioSlotDoc(params: {
       ? Math.floor(params.sentAtMs)
       : Date.now();
 
+  const preferUpdateFirst =
+    Boolean(params.knownExists) ||
+    knownRadioSlotExistsCache.has(params.slotId) ||
+    params.slotId === 'live_state' ||
+    params.slotId === 'last_tx';
+
   if (isAuthOperator && user) {
-    if (params.knownExists) {
+    if (preferUpdateFirst) {
       try {
         await updateDoc(ref, {
           txId: safeTxId,
@@ -1455,6 +1465,7 @@ export async function writeRadioSlotDoc(params: {
           verifyingPinHash: '----',
           updatedAt: serverTimestamp(),
         });
+        knownRadioSlotExistsCache.add(params.slotId);
         return true;
       } catch (err: any) {
         const code = String(err?.code || '');
@@ -1478,6 +1489,7 @@ export async function writeRadioSlotDoc(params: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      knownRadioSlotExistsCache.add(params.slotId);
       return true;
     } catch {
       try {
@@ -1491,6 +1503,7 @@ export async function writeRadioSlotDoc(params: {
           verifyingPinHash: '----',
           updatedAt: serverTimestamp(),
         });
+        knownRadioSlotExistsCache.add(params.slotId);
         return true;
       } catch {
         return false;
@@ -1498,16 +1511,30 @@ export async function writeRadioSlotDoc(params: {
     }
   }
 
-  // Smartphone volontario PIN-only: scrittura autenticata tramite pinHash su /pin_reset_profiles/{senderVolunteerId}
+  // Smartphone volontario PIN-only o Telefono di Servizio: scrittura autenticata tramite pinHash
   const senderVolId = String(params.senderVolunteerId || '').trim();
   if (!senderVolId || !VALID_DOC_ID_REGEX.test(senderVolId) || senderVolId === 'vol-admin' || senderVolId === 'admin-centrale-root') {
     return false;
   }
-  const hashes = await resolveVolunteerPinHashesWithRosterFallback(senderVolId, params.verifyingPinHashes || []);
+
+  let hashes: string[] = [];
+  if (isTelefonoServizioId(senderVolId)) {
+    hashes = [buildPinResetHash(senderVolId, PIN_TELEFONO_SERVIZIO)];
+  } else {
+    const cached = radioPinHashMemoryCache.get(senderVolId);
+    if (cached && Date.now() - cached.ts < 120_000 && cached.hashes.length > 0) {
+      hashes = cached.hashes;
+    } else {
+      hashes = await resolveVolunteerPinHashesWithRosterFallback(senderVolId, params.verifyingPinHashes || []);
+      if (hashes.length > 0) {
+        radioPinHashMemoryCache.set(senderVolId, { hashes, ts: Date.now() });
+      }
+    }
+  }
   if (hashes.length === 0) return false;
 
   for (const hash of hashes) {
-    if (params.knownExists) {
+    if (preferUpdateFirst) {
       try {
         await updateDoc(ref, {
           txId: safeTxId,
@@ -1519,6 +1546,7 @@ export async function writeRadioSlotDoc(params: {
           verifyingPinHash: hash,
           updatedAt: serverTimestamp(),
         });
+        knownRadioSlotExistsCache.add(params.slotId);
         return true;
       } catch (err: any) {
         const code = String(err?.code || '');
@@ -1542,6 +1570,7 @@ export async function writeRadioSlotDoc(params: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      knownRadioSlotExistsCache.add(params.slotId);
       return true;
     } catch {
       try {
@@ -1555,6 +1584,7 @@ export async function writeRadioSlotDoc(params: {
           verifyingPinHash: hash,
           updatedAt: serverTimestamp(),
         });
+        knownRadioSlotExistsCache.add(params.slotId);
         return true;
       } catch {
         // Prova eventuale hash successivo
@@ -1634,11 +1664,13 @@ export async function savePushSubscriptionFirestore(params: {
     }
   }
 
-  // Smartphone volontario senza Google Auth: verifica crittografica tramite pinHash in pin_reset_profiles/{volontarioId}
+  // Smartphone volontario senza Google Auth o Telefono di Servizio: verifica crittografica tramite pinHash
   if (!safeVolId || !VALID_DOC_ID_REGEX.test(safeVolId) || safeVolId === 'vol-admin' || safeVolId === 'admin-centrale-root') {
     return false;
   }
-  const hashes = getCachedVolunteerPinHashes(safeVolId, params.verifyingPinHashes || []);
+  const hashes = isTelefonoServizioId(safeVolId)
+    ? [buildPinResetHash(safeVolId, PIN_TELEFONO_SERVIZIO)]
+    : await resolveVolunteerPinHashesWithRosterFallback(safeVolId, params.verifyingPinHashes || []);
   if (hashes.length === 0) return false;
 
   const cleanVolSlug = safeVolId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
@@ -3682,7 +3714,7 @@ export interface BachecaAckRecord {
   updatedAt?: any;
 }
 
-async function resolveVolunteerPinHashesWithRosterFallback(
+export async function resolveVolunteerPinHashesWithRosterFallback(
   volId: string,
   extraCandidates: Array<string | undefined | null> = []
 ): Promise<string[]> {

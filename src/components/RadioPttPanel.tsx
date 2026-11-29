@@ -102,6 +102,10 @@ interface RadioPttPanelProps {
   bgPushSubscribed?: boolean;
   bgPermission?: NotificationPermission;
   bgInIframe?: boolean;
+  bgBusy?: boolean;
+  bgTestBusy?: boolean;
+  bgStatusNote?: string | null;
+  bgIosRequiresHomeScreen?: boolean;
   onToggleBgRadio?: () => void;
   onTestPushRadio?: () => void;
   compact?: boolean;
@@ -143,6 +147,10 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
   bgPushSubscribed = false,
   bgPermission = 'default',
   bgInIframe = false,
+  bgBusy = false,
+  bgTestBusy = false,
+  bgStatusNote = null,
+  bgIosRequiresHomeScreen = false,
   onToggleBgRadio,
   onTestPushRadio,
   compact = false,
@@ -175,6 +183,7 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
   const onEmergencyPttStopRef = useRef(onEmergencyPttStop);
   const onCancelEmergencyTxRef = useRef(onCancelEmergencyTx);
   const emergencyPhaseRef = useRef(emergencyPhase);
+  const handleStopAndSendRecordingRef = useRef<() => void>(() => {});
   onPttStartRef.current = onPttStart;
   onPttStopRef.current = onPttStop;
   onEmergencyPttStartRef.current = onEmergencyPttStart;
@@ -350,7 +359,7 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
       setRecordingSec((prev) => {
         const next = prev + 1;
         if (next >= 45) {
-          handleStopAndSendRecording();
+          handleStopAndSendRecordingRef.current();
         }
         return next;
       });
@@ -366,7 +375,9 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
 
   const handleStartRecording = async () => {
     setRecordingError(null);
-    await vhfRadioEngine.unlockAudio();
+    // Non bloccare il gesto utente su iOS Safari con await prima di getUserMedia:
+    // avvia la richiesta microfono immediatamente e sblocca AudioContext in parallelo
+    vhfRadioEngine.unlockAudio().catch(() => {});
     const ok = await vhfRadioEngine.startAudioMessageRecording((msg) => {
       setRecordingError(msg);
     });
@@ -394,6 +405,9 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
     } else {
       setRecordingError('Registrazione troppo breve o non valida.');
     }
+  };
+  handleStopAndSendRecordingRef.current = () => {
+    void handleStopAndSendRecording();
   };
 
   const handlePointerDownPtt = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -987,22 +1001,28 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
                 {bgPushSubscribed && onTestPushRadio && (
                   <button
                     type="button"
+                    disabled={bgTestBusy || bgBusy}
                     onClick={onTestPushRadio}
-                    className="px-2 py-1 rounded-lg text-[10px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 cursor-pointer"
+                    className="px-2 py-1 rounded-lg text-[10px] font-bold bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-50 text-sky-300 border border-sky-500/40 cursor-pointer"
                   >
-                    Test Push
+                    {bgTestBusy ? 'Invio...' : 'Test Push'}
                   </button>
                 )}
                 <button
                   type="button"
+                  disabled={bgBusy}
                   onClick={onToggleBgRadio}
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide cursor-pointer border transition-colors ${
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide cursor-pointer disabled:opacity-60 border transition-colors ${
                     bgRadioArmed && bgPushSubscribed
                       ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/50'
                       : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300 shadow-sm'
                   }`}
                 >
-                  {bgRadioArmed && bgPushSubscribed ? '✓ Attivo' : 'Attiva Ora'}
+                  {bgBusy
+                    ? 'Attivazione...'
+                    : bgRadioArmed && bgPushSubscribed
+                    ? '✓ Attivo'
+                    : 'Attiva Ora'}
                 </button>
               </div>
             </div>
@@ -1037,9 +1057,19 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
                 {continuousShiftListen ? '● In Turno ON' : 'Attiva in Turno'}
               </button>
             </div>
+            {bgStatusNote && (
+              <div className="text-[10.5px] px-2 py-1.5 rounded-lg bg-sky-950/70 border border-sky-500/40 text-sky-200 font-semibold leading-snug">
+                {bgStatusNote}
+              </div>
+            )}
+            {bgIosRequiresHomeScreen && !bgPushSubscribed && (
+              <div className="text-[10px] text-amber-200 leading-snug bg-amber-950/50 border border-amber-500/35 rounded-lg px-2 py-1.5">
+                Su Apple iPhone/iPad: per le notifiche Push a schermo spento apri questo sito in Safari, tocca Condividi &rarr; Aggiungi alla schermata Home e apri l&apos;app dall&apos;icona installata.
+              </div>
+            )}
             {bgInIframe && !bgPushSubscribed && (
               <div className="text-[10px] text-amber-300/90 leading-snug">
-                Per la ricezione a schermo spento su smartphone apri l&apos;app dal link diretto (www.croceoro.org) o installata su Home.
+                Per la ricezione a schermo spento su smartphone apri l&apos;app dal link diretto o installata su Home.
               </div>
             )}
             {!bgInIframe && bgPermission === 'denied' && (
@@ -1109,6 +1139,9 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
             onPointerDown={handlePointerDownPtt}
             onPointerUp={handlePointerEndPtt}
             onPointerCancel={handlePointerEndPtt}
+            onTouchMove={(e) => {
+              if (isHoldingPttRef.current) e.preventDefault();
+            }}
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -1169,6 +1202,9 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
               onPointerDown={handlePointerDownEmerg}
               onPointerUp={handlePointerEndEmerg}
               onPointerCancel={handlePointerEndEmerg}
+              onTouchMove={(e) => {
+                if (isHoldingEmergRef.current) e.preventDefault();
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();

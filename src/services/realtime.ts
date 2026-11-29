@@ -439,6 +439,10 @@ class RealtimeService {
     seq: number;
   }> = [];
   private lastRadioPushSentAtByChannel: Map<string, number> = new Map();
+  private lastRadioGroupsUpdatedAt: number = 0;
+  private lastRadioRingTimestamp: number = 0;
+  private seenRadioChatIds: Set<string> = new Set();
+  private radioChatMessages: any[] = [];
   private localRadioClientMeta: {
     opus: boolean;
     volontarioId: string;
@@ -1779,10 +1783,43 @@ class RealtimeService {
     this.radioSlotExists = {};
   }
 
+  private sanitizeRadioGroupsForLiveState(groups: any[]): any[] {
+    if (!Array.isArray(groups)) return [];
+    return groups.slice(0, 40).map((g: any) => ({
+      id: String(g?.id || ''),
+      name: String(g?.name || '').slice(0, 80),
+      enabled: Boolean(g?.enabled),
+      memberIds: Array.isArray(g?.memberIds) ? g.memberIds.map(String).slice(0, 120) : [],
+      createdBy: g?.createdBy ? String(g.createdBy).slice(0, 80) : undefined,
+      createdAt: Number(g?.createdAt || 0) || undefined,
+      toggledBy: g?.toggledBy ? String(g.toggledBy).slice(0, 80) : undefined,
+      toggledAt: Number(g?.toggledAt || 0) || undefined,
+      activeSpeaker: g?.activeSpeaker || null,
+    }));
+  }
+
+  private mergeRadioNotificheById(existing: any[], incoming: any[]): any[] {
+    const map = new Map<string, any>();
+    const order: string[] = [];
+    const add = (item: any) => {
+      if (!item || typeof item !== 'object') return;
+      const id = String(item.id || '');
+      if (!id) return;
+      if (!map.has(id)) {
+        order.push(id);
+      }
+      const prev = map.get(id);
+      map.set(id, prev ? { ...prev, ...item, audioDataUrl: item.audioDataUrl || prev.audioDataUrl } : item);
+    };
+    (Array.isArray(existing) ? existing : []).forEach(add);
+    (Array.isArray(incoming) ? incoming : []).forEach(add);
+    return order.map((id) => map.get(id)).filter(Boolean).slice(-60);
+  }
+
   private attachRadioSlotListeners() {
     this.detachRadioSlotListeners();
 
-    // 1. Listener ultra-rapido per stato PTT/Emergenza/Gruppi (<150ms, separato dal pesante sync_shards/mission)
+    // 1. Listener ultra-rapido per stato PTT/Emergenza/Gruppi/Squillo (<150ms, funziona per Operatori, Volontari PIN e Telefoni di Servizio)
     let liveStateLoaded = false;
     const unsubLive = listenRadioSlotDoc(
       'live_state',
@@ -1798,13 +1835,20 @@ class RealtimeService {
         const prevActiveSpeaker = this.cloudState.radioPtt?.activeSpeaker || null;
         const prevEmergency = this.cloudState.radioEmergency || null;
         const prevPttEnabled = Boolean(this.cloudState.radioPtt?.enabled ?? this.cloudState.radioPttEnabled);
+        const prevToggledAt = Number(this.cloudState.radioPtt?.toggledAt || this.cloudState.radioPttToggledAt || 0);
+        const prevGroups: any[] = Array.isArray(this.cloudState.radioGroups) ? this.cloudState.radioGroups : [];
         const prevGroupSpeakers =
           this.cloudState.radioGroupSpeakers && typeof this.cloudState.radioGroupSpeakers === 'object'
             ? { ...this.cloudState.radioGroupSpeakers }
             : {};
 
+        // 1a. Stato Radio Generale (PTT Live) + Active Speaker
         if ('radioPttEnabled' in p || 'radioPttActiveSpeaker' in p) {
-          const nextEnabled = 'radioPttEnabled' in p ? Boolean(p.radioPttEnabled) : prevPttEnabled;
+          const incomingToggledAt = Number(p.radioPttToggledAt || 0);
+          const isStaleToggle = !isFirst && incomingToggledAt > 0 && prevToggledAt > 0 && incomingToggledAt < prevToggledAt;
+          const nextEnabled = isStaleToggle
+            ? prevPttEnabled
+            : ('radioPttEnabled' in p ? Boolean(p.radioPttEnabled) : prevPttEnabled);
           const rawSpk = 'radioPttActiveSpeaker' in p ? p.radioPttActiveSpeaker : prevActiveSpeaker;
           const spkTs = Number(rawSpk?.lastChunkAt || rawSpk?.startedAt || docData.sentAtMs || 0);
           const isFresh = rawSpk && typeof rawSpk === 'object' && (!spkTs || Date.now() - spkTs < 30000);
@@ -1812,22 +1856,92 @@ class RealtimeService {
           this.cloudState.radioPtt = {
             ...(this.cloudState.radioPtt || { enabled: false, activeSpeaker: null }),
             enabled: nextEnabled,
-            toggledBy: p.radioPttToggledBy ?? this.cloudState.radioPtt?.toggledBy,
-            toggledAt: p.radioPttToggledAt ?? this.cloudState.radioPtt?.toggledAt,
+            toggledBy: isStaleToggle
+              ? this.cloudState.radioPtt?.toggledBy
+              : (p.radioPttToggledBy ?? this.cloudState.radioPtt?.toggledBy),
+            toggledAt: isStaleToggle
+              ? prevToggledAt
+              : (incomingToggledAt || this.cloudState.radioPtt?.toggledAt),
             codecMode: 'adpcm-24k',
             activeSpeaker: (nextEnabled || nextSpk?.isEmergency) ? nextSpk : null,
           };
-          if (isRemoteLive && nextEnabled !== prevPttEnabled) {
-            this.emit('RADIO_PTT_STATE', { radioPtt: this.cloudState.radioPtt });
+          this.cloudState.radioPttEnabled = nextEnabled;
+          this.cloudState.radioPttToggledAt = this.cloudState.radioPtt.toggledAt;
+
+          // Emette SEMPRE sia su primo caricamento (isInitialSync: true) sia su variazioni live
+          if (isFirst || nextEnabled !== prevPttEnabled) {
+            this.emit('RADIO_PTT_STATE', {
+              radioPtt: this.cloudState.radioPtt,
+              isInitialSync: isFirst,
+            });
           }
-          if (isRemoteLive && (prevActiveSpeaker?.speakerId || null) !== (this.cloudState.radioPtt.activeSpeaker?.speakerId || null)) {
+          if (
+            (isFirst && this.cloudState.radioPtt.activeSpeaker) ||
+            (isRemoteLive && (prevActiveSpeaker?.speakerId || null) !== (this.cloudState.radioPtt.activeSpeaker?.speakerId || null))
+          ) {
             this.emit('PTT_SPEAKER_CHANGED', {
               channelId: this.cloudState.radioPtt.activeSpeaker?.channelId || prevActiveSpeaker?.channelId || 'general',
               radioPtt: this.cloudState.radioPtt,
+              isInitialSync: isFirst,
             });
           }
         }
 
+        // 1b. Gruppi Radio (sincronizzati anche per Volontari PIN-only e Telefoni di Servizio senza accesso a sync_shards/config)
+        if (Array.isArray(p.radioGroups)) {
+          const incomingGroupsUpdatedAt = Number(p.radioGroupsUpdatedAt || docData.sentAtMs || 0);
+          const isStaleGroups =
+            !isFirst &&
+            incomingGroupsUpdatedAt > 0 &&
+            this.lastRadioGroupsUpdatedAt > 0 &&
+            incomingGroupsUpdatedAt < this.lastRadioGroupsUpdatedAt;
+          if (!isStaleGroups) {
+            if (incomingGroupsUpdatedAt > this.lastRadioGroupsUpdatedAt) {
+              this.lastRadioGroupsUpdatedAt = incomingGroupsUpdatedAt;
+            }
+            const prevMap = new Map<string, any>(prevGroups.map((g: any) => [String(g?.id || ''), g]));
+            const incomingGroups = p.radioGroups.map((g: any) => {
+              const gid = String(g?.id || '');
+              const liveSpk = p.radioGroupSpeakers && typeof p.radioGroupSpeakers === 'object' ? p.radioGroupSpeakers[gid] : undefined;
+              const rawSpk = liveSpk !== undefined ? liveSpk : g?.activeSpeaker;
+              const ts = Number(rawSpk?.lastChunkAt || rawSpk?.startedAt || docData.sentAtMs || 0);
+              const freshSpk = rawSpk && typeof rawSpk === 'object' && (!ts || Date.now() - ts < 30000) ? rawSpk : null;
+              return {
+                ...g,
+                id: gid,
+                enabled: Boolean(g?.enabled),
+                memberIds: Array.isArray(g?.memberIds) ? g.memberIds.map(String) : [],
+                activeSpeaker: Boolean(g?.enabled) ? freshSpk : null,
+              };
+            });
+            let toggledGroupId: string | undefined;
+            let toggledEnabled: boolean | undefined;
+            let toggledBy: string | undefined;
+            if (isRemoteLive) {
+              for (const g of incomingGroups) {
+                const prevG = prevMap.get(g.id);
+                if (prevG && Boolean(prevG.enabled) !== Boolean(g.enabled)) {
+                  toggledGroupId = g.id;
+                  toggledEnabled = Boolean(g.enabled);
+                  toggledBy = g.toggledBy;
+                  break;
+                }
+              }
+            }
+            const prevSig = JSON.stringify(prevGroups.map((g: any) => [g.id, g.name, Boolean(g.enabled), g.memberIds]));
+            const nextSig = JSON.stringify(incomingGroups.map((g: any) => [g.id, g.name, Boolean(g.enabled), g.memberIds]));
+            this.cloudState.radioGroups = incomingGroups;
+            if (isFirst || prevSig !== nextSig || toggledGroupId !== undefined) {
+              this.emit('RADIO_GROUPS_UPDATED', {
+                radioGroups: incomingGroups,
+                isInitialSync: isFirst,
+                ...(toggledGroupId !== undefined ? { toggledGroupId, toggledEnabled, toggledBy } : {}),
+              });
+            }
+          }
+        }
+
+        // 1c. Speaker attivi nei singoli Gruppi
         if (p.radioGroupSpeakers && typeof p.radioGroupSpeakers === 'object') {
           this.cloudState.radioGroupSpeakers = { ...p.radioGroupSpeakers };
           const currentGroups: any[] = Array.isArray(this.cloudState.radioGroups) ? this.cloudState.radioGroups : [];
@@ -1840,9 +1954,9 @@ class RealtimeService {
             const rawNext = p.radioGroupSpeakers[gid] || null;
             const ts = Number(rawNext?.lastChunkAt || rawNext?.startedAt || docData.sentAtMs || 0);
             const nextSpk = rawNext && typeof rawNext === 'object' && (!ts || Date.now() - ts < 30000) ? rawNext : null;
-            if ((prevSpk?.speakerId || null) !== (nextSpk?.speakerId || null)) {
+            if ((isFirst && nextSpk) || (isRemoteLive && (prevSpk?.speakerId || null) !== (nextSpk?.speakerId || null))) {
               const grpBase = currentGroups.find((g: any) => String(g?.id || '') === gid);
-              if (grpBase && isRemoteLive) {
+              if (grpBase) {
                 const updatedGrp = { ...grpBase, activeSpeaker: nextSpk };
                 this.cloudState.radioGroups = currentGroups.map((g: any) => (String(g?.id || '') === gid ? updatedGrp : g));
                 this.emit('PTT_SPEAKER_CHANGED', {
@@ -1850,33 +1964,107 @@ class RealtimeService {
                   groupId: gid,
                   activeSpeaker: nextSpk,
                   radioGroup: updatedGrp,
+                  isInitialSync: isFirst,
                 });
               }
             }
           });
         }
 
+        // 1d. Emergenza Radio Prioritaria
         if (p.radioEmergency && typeof p.radioEmergency === 'object') {
           const emTs = Number(p.radioEmergency.triggeredAt || 0);
-          const emFresh = !p.radioEmergency.active || !emTs || Date.now() - emTs < 120000;
-          const normalizedEm = emFresh
-            ? p.radioEmergency
-            : { active: false, triggeredBy: p.radioEmergency.triggeredBy, triggeredAt: emTs, message: '' };
-          this.cloudState.radioEmergency = normalizedEm;
-          const emChanged =
-            Boolean(normalizedEm.active) !== Boolean(prevEmergency?.active) ||
-            Number(normalizedEm.triggeredAt || 0) !== Number(prevEmergency?.triggeredAt || 0);
-          if (isRemoteLive && emChanged) {
-            this.emit('RADIO_EMERGENCY_STATE', {
-              radioEmergency: normalizedEm,
-              radioPtt: this.cloudState.radioPtt,
-            });
+          const prevEmTs = Number(prevEmergency?.triggeredAt || 0);
+          const isStaleEm = !isFirst && emTs > 0 && prevEmTs > 0 && emTs < prevEmTs;
+          if (!isStaleEm) {
+            const emFresh = !p.radioEmergency.active || !emTs || Date.now() - emTs < 120000;
+            const normalizedEm = emFresh
+              ? p.radioEmergency
+              : { active: false, triggeredBy: p.radioEmergency.triggeredBy, triggeredAt: emTs, message: '' };
+            this.cloudState.radioEmergency = normalizedEm;
+            const emChanged =
+              Boolean(normalizedEm.active) !== Boolean(prevEmergency?.active) ||
+              Number(normalizedEm.triggeredAt || 0) !== Number(prevEmergency?.triggeredAt || 0);
+            if ((isFirst && normalizedEm.active) || (isRemoteLive && emChanged)) {
+              this.emit('RADIO_EMERGENCY_STATE', {
+                radioEmergency: normalizedEm,
+                radioPtt: this.cloudState.radioPtt,
+                isInitialSync: isFirst,
+              });
+            }
+          }
+        }
+
+        // 1e. Squillo / Sirena Centrale <-> Equipaggi (funziona anche per Volontari PIN-only e Telefoni di Servizio)
+        if (p.ringing && typeof p.ringing === 'object') {
+          const rTs = Number(p.ringing.timestamp || 0);
+          const isFreshRing = rTs > 0 && Date.now() - rTs < 25000;
+          const prevRinging = this.cloudState.ringing || null;
+          if (rTs >= this.lastRadioRingTimestamp) {
+            this.lastRadioRingTimestamp = rTs;
+            this.cloudState.ringing = p.ringing;
+            if (isRemoteLive) {
+              if (p.ringing.active && isFreshRing && (!prevRinging?.active || rTs !== Number(prevRinging?.timestamp || 0))) {
+                this.emit('RING_TRIGGERED', { ringing: p.ringing });
+              } else if (!p.ringing.active && prevRinging?.active) {
+                this.emit('RING_STOPPED', {});
+              }
+            }
           }
         }
       },
       () => {}
     );
     this.radioSlotUnsubscribers.push(unsubLive);
+
+    // 1b. Listener chat radio & clip vocali (bidirezionale Centrale <-> Volontari PIN <-> Telefoni di Servizio)
+    let chatFeedLoaded = false;
+    const unsubChat = listenRadioSlotDoc(
+      'chat_feed',
+      (exists, docData, fromLocalPendingWrite) => {
+        const isFirst = !chatFeedLoaded;
+        chatFeedLoaded = true;
+        this.radioSlotExists['chat_feed'] = exists;
+        if (!exists || !docData || fromLocalPendingWrite) return;
+        const msgs = Array.isArray(docData.payload?.messages) ? docData.payload.messages : [];
+        if (msgs.length === 0) return;
+
+        const newlyArrived: any[] = [];
+        for (const m of msgs) {
+          if (!m || !m.id) continue;
+          const mid = String(m.id);
+          if (!this.seenRadioChatIds.has(mid)) {
+            this.seenRadioChatIds.add(mid);
+            if (!isFirst) {
+              newlyArrived.push(m);
+            }
+          }
+        }
+        if (this.seenRadioChatIds.size > 200) {
+          const trimmed = Array.from(this.seenRadioChatIds).slice(-120);
+          this.seenRadioChatIds = new Set(trimmed);
+        }
+
+        this.radioChatMessages = msgs.slice(-25);
+        const merged = this.mergeRadioNotificheById(this.cloudState.notifiche || [], msgs);
+        this.cloudState.notifiche = merged;
+
+        if (isFirst) {
+          this.emit('RADIO_CHAT_FEED_UPDATED', { notifiche: merged, isInitialSync: true });
+        } else if (newlyArrived.length > 0) {
+          this.emit('RADIO_CHAT_FEED_UPDATED', { notifiche: merged, isInitialSync: false });
+          for (const item of newlyArrived) {
+            this.emit('NEW_NOTIFICATION', { notifica: item, source: 'radio_chat_feed' });
+          }
+          // Se siamo un operatore Centrale, persisti anche nello shard mission per storicizzazione
+          if (this.firebaseSession.isAuthorized) {
+            this.scheduleShardWrite('mission', { notifiche: merged.slice(-40) });
+          }
+        }
+      },
+      () => {}
+    );
+    this.radioSlotUnsubscribers.push(unsubChat);
 
     // 2. Listener sui 12 ring-slot audio (zero contesa 1-write/sec: ogni slot viene riscritto max ogni 1.92s!)
     RADIO_RING_SLOT_IDS.forEach((slotId) => {
@@ -1953,12 +2141,57 @@ class RealtimeService {
         radioPttToggledBy: this.cloudState.radioPtt?.toggledBy || this.cloudState.radioPttToggledBy || null,
         radioPttToggledAt: this.cloudState.radioPtt?.toggledAt || this.cloudState.radioPttToggledAt || 0,
         radioPttActiveSpeaker: this.cloudState.radioPtt?.activeSpeaker || null,
+        radioGroups: this.sanitizeRadioGroupsForLiveState(this.cloudState.radioGroups || []),
+        radioGroupsUpdatedAt: this.lastRadioGroupsUpdatedAt || Date.now(),
         radioGroupSpeakers: this.cloudState.radioGroupSpeakers || {},
         radioEmergency: this.cloudState.radioEmergency || { active: false },
+        ringing: this.cloudState.ringing || { active: false, source: '', soundType: 'telefono', timestamp: 0 },
       },
     })
       .then((ok) => {
         if (ok) this.radioSlotExists['live_state'] = true;
+      })
+      .catch(() => {});
+  }
+
+  private writeRadioChatFeedToCloud(newMsg: any) {
+    if (!newMsg || !newMsg.id) return;
+    const pinVol = !this.firebaseSession.isAuthorized ? this.getActivePinVolunteerIdentity() : null;
+    if (!this.firebaseSession.isAuthorized && !pinVol) return;
+
+    this.seenRadioChatIds.add(String(newMsg.id));
+    const existing = Array.isArray(this.radioChatMessages) ? this.radioChatMessages : [];
+    const combined = this.mergeRadioNotificheById(existing, [newMsg]).slice(-25);
+
+    // Mantieni al massimo i 3 messaggi vocali più recenti completi di audioDataUrl (<= ~600 KB totali per Firestore)
+    let keptAudioCount = 0;
+    const bounded: any[] = [];
+    for (let i = combined.length - 1; i >= 0; i--) {
+      const m = { ...combined[i] };
+      if (typeof m.audioDataUrl === 'string' && m.audioDataUrl.length > 0) {
+        if (keptAudioCount < 3 && m.audioDataUrl.length <= 520_000) {
+          keptAudioCount += 1;
+        } else {
+          delete m.audioDataUrl;
+        }
+      }
+      bounded.unshift(m);
+    }
+
+    this.radioChatMessages = bounded;
+    writeRadioSlotDoc({
+      slotId: 'chat_feed',
+      txId: String(newMsg.id).slice(0, 96),
+      channelId: String(newMsg.groupId || 'general').slice(0, 96),
+      knownExists: Boolean(this.radioSlotExists['chat_feed']),
+      ...(pinVol ? { senderVolunteerId: pinVol.id, verifyingPinHashes: pinVol.pinHashes } : {}),
+      payload: {
+        messages: bounded,
+        updatedAtMs: Date.now(),
+      },
+    })
+      .then((ok) => {
+        if (ok) this.radioSlotExists['chat_feed'] = true;
       })
       .catch(() => {});
   }
@@ -3286,7 +3519,28 @@ class RealtimeService {
         }
       }
     } else {
+      const prevNotificheBeforeAssign = Array.isArray(this.cloudState.notifiche) ? this.cloudState.notifiche : [];
+      const prevRadioPttBeforeAssign = this.cloudState.radioPtt ? { ...this.cloudState.radioPtt } : null;
+      const prevRadioEmBeforeAssign = this.cloudState.radioEmergency ? { ...this.cloudState.radioEmergency } : null;
       Object.assign(this.cloudState, payload);
+      if (shardId === 'mission') {
+        if (Array.isArray(payload.notifiche)) {
+          this.cloudState.notifiche = this.mergeRadioNotificheById(prevNotificheBeforeAssign, payload.notifiche);
+        }
+        // Evita che uno snapshot leggermente vecchio di sync_shards/mission sovrascriva uno stato Radio/Emergenza più recente arrivato da live_state
+        const prevPttTs = Number(prevRadioPttBeforeAssign?.toggledAt || 0);
+        const incPttTs = Number(payload.radioPttToggledAt ?? payload.radioPtt?.toggledAt ?? 0);
+        if (prevRadioPttBeforeAssign && prevPttTs > 0 && incPttTs < prevPttTs) {
+          this.cloudState.radioPtt = prevRadioPttBeforeAssign;
+          this.cloudState.radioPttEnabled = Boolean(prevRadioPttBeforeAssign.enabled);
+          this.cloudState.radioPttToggledAt = prevPttTs;
+        }
+        const prevEmTs = Number(prevRadioEmBeforeAssign?.triggeredAt || 0);
+        const incEmTs = Number(payload.radioEmergency?.triggeredAt || 0);
+        if (prevRadioEmBeforeAssign && prevEmTs > 0 && incEmTs < prevEmTs) {
+          this.cloudState.radioEmergency = prevRadioEmBeforeAssign;
+        }
+      }
     }
     if (shardId === 'turni' && Array.isArray(payload.turni)) {
       const turniNorm = normalizzaTurniSedi(payload.turni);
@@ -3431,8 +3685,13 @@ class RealtimeService {
         }
         this.emit('RADIO_GROUPS_UPDATED', {
           radioGroups: payload.radioGroups,
+          isInitialSync: !isRemoteLiveDelta,
           ...(toggledGroupId !== undefined ? { toggledGroupId, toggledEnabled, toggledBy } : {}),
         });
+        // Allinea subito live_state così anche i volontari PIN-only e Telefoni di Servizio ricevono i gruppi
+        if (this.firebaseSession.isAuthorized && payload.radioGroups.length > 0 && !isRemoteLiveDelta) {
+          this.writeRadioLiveStateToCloud('general');
+        }
       }
       if (payload.datiCartaIntestata && typeof payload.datiCartaIntestata === 'object') {
         this.emit('CARTA_INTESTATA_UPDATED', { dati: payload.datiCartaIntestata });
@@ -5329,21 +5588,29 @@ class RealtimeService {
           ringing: { active: false, source: '', soundType: 'telefono', timestamp: Date.now() },
         });
         break;
-      case 'TRIGGER_RING':
-        this.scheduleShardWrite('mission', {
-          ringing: {
-            active: true,
-            source: data?.source || 'Centrale',
-            soundType: data?.soundType || 'telefono',
-            timestamp: Date.now(),
-          },
-        });
+      case 'TRIGGER_RING': {
+        const ringTs = Date.now();
+        const nextRing = {
+          active: true,
+          source: data?.source || 'Centrale',
+          soundType: data?.soundType || 'telefono',
+          timestamp: ringTs,
+        };
+        this.lastRadioRingTimestamp = ringTs;
+        this.cloudState.ringing = nextRing;
+        this.scheduleShardWrite('mission', { ringing: nextRing });
+        this.writeRadioLiveStateToCloud('general');
         break;
-      case 'STOP_RING':
-        this.scheduleShardWrite('mission', {
-          ringing: { active: false, source: '', soundType: 'telefono', timestamp: Date.now() },
-        });
+      }
+      case 'STOP_RING': {
+        const stopTs = Date.now();
+        const nextRing = { active: false, source: '', soundType: 'telefono', timestamp: stopTs };
+        this.lastRadioRingTimestamp = stopTs;
+        this.cloudState.ringing = nextRing;
+        this.scheduleShardWrite('mission', { ringing: nextRing });
+        this.writeRadioLiveStateToCloud('general');
         break;
+      }
       case 'UPDATE_OPERATIVE_TIMES': {
         const mergedTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, data?.times);
         this.scheduleShardWrite('mission', {
@@ -5398,27 +5665,32 @@ class RealtimeService {
         break;
       }
       case 'SEND_RADIO_MESSAGE': {
-        const list = Array.isArray(this.cloudState.notifiche) ? [...this.cloudState.notifiche] : [];
         const hasAudio = Boolean(data?.audioDataUrl && typeof data.audioDataUrl === 'string');
         const label = data?.testo || (hasAudio ? `🎙️ Messaggio Audio (${Number(data.audioDurationSec) || 1}s)` : '');
         const nomeSuffix = data?.mittenteNome ? ` (${data.mittenteNome})` : '';
         const groupSuffix = data?.groupName ? ` • GRUPPO: ${data.groupName}` : '';
-        list.push({
+        const msgObj = {
           id: data?.clientMsgId ? String(data.clientMsgId) : `rad-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           orario: nowTime,
           testo: `RADIO [${data?.mittente || 'RADIO'}${nomeSuffix}${groupSuffix}]: ${label}`,
           tipo: data?.mittente === 'CENTRALE' ? 'centrale' : 'mezzo',
+          createdAtMs: Date.now(),
           ...(data?.groupId ? { groupId: data.groupId, groupName: data.groupName } : {}),
           ...(hasAudio
             ? {
                 audioDataUrl: data.audioDataUrl,
                 audioDurationSec: Number(data.audioDurationSec) || 1,
-                audioMimeType: data.audioMimeType || 'audio/webm',
+                audioMimeType: data.audioMimeType || 'audio/mp4',
                 mittenteNome: data.mittenteNome,
               }
             : {}),
-        });
-        this.scheduleShardWrite('mission', { notifiche: list.slice(-40) });
+        };
+        const merged = this.mergeRadioNotificheById(this.cloudState.notifiche || [], [msgObj]);
+        this.cloudState.notifiche = merged;
+        this.scheduleShardWrite('mission', { notifiche: merged.slice(-40) });
+        // Pubblica su radio_slots/chat_feed: consegna istantanea bidirezionale per Centrale, Volontari PIN e Telefoni di Servizio
+        this.writeRadioChatFeedToCloud(msgObj);
+        this.emit('RADIO_CHAT_FEED_UPDATED', { notifiche: merged, isLocalOptimistic: true });
         break;
       }
       case 'TOGGLE_RADIO_PTT_LIVE': {
@@ -5430,8 +5702,12 @@ class RealtimeService {
             enabled: nextEnabled,
             toggledBy,
             toggledAt,
+            codecMode: 'adpcm-24k',
             activeSpeaker: nextEnabled ? (this.cloudState.radioPtt?.activeSpeaker || null) : null,
           };
+          this.cloudState.radioPttEnabled = nextEnabled;
+          this.cloudState.radioPttToggledAt = toggledAt;
+          this.emit('RADIO_PTT_STATE', { radioPtt: this.cloudState.radioPtt, isLocalOptimistic: true });
           this.scheduleShardWrite('mission', {
             radioPtt: this.cloudState.radioPtt,
             radioPttEnabled: nextEnabled,
@@ -5473,7 +5749,11 @@ class RealtimeService {
               createdAt: Date.now(),
               activeSpeaker: null,
             });
+            this.lastRadioGroupsUpdatedAt = Date.now();
+            this.cloudState.radioGroups = current;
+            this.emit('RADIO_GROUPS_UPDATED', { radioGroups: current, isLocalOptimistic: true });
             this.scheduleShardWrite('config', { radioGroups: current });
+            this.writeRadioLiveStateToCloud(reqId);
           }
         }
         break;
@@ -5489,7 +5769,11 @@ class RealtimeService {
                 }
               : g
           );
+          this.lastRadioGroupsUpdatedAt = Date.now();
+          this.cloudState.radioGroups = current;
+          this.emit('RADIO_GROUPS_UPDATED', { radioGroups: current, isLocalOptimistic: true });
           this.scheduleShardWrite('config', { radioGroups: current });
+          this.writeRadioLiveStateToCloud(String(data.groupId));
         }
         break;
       }
@@ -5511,7 +5795,17 @@ class RealtimeService {
             }
             return g;
           });
+          this.lastRadioGroupsUpdatedAt = Date.now();
+          this.cloudState.radioGroups = current;
+          this.emit('RADIO_GROUPS_UPDATED', {
+            radioGroups: current,
+            toggledGroupId: String(data.groupId),
+            toggledEnabled: nextEnabled,
+            toggledBy,
+            isLocalOptimistic: true,
+          });
           this.scheduleShardWrite('config', { radioGroups: current });
+          this.writeRadioLiveStateToCloud(String(data.groupId));
           if (nextEnabled && targetGrp) {
             this.dispatchRadioPushAlert({
               tipo: 'radio_channel_on',
@@ -5531,7 +5825,11 @@ class RealtimeService {
           const current = (Array.isArray(this.cloudState.radioGroups) ? this.cloudState.radioGroups : []).filter(
             (g: any) => g.id !== data.groupId
           );
+          this.lastRadioGroupsUpdatedAt = Date.now();
+          this.cloudState.radioGroups = current;
+          this.emit('RADIO_GROUPS_UPDATED', { radioGroups: current, isLocalOptimistic: true });
           this.scheduleShardWrite('config', { radioGroups: current });
+          this.writeRadioLiveStateToCloud('general');
         }
         break;
       }
@@ -5551,6 +5849,11 @@ class RealtimeService {
           };
           this.cloudState.radioEmergency = nextEm;
           this.cloudState.radioPtt = nextRadioPtt;
+          this.emit('RADIO_EMERGENCY_STATE', {
+            radioEmergency: nextEm,
+            radioPtt: nextRadioPtt,
+            isLocalOptimistic: true,
+          });
           this.scheduleShardWrite('mission', {
             radioEmergency: nextEm,
             radioPtt: nextRadioPtt,

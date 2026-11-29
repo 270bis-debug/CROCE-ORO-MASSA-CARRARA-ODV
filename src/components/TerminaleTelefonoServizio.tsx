@@ -83,6 +83,10 @@ interface TerminaleTelefonoServizioProps {
   bgPushSubscribed: boolean;
   bgPermission: NotificationPermission | 'unsupported';
   bgInIframe: boolean;
+  bgBusy?: boolean;
+  bgTestBusy?: boolean;
+  bgStatusNote?: string | null;
+  bgIosRequiresHomeScreen?: boolean;
   onToggleBgRadio: () => void;
   onTestPushRadio?: () => Promise<void> | void;
 }
@@ -123,6 +127,10 @@ export const TerminaleTelefonoServizio: React.FC<TerminaleTelefonoServizioProps>
   bgPushSubscribed,
   bgPermission,
   bgInIframe,
+  bgBusy,
+  bgTestBusy,
+  bgStatusNote,
+  bgIosRequiresHomeScreen,
   onToggleBgRadio,
   onTestPushRadio,
 }) => {
@@ -561,6 +569,10 @@ export const TerminaleTelefonoServizio: React.FC<TerminaleTelefonoServizioProps>
           bgPushSubscribed={bgPushSubscribed}
           bgPermission={bgPermission === 'unsupported' ? undefined : bgPermission}
           bgInIframe={bgInIframe}
+          bgBusy={bgBusy}
+          bgTestBusy={bgTestBusy}
+          bgStatusNote={bgStatusNote}
+          bgIosRequiresHomeScreen={bgIosRequiresHomeScreen}
           onToggleBgRadio={onToggleBgRadio}
           onTestPushRadio={onTestPushRadio}
           compact={true}

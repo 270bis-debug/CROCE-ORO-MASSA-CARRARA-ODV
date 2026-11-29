@@ -424,10 +424,10 @@
       "properties": {
         "slotId": {
           "type": "string",
-          "description": "Whitelisted slot identifier (live_state, last_tx, slot_0..slot_11)",
+          "description": "Whitelisted slot identifier (live_state, last_tx, chat_feed, slot_0..slot_11)",
           "minLength": 5,
           "maxLength": 32,
-          "pattern": "^(live_state|last_tx|slot_([0-9]|1[0-1]))$"
+          "pattern": "^(live_state|last_tx|chat_feed|slot_([0-9]|1[0-1]))$"
         },
         "scope": {
           "type": "string",
@@ -535,7 +535,7 @@
         },
         "verifyingPinHash": {
           "type": "string",
-          "description": "Placeholder '----' for Google-authenticated operators; 64-hex SHA-256 PIN digest verified against pin_reset_profiles for unauthenticated volunteer smartphones",
+          "description": "Placeholder '----' for Google-authenticated operators; 64-hex SHA-256 PIN digest verified against pin_reset_profiles or active service_phones for unauthenticated volunteer/service-phone smartphones",
           "minLength": 4,
           "maxLength": 64,
           "pattern": "^(----|[0-9a-f]{64})$"

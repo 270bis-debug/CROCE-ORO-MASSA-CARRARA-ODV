@@ -431,6 +431,9 @@ class VhfRadioEngine {
   private bgStatusListeners: Set<(armed: boolean) => void> = new Set();
   private continuousShiftListen: boolean = false;
   private continuousListenListeners: Set<(enabled: boolean) => void> = new Set();
+  private txGateOpen: boolean = true;
+  private warmedMicStream: MediaStream | null = null;
+  private warmedMicIdleTimer: any = null;
 
   public subscribeBackgroundArmed(cb: (armed: boolean) => void): () => void {
     this.bgStatusListeners.add(cb);
@@ -1197,9 +1200,23 @@ class VhfRadioEngine {
   public enableAutoArmOnUserGesture() {
     if (typeof window === 'undefined' || this.bgGestureHooked) return;
     this.bgGestureHooked = true;
+    let scheduled = false;
     const armOnce = () => {
       if (this.isBackgroundReceptionArmed() && this.bgVoicePlayerPrimed) return;
-      this.armBackgroundReception().catch(() => {});
+      // Sblocco leggerissimo immediato su AudioContext senza bloccare il click/tap del pulsante
+      try {
+        const ctx = this.ensureAudioContext();
+        if (ctx && ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      } catch {}
+      if (scheduled) return;
+      scheduled = true;
+      setTimeout(() => {
+        scheduled = false;
+        if (this.isBackgroundReceptionArmed() && this.bgVoicePlayerPrimed) return;
+        this.armBackgroundReception().catch(() => {});
+      }, 60);
     };
     window.addEventListener('pointerdown', armOnce, { passive: true, capture: true });
     window.addEventListener('keydown', armOnce, { passive: true, capture: true });
@@ -1351,12 +1368,59 @@ class VhfRadioEngine {
     if (!ctx) return;
     if (ctx.state === 'suspended') {
       try {
-        await ctx.resume();
+        // Non bloccare mai oltre 120ms se l'OS sospende temporaneamente l'audio
+        await Promise.race([
+          ctx.resume(),
+          new Promise<void>((resolve) => setTimeout(resolve, 120)),
+        ]);
       } catch {}
     }
+    // Precaricamenti asincroni non bloccanti per evitare ritardi sui pulsanti radio
     this.preloadEmergencyAnnouncement().catch(() => {});
-    await this.ensureWorkletsLoaded(ctx);
+    this.ensureWorkletsLoaded(ctx).catch(() => {});
     this.armBackgroundReception().catch(() => {});
+  }
+
+  public setTxGateOpen(open: boolean) {
+    this.txGateOpen = open;
+    if (this.captureStream) {
+      this.captureStream.getAudioTracks().forEach((t) => {
+        try {
+          t.enabled = open;
+        } catch {}
+      });
+    }
+    if (!open) {
+      this.pendingAdpcmSamples = [];
+      this.notifyTxLevel(0);
+    }
+  }
+
+  public releaseWarmedMicStream() {
+    if (this.warmedMicIdleTimer) {
+      clearTimeout(this.warmedMicIdleTimer);
+      this.warmedMicIdleTimer = null;
+    }
+    if (this.warmedMicStream && this.warmedMicStream !== this.captureStream) {
+      this.warmedMicStream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+    }
+    this.warmedMicStream = null;
+  }
+
+  private scheduleWarmedMicRelease() {
+    if (this.warmedMicIdleTimer) {
+      clearTimeout(this.warmedMicIdleTimer);
+    }
+    this.warmedMicIdleTimer = setTimeout(() => {
+      this.warmedMicIdleTimer = null;
+      if (!this.isCapturing && !this.captureRequested) {
+        this.releaseWarmedMicStream();
+      }
+    }, 45_000);
   }
 
   public async preloadEmergencyAnnouncement(): Promise<AudioBuffer | null> {
@@ -2000,17 +2064,20 @@ class VhfRadioEngine {
     }
   }
 
-  // Avvia acquisizione microfono HD (AudioWorklet off-main-thread + Codec Opus 48kHz / ADPCM 24kHz)
+  // Avvia acquisizione microfono HD (AudioWorklet off-main-thread + Codec ADPCM 24kHz)
+  // Chiama getUserMedia IMMEDIATAMENTE dentro il gesture utente (iOS Safari/Android safe) prima di qualsiasi await lento
   public async startCapture(
     onPacket: (pkt: EncodedAudioPacket) => void,
     options?: {
       preferOpus?: boolean;
+      startMutedGate?: boolean;
       onLevel?: (level0to100: number) => void;
       onError?: (msg: string) => void;
     }
   ): Promise<boolean> {
-    this.stopCapture();
+    this.stopCapture({ releaseHardware: false });
     this.captureRequested = true;
+    this.txGateOpen = options?.startMutedGate ? false : true;
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       this.captureRequested = false;
@@ -2026,33 +2093,80 @@ class VhfRadioEngine {
         return false;
       }
 
-      const workletsReady = await this.ensureWorkletsLoaded(ctx);
-      // Trasmissione SEMPRE in IMA-ADPCM 24kHz HD Wideband stateless:
-      // 100% compatibile su Android Chrome, iOS Safari, Desktop e riproduzione background WAV, immune a perdita pacchetti
-      const canUseOpus = false;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-          sampleRate: { ideal: 48000 },
-        },
-        video: false,
-      });
+      // 1. Acquisisci/riusa lo stream microfono SUBITO nel gesture utente (fondamentale su Apple iOS Safari!)
+      let stream: MediaStream | null = null;
+      const existingTracks = this.warmedMicStream?.getAudioTracks() || [];
+      if (this.warmedMicStream && existingTracks.length > 0 && existingTracks.some((t) => t.readyState === 'live')) {
+        if (this.warmedMicIdleTimer) {
+          clearTimeout(this.warmedMicIdleTimer);
+          this.warmedMicIdleTimer = null;
+        }
+        stream = this.warmedMicStream;
+        stream.getAudioTracks().forEach((t) => {
+          try {
+            t.enabled = this.txGateOpen;
+          } catch {}
+        });
+      } else {
+        this.releaseWarmedMicStream();
+        const streamPromise = navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+            sampleRate: { ideal: 48000 },
+          },
+          video: false,
+        });
+        // Avvia caricamento worklet in parallelo senza mai bloccare la chiamata a getUserMedia
+        this.ensureWorkletsLoaded(ctx).catch(() => {});
+        stream = await streamPromise;
+        this.warmedMicStream = stream;
+        stream.getAudioTracks().forEach((t) => {
+          try {
+            t.enabled = this.txGateOpen;
+          } catch {}
+        });
+      }
 
-      // Se l'utente ha già rilasciato il tasto PTT durante la richiesta permessi, ferma subito
+      // Se l'utente ha già rilasciato il tasto PTT durante la richiesta permessi, metti in pausa e ferma subito
       if (!this.captureRequested) {
-        stream.getTracks().forEach((t) => t.stop());
+        stream.getAudioTracks().forEach((t) => {
+          try {
+            t.enabled = false;
+          } catch {}
+        });
+        this.scheduleWarmedMicRelease();
         return false;
       }
 
-      let useOpus = false;
-      if (canUseOpus) {
-        useOpus = this.createOpusEncoderForTx(onPacket);
+      // Attendi worklet al massimo 180ms se non ancora pronto, altrimenti usa subito ScriptProcessor senza introdurre lag
+      let workletsReady = this.workletsLoadedCtx.has(ctx);
+      if (!workletsReady) {
+        workletsReady = await Promise.race([
+          this.ensureWorkletsLoaded(ctx),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 180)),
+        ]);
       }
-      this.activeTxCodec = useOpus ? 'opus' : 'adpcm24';
+
+      if (!this.captureRequested) {
+        stream.getAudioTracks().forEach((t) => {
+          try {
+            t.enabled = false;
+          } catch {}
+        });
+        this.scheduleWarmedMicRelease();
+        return false;
+      }
+
+      // Trasmissione SEMPRE in IMA-ADPCM 24kHz HD Wideband stateless:
+      // 100% compatibile su Android Chrome, iOS Safari, Desktop e riproduzione background WAV, immune a perdita pacchetti
+      this.activeTxCodec = 'adpcm24';
       this.notifyCodecInfo();
 
       this.captureStream = stream;
@@ -2063,7 +2177,7 @@ class VhfRadioEngine {
       muteGain.gain.value = 0;
 
       const processCapturedBlock = (samples: Float32Array, precomputedLevel?: number) => {
-        if (!this.isCapturing) return;
+        if (!this.isCapturing || !this.txGateOpen) return;
 
         let level = precomputedLevel;
         if (level === undefined) {
@@ -2076,37 +2190,7 @@ class VhfRadioEngine {
         this.notifyTxLevel(level);
         options?.onLevel?.(level);
 
-        // Path 1: WebCodecs Opus 48 kHz HD
-        if (this.opusEncoder && this.opusEncoder.state === 'configured') {
-          try {
-            const audioAt48k =
-              ctx.sampleRate === this.OPUS_SAMPLE_RATE
-                ? samples
-                : resampleFloat32(samples, ctx.sampleRate, this.OPUS_SAMPLE_RATE);
-            const AudioDataClass = (window as any).AudioData;
-            if (typeof AudioDataClass === 'function' && audioAt48k.length > 0) {
-              const ad = new AudioDataClass({
-                format: 'f32-planar',
-                sampleRate: this.OPUS_SAMPLE_RATE,
-                numberOfFrames: audioAt48k.length,
-                numberOfChannels: 1,
-                timestamp: this.opusTxTimestampUs,
-                data: audioAt48k,
-              });
-              this.opusTxTimestampUs += Math.round((audioAt48k.length * 1_000_000) / this.OPUS_SAMPLE_RATE);
-              this.opusEncoder.encode(ad);
-              ad.close();
-              return;
-            }
-          } catch {
-            // Se Opus fallisce a runtime, passa istantaneamente ad ADPCM 24kHz senza interrompere TX
-            this.closeOpusEncoder();
-            this.activeTxCodec = 'adpcm24';
-            this.notifyCodecInfo();
-          }
-        }
-
-        // Path 2: HD Wideband IMA-ADPCM 24 kHz con filtro Sinc anti-aliasing
+        // HD Wideband IMA-ADPCM 24 kHz con filtro Sinc anti-aliasing
         const resampled24k = resampleFloat32(samples, ctx.sampleRate, this.ADPCM_SAMPLE_RATE);
         const pcm16 = float32ToInt16(resampled24k);
         for (let i = 0; i < pcm16.length; i++) {
@@ -2158,7 +2242,7 @@ class VhfRadioEngine {
       return true;
     } catch (err: any) {
       this.captureRequested = false;
-      this.stopCapture();
+      this.stopCapture({ releaseHardware: true });
       const isDenied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
       if (isDenied) {
         invitaAutorizzazioneNecessaria('fotocamera_microfono', 'Trasmissione Vocale Radio PTT');
@@ -2171,9 +2255,10 @@ class VhfRadioEngine {
     }
   }
 
-  public stopCapture() {
+  public stopCapture(options?: { releaseHardware?: boolean }) {
     this.captureRequested = false;
     this.isCapturing = false;
+    this.txGateOpen = true;
     this.pendingAdpcmSamples = [];
     this.notifyTxLevel(0);
     this.closeOpusEncoder();
@@ -2205,11 +2290,26 @@ class VhfRadioEngine {
       this.captureMuteGain = null;
     }
     if (this.captureStream) {
-      this.captureStream.getTracks().forEach((t) => {
-        try {
-          t.stop();
-        } catch {}
-      });
+      const releaseHw = Boolean(options?.releaseHardware);
+      if (releaseHw) {
+        this.captureStream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {}
+        });
+        if (this.warmedMicStream === this.captureStream) {
+          this.warmedMicStream = null;
+        }
+      } else {
+        // Mantieni microfono pronto ma silenziato (track.enabled = false) per 45s per PTT istantaneo su PC/Android/iOS
+        this.captureStream.getAudioTracks().forEach((t) => {
+          try {
+            t.enabled = false;
+          } catch {}
+        });
+        this.warmedMicStream = this.captureStream;
+        this.scheduleWarmedMicRelease();
+      }
       this.captureStream = null;
     }
   }
@@ -2453,9 +2553,50 @@ class VhfRadioEngine {
 
   // -------------------------------------------------------------
   // REGISTRATORE MESSAGGI AUDIO ASINCRONI (CLIP IN CHAT RADIO)
+  // Universale PC + Android + Apple iOS (preferisce MP4/AAC o transcodifica WebM->WAV compatto)
   // -------------------------------------------------------------
+  private async convertBlobToUniversalWavBlob(blob: Blob, durationSec: number): Promise<Blob | null> {
+    try {
+      const ctx = this.ensureAudioContext();
+      if (!ctx) return null;
+      const arr = await blob.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arr.slice(0));
+      const mono = decoded.getChannelData(0);
+      // 12kHz per clip brevi (<=12s), 8kHz per clip più lunghe così restano sempre sotto ~380 KB
+      const targetRate = durationSec <= 12 ? 12000 : 8000;
+      const resampled =
+        decoded.sampleRate === targetRate ? mono : resampleFloat32(mono, decoded.sampleRate, targetRate);
+      const pcm16 = float32ToInt16(resampled);
+      const dataSize = pcm16.length * 2;
+      const wavBuf = new ArrayBuffer(44 + dataSize);
+      const view = new DataView(wavBuf);
+      const writeStr = (offset: number, s: string) => {
+        for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + dataSize, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM
+      view.setUint16(22, 1, true); // mono
+      view.setUint32(24, targetRate, true);
+      view.setUint32(28, targetRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, dataSize, true);
+      new Int16Array(wavBuf, 44).set(pcm16);
+      return new Blob([wavBuf], { type: 'audio/wav' });
+    } catch {
+      return null;
+    }
+  }
+
   public async startAudioMessageRecording(onError?: (msg: string) => void): Promise<boolean> {
     this.cancelAudioMessageRecording();
+    // Rilascia eventuale mic PTT riscaldato per evitare conflitto su iOS/Android
+    this.stopCapture({ releaseHardware: true });
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       onError?.('Registrazione messaggi audio non supportata da questo browser.');
@@ -2473,10 +2614,12 @@ class VhfRadioEngine {
         },
       });
 
+      // Preferisci MP4/AAC (compatibile nativamente su Apple iOS Safari, Android Chrome e PC), poi fallback WebM/OGG
       const candidates = [
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
         'audio/webm;codecs=opus',
         'audio/webm',
-        'audio/mp4',
         'audio/ogg;codecs=opus',
       ];
       const mimeType = candidates.find((m) => {
@@ -2488,8 +2631,8 @@ class VhfRadioEngine {
       });
 
       const options: MediaRecorderOptions = mimeType
-        ? { mimeType, audioBitsPerSecond: 48000 }
-        : { audioBitsPerSecond: 48000 };
+        ? { mimeType, audioBitsPerSecond: 32000 }
+        : { audioBitsPerSecond: 32000 };
 
       const recorder = new MediaRecorder(stream, options);
       this.recorderChunks = [];
@@ -2531,10 +2674,10 @@ class VhfRadioEngine {
       }
 
       const durationSec = Math.max(1, Math.round((Date.now() - this.recorderStartedAt) / 1000));
-      const mimeType = recorder.mimeType || 'audio/webm';
+      const rawMimeType = recorder.mimeType || 'audio/webm';
 
-      recorder.onstop = () => {
-        const blob = new Blob(this.recorderChunks, { type: mimeType });
+      recorder.onstop = async () => {
+        const rawBlob = new Blob(this.recorderChunks, { type: rawMimeType });
         stream?.getTracks().forEach((t) => {
           try {
             t.stop();
@@ -2544,18 +2687,36 @@ class VhfRadioEngine {
         this.recorderStream = null;
         this.recorderChunks = [];
 
-        if (blob.size < 200) {
+        if (rawBlob.size < 200) {
           resolve(null);
           return;
+        }
+
+        // Se il formato registrato è WebM/OGG (non riproducibile su iPhone/iPad Safari), transcodifica in WAV universale
+        let exportBlob = rawBlob;
+        let exportMime = rawMimeType;
+        const lowerMime = rawMimeType.toLowerCase();
+        const isAppleUniversal =
+          lowerMime.includes('audio/mp4') ||
+          lowerMime.includes('audio/m4a') ||
+          lowerMime.includes('audio/aac') ||
+          lowerMime.includes('audio/wav') ||
+          lowerMime.includes('audio/mpeg');
+        if (!isAppleUniversal) {
+          const wavBlob = await this.convertBlobToUniversalWavBlob(rawBlob, durationSec);
+          if (wavBlob && wavBlob.size > 200) {
+            exportBlob = wavBlob;
+            exportMime = 'audio/wav';
+          }
         }
 
         const reader = new FileReader();
         reader.onloadend = () => {
           const result = typeof reader.result === 'string' ? reader.result : '';
-          resolve(result ? { dataUrl: result, durationSec, mimeType } : null);
+          resolve(result ? { dataUrl: result, durationSec, mimeType: exportMime } : null);
         };
         reader.onerror = () => resolve(null);
-        reader.readAsDataURL(blob);
+        reader.readAsDataURL(exportBlob);
       };
 
       try {

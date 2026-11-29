@@ -238,6 +238,49 @@ async function loadPublicRosterPinHashes(): Promise<Map<string, string>> {
   return map;
 }
 
+// Cache per Telefoni di Servizio verificati via Firestore REST
+const servicePhoneHashCache = new Map<string, { attivo: boolean; pinHash: string; expMs: number }>();
+
+async function verifyServicePhonePinHash(phoneId: string, pinHash: string): Promise<boolean> {
+  if (!/^tel-srv-[a-zA-Z0-9_\-]{3,88}$/.test(phoneId)) return false;
+  const cached = servicePhoneHashCache.get(phoneId);
+  if (cached && cached.expMs > Date.now()) {
+    return cached.attivo && timingSafeHexEqual(pinHash, cached.pinHash);
+  }
+  const firebaseConfig = getFirebaseConfig();
+  const projectId = firebaseConfig?.projectId;
+  const dbId = firebaseConfig?.firestoreDatabaseId || '(default)';
+  if (!projectId) return false;
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(dbId)}/documents/service_phones/${encodeURIComponent(phoneId)}`;
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok) return false;
+    const doc: any = await resp.json().catch(() => null);
+    const fields = doc?.fields;
+    const attivo = fields?.attivo?.booleanValue === true;
+    const expectedHash =
+      typeof fields?.pinHash?.stringValue === 'string'
+        ? fields.pinHash.stringValue.trim().toLowerCase()
+        : '';
+    if (/^[0-9a-f]{64}$/.test(expectedHash)) {
+      servicePhoneHashCache.set(phoneId, {
+        attivo,
+        pinHash: expectedHash,
+        expMs: Date.now() + 60_000,
+      });
+      if (servicePhoneHashCache.size > 120) {
+        const oldest = servicePhoneHashCache.keys().next().value;
+        if (oldest) servicePhoneHashCache.delete(oldest);
+      }
+      return attivo && timingSafeHexEqual(pinHash, expectedHash);
+    }
+  } catch {}
+  return false;
+}
+
 export async function verifyApiCaller(req: IncomingMessage): Promise<VerifiedApiCaller> {
   const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
   if (authHeader.toLowerCase().startsWith('bearer ')) {
@@ -259,6 +302,17 @@ export async function verifyApiCaller(req: IncomingMessage): Promise<VerifiedApi
   const pinHash = typeof pinHashRaw === 'string' ? pinHashRaw.trim().toLowerCase() : '';
 
   if (volId && /^[a-zA-Z0-9_\-]{1,128}$/.test(volId) && /^[0-9a-f]{64}$/.test(pinHash)) {
+    if (volId.startsWith('tel-srv-')) {
+      const okPhone = await verifyServicePhonePinHash(volId, pinHash);
+      if (okPhone) {
+        return {
+          authorized: true,
+          kind: 'pin_volunteer',
+          volontarioId: volId,
+        };
+      }
+    }
+
     const roster = await loadPublicRosterPinHashes();
     const expected = roster.get(volId);
     if (expected && timingSafeHexEqual(pinHash, expected)) {

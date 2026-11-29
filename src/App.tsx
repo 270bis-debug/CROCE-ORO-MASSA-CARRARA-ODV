@@ -231,7 +231,7 @@ import {
 const ModalAnteprimaMultipla = lazy(() =>
   import('./components/ModalAnteprimaMultipla').then(m => ({ default: m.ModalAnteprimaMultipla }))
 );
-import { attivaServiceWorkerEPush, getPushSubscriptionStatus, inviaTestPushRadioLocale, isRunningInEmbeddedIframe, mostraNotificaNativa } from './services/pushManager';
+import { attivaServiceWorkerEPush, getPushSubscriptionStatus, inviaTestPushRadioLocale, isIosDevice, isRunningInEmbeddedIframe, isStandalonePwaMode, mostraNotificaNativa } from './services/pushManager';
 import { soundEngine } from './services/soundEngine';
 import { vhfRadioEngine } from './services/vhfRadioEngine';
 import { realtime, ConnectionInfo, mergeOperativeTimesImmutable, mergeTurniSediSafe } from './services/realtime';
@@ -5458,6 +5458,9 @@ export default function App() {
   const lastPlayedSeqByTxRef = useRef<Map<string, number>>(new Map());
   const activeStreamPollersRef = useRef<Map<string, number>>(new Map());
   const checkAndReplayMissedTransmissionsRef = useRef<() => Promise<void>>(async () => {});
+  const volontarioLoggatoCorrenteRef = useRef(volontarioLoggatoCorrente);
+  volontarioLoggatoCorrenteRef.current = volontarioLoggatoCorrente;
+
   const [bgRadioStatus, setBgRadioStatus] = useState<{
     audioArmed: boolean;
     pushSubscribed: boolean;
@@ -5469,6 +5472,57 @@ export default function App() {
     permission: typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default',
     inIframe: isRunningInEmbeddedIframe(),
   }));
+  const [bgPushBusy, setBgPushBusy] = useState(false);
+  const [bgTestPushBusy, setBgTestPushBusy] = useState(false);
+  const [bgPushFeedback, setBgPushFeedback] = useState<string | null>(null);
+  const bgPushFeedbackTimerRef = useRef<any>(null);
+  const bgIosRequiresHomeScreen = useMemo(() => isIosDevice() && !isStandalonePwaMode(), []);
+
+  const mostraBgPushFeedback = useCallback((msg: string) => {
+    setBgPushFeedback(msg);
+    if (bgPushFeedbackTimerRef.current) clearTimeout(bgPushFeedbackTimerRef.current);
+    bgPushFeedbackTimerRef.current = setTimeout(() => {
+      setBgPushFeedback(null);
+    }, 8000);
+  }, []);
+
+  const resolveActivePushIdentity = useCallback((): {
+    role: 'admin' | 'volontario';
+    volId?: string;
+    volNome?: string;
+  } => {
+    const telSess = sessioneTelefonoServizioRef.current;
+    if (telSess?.attivo && telSess.telefonoId) {
+      return {
+        role: 'volontario',
+        volId: telSess.telefonoId,
+        volNome: telSess.nome || 'Telefono di Servizio',
+      };
+    }
+    const isAdminNow = ruoloRef.current === 'admin';
+    if (isAdminNow) {
+      return {
+        role: 'admin',
+        volId: utenteCentraleRef.current?.id || 'vol-admin',
+        volNome:
+          `${utenteCentraleRef.current?.nome || ''} ${utenteCentraleRef.current?.cognome || ''}`.trim() ||
+          'Centrale Operativa',
+      };
+    }
+    const shiftVolId = sessioneTurnoRef.current?.volontarioId;
+    const shiftVolNome = sessioneTurnoRef.current?.volontarioNome;
+    const loggedVol = volontarioLoggatoCorrenteRef.current;
+    const volId = shiftVolId || loggedVol?.id || undefined;
+    const volNome =
+      shiftVolNome ||
+      (loggedVol ? `${loggedVol.nome || ''} ${loggedVol.cognome || ''}`.trim() : undefined) ||
+      undefined;
+    return {
+      role: 'volontario',
+      volId,
+      volNome,
+    };
+  }, []);
 
   const aggiornaStatoRadioBackground = useCallback(async () => {
     try {
@@ -5483,39 +5537,64 @@ export default function App() {
   }, []);
 
   const attivaAscoltoRadioBackground = useCallback(async () => {
-    const armed = await vhfRadioEngine.armBackgroundReception('Radio VHF/UHF • Ascolto Attivo');
-    if (armed) {
-      vhfRadioEngine.playItalianPoliceSelcall('standard');
+    setBgPushBusy(true);
+    mostraBgPushFeedback('Attivazione audio e notifiche Push in corso...');
+    try {
+      const armed = await vhfRadioEngine.armBackgroundReception('Radio VHF/UHF • Ascolto Attivo');
+      if (armed) {
+        vhfRadioEngine.playItalianPoliceSelcall('standard');
+      }
+      const { role, volId, volNome } = resolveActivePushIdentity();
+      const pushRes = await attivaServiceWorkerEPush(role, volId, volNome);
+      setBgRadioStatus({
+        audioArmed: armed || vhfRadioEngine.isBackgroundReceptionArmed(),
+        pushSubscribed: pushRes.subscribed,
+        permission: pushRes.permission,
+        inIframe: Boolean(pushRes.inIframe),
+      });
+
+      if (pushRes.subscribed) {
+        mostraBgPushFeedback('✅ Walkie-Talkie Background e notifiche Push attivi su questo dispositivo.');
+      } else if (pushRes.reason === 'ios_requires_home_screen') {
+        mostraBgPushFeedback(
+          'Audio radio attivo. Su iPhone/iPad per le Push a schermo spento installa l’app su Home da Safari (Condividi → Aggiungi a Home) e aprila dall’icona.'
+        );
+      } else if (pushRes.reason === 'blocked_in_iframe') {
+        mostraBgPushFeedback('Audio radio attivo. Apri l’app dal link diretto (fuori dall’anteprima) per abilitare le Push.');
+      } else if (pushRes.reason === 'permission_denied') {
+        mostraBgPushFeedback('Notifiche bloccate sul browser: sbloccale dalle impostazioni del sito per ricevere Push.');
+      } else if (pushRes.reason === 'no_vapid_key') {
+        mostraBgPushFeedback('Audio radio attivo. Server Push VAPID temporaneamente non raggiungibile, riprova tra poco.');
+      } else if (pushRes.reason === 'cloud_save_failed') {
+        mostraBgPushFeedback('Push registrata sul browser, ma sincronizzazione cloud incompleta: riprova tra qualche secondo.');
+      } else {
+        mostraBgPushFeedback(
+          armed
+            ? 'Audio radio attivo in primo piano. Notifiche Push non ancora attive su questo browser.'
+            : 'Impossibile attivare le notifiche Push su questo browser.'
+        );
+      }
+
+      return { armed, pushRes };
+    } finally {
+      setBgPushBusy(false);
     }
-    const isAdminNow = ruoloRef.current === 'admin';
-    const activeVolId = isAdminNow
-      ? (utenteCentraleRef.current?.id || 'vol-admin')
-      : (sessioneTurnoRef.current?.volontarioId || undefined);
-    const activeVolNome = isAdminNow
-      ? `${utenteCentraleRef.current?.nome || ''} ${utenteCentraleRef.current?.cognome || ''}`.trim() || 'Centrale Operativa'
-      : (sessioneTurnoRef.current?.volontarioNome || undefined);
-    const pushRes = await attivaServiceWorkerEPush(
-      isAdminNow ? 'admin' : 'volontario',
-      activeVolId,
-      activeVolNome
-    );
-    setBgRadioStatus({
-      audioArmed: armed || vhfRadioEngine.isBackgroundReceptionArmed(),
-      pushSubscribed: pushRes.subscribed,
-      permission: pushRes.permission,
-      inIframe: Boolean(pushRes.inIframe),
-    });
-    return { armed, pushRes };
-  }, []);
+  }, [mostraBgPushFeedback, resolveActivePushIdentity]);
 
   const handleTestPushRadio = useCallback(async () => {
-    const r = await inviaTestPushRadioLocale();
-    mostraFeedbackPtt(
-      r.ok
-        ? 'Notifica Push di test inviata: verifica arrivo anche a schermo spento.'
-        : (r.error || 'Impossibile inviare il test Push su questo dispositivo.')
-    );
-  }, []);
+    setBgTestPushBusy(true);
+    mostraBgPushFeedback('Invio notifica Push di test in corso...');
+    try {
+      const r = await inviaTestPushRadioLocale();
+      const msg = r.ok
+        ? '✅ Notifica Push di test inviata! Verifica la ricezione sul dispositivo (anche a schermo spento).'
+        : (r.error || 'Impossibile inviare il test Push su questo dispositivo.');
+      mostraBgPushFeedback(msg);
+      mostraFeedbackPtt(msg);
+    } finally {
+      setBgTestPushBusy(false);
+    }
+  }, [mostraBgPushFeedback]);
 
   // Armamento automatico stile Zello/BTtalk al primo tocco ovunque nell'app + aggiornamento stato UI in tempo reale
   useEffect(() => {
@@ -5537,6 +5616,9 @@ export default function App() {
   useEffect(() => {
     if (modalNotificheAperta) {
       aggiornaStatoRadioBackground();
+    } else {
+      // Rilascia eventuale microfono tenuto caldo quando l'utente chiude la modale Radio
+      vhfRadioEngine.releaseWarmedMicStream();
     }
   }, [modalNotificheAperta, aggiornaStatoRadioBackground]);
 
@@ -5545,15 +5627,9 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     if (Notification.permission !== 'granted') return;
-    const isAdminNow = ruolo === 'admin';
-    const activeVolId = isAdminNow
-      ? (utenteCentrale?.id || 'vol-admin')
-      : (sessioneTurno.attivo ? sessioneTurno.volontarioId : undefined);
-    const activeVolNome = isAdminNow
-      ? `${utenteCentrale?.nome || ''} ${utenteCentrale?.cognome || ''}`.trim() || 'Centrale Operativa'
-      : (sessioneTurno.attivo ? sessioneTurno.volontarioNome : undefined);
-    if (!isAdminNow && !activeVolId) return;
-    attivaServiceWorkerEPush(isAdminNow ? 'admin' : 'volontario', activeVolId, activeVolNome, { silentOnly: true })
+    const { role, volId, volNome } = resolveActivePushIdentity();
+    if (role !== 'admin' && !volId) return;
+    attivaServiceWorkerEPush(role, volId, volNome, { silentOnly: true })
       .then(() => aggiornaStatoRadioBackground())
       .catch(() => {});
   }, [
@@ -5564,6 +5640,13 @@ export default function App() {
     sessioneTurno.attivo,
     sessioneTurno.volontarioId,
     sessioneTurno.volontarioNome,
+    volontarioLoggatoCorrente?.id,
+    volontarioLoggatoCorrente?.nome,
+    volontarioLoggatoCorrente?.cognome,
+    sessioneTelefonoServizio?.attivo,
+    sessioneTelefonoServizio?.telefonoId,
+    sessioneTelefonoServizio?.nome,
+    resolveActivePushIdentity,
     aggiornaStatoRadioBackground
   ]);
 
@@ -5574,15 +5657,9 @@ export default function App() {
 
     const silentResyncPush = () => {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
-      const isAdminNow = ruoloRef.current === 'admin';
-      const activeVolId = isAdminNow
-        ? (utenteCentraleRef.current?.id || 'vol-admin')
-        : (sessioneTurnoRef.current?.attivo ? sessioneTurnoRef.current?.volontarioId : undefined);
-      const activeVolNome = isAdminNow
-        ? `${utenteCentraleRef.current?.nome || ''} ${utenteCentraleRef.current?.cognome || ''}`.trim() || 'Centrale Operativa'
-        : (sessioneTurnoRef.current?.attivo ? sessioneTurnoRef.current?.volontarioNome : undefined);
-      if (!isAdminNow && !activeVolId) return;
-      attivaServiceWorkerEPush(isAdminNow ? 'admin' : 'volontario', activeVolId, activeVolNome, { silentOnly: true })
+      const { role, volId, volNome } = resolveActivePushIdentity();
+      if (role !== 'admin' && !volId) return;
+      attivaServiceWorkerEPush(role, volId, volNome, { silentOnly: true })
         .then(() => aggiornaStatoRadioBackground())
         .catch(() => {});
     };
@@ -11190,8 +11267,7 @@ export default function App() {
     });
   }, [ruolo, utenteCentrale?.id, sessioneTurno?.volontarioId, sessioneTelefonoServizio?.attivo, sessioneTelefonoServizio?.telefonoId, selectedRadioChannelId]);
 
-  const handleToggleRadioPttLive = async (nextEnabled: boolean) => {
-    await vhfRadioEngine.unlockAudio();
+  const handleToggleRadioPttLive = (nextEnabled: boolean) => {
     const isAdminAbilitato = ruolo === 'admin' || layoutView === 'both' || layoutView === 'centrale';
     if (!isAdminAbilitato) {
       mostraFeedbackPtt('Solo un Operatore di Centrale può attivare o disattivare la radio in diretta.');
@@ -11200,6 +11276,15 @@ export default function App() {
     const opName = utenteCentrale?.nome
       ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
       : 'Operatore Centrale';
+    // Aggiornamento ottimistico immediato (0ms di ritardo al clic su PC, Android e iOS)
+    setRadioPttState((prev) => ({
+      ...prev,
+      enabled: nextEnabled,
+      toggledBy: opName,
+      toggledAt: Date.now(),
+      activeSpeaker: nextEnabled ? prev.activeSpeaker : null,
+    }));
+    vhfRadioEngine.unlockAudio().catch(() => {});
     if (nextEnabled) {
       vhfRadioEngine.playItalianPoliceSelcall('standard');
     } else {
@@ -11216,33 +11301,41 @@ export default function App() {
     }
   };
 
-  const handleCreateRadioGroup = async (name: string, memberIds: string[]) => {
+  const handleCreateRadioGroup = (name: string, memberIds: string[]) => {
     const clean = name.trim();
     if (!clean) return;
     if (radioGroupsRef.current.some((g) => g.name.trim().toLowerCase() === clean.toLowerCase())) {
       mostraFeedbackPtt(`Esiste già un gruppo radio chiamato "${clean}".`);
       return;
     }
-    await vhfRadioEngine.unlockAudio();
+    vhfRadioEngine.unlockAudio().catch(() => {});
     const opName = utenteCentrale?.nome
       ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
       : 'Operatore Centrale';
     realtime.createRadioGroup(clean, memberIds, opName, 'admin');
   };
 
-  const handleUpdateRadioGroupMembers = async (groupId: string, memberIds: string[], name?: string) => {
-    await vhfRadioEngine.unlockAudio();
+  const handleUpdateRadioGroupMembers = (groupId: string, memberIds: string[], name?: string) => {
+    vhfRadioEngine.unlockAudio().catch(() => {});
     const opName = utenteCentrale?.nome
       ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
       : 'Operatore Centrale';
     realtime.updateRadioGroupMembers(groupId, memberIds, opName, 'admin', name);
   };
 
-  const handleToggleGroupLive = async (groupId: string, nextEnabled: boolean) => {
-    await vhfRadioEngine.unlockAudio();
+  const handleToggleGroupLive = (groupId: string, nextEnabled: boolean) => {
     const opName = utenteCentrale?.nome
       ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
       : 'Operatore Centrale';
+    // Aggiornamento ottimistico immediato del pulsante Accendi/Spegni Gruppo
+    setRadioGroups((prev) =>
+      prev.map((g) =>
+        g.id === groupId
+          ? { ...g, enabled: nextEnabled, toggledBy: opName, toggledAt: Date.now(), activeSpeaker: nextEnabled ? g.activeSpeaker : null }
+          : g
+      )
+    );
+    vhfRadioEngine.unlockAudio().catch(() => {});
     if (nextEnabled) {
       vhfRadioEngine.playItalianPoliceSelcall('group');
     } else {
@@ -11271,8 +11364,9 @@ export default function App() {
     }
   };
 
-  const handleDeleteRadioGroup = async (groupId: string) => {
-    await vhfRadioEngine.unlockAudio();
+  const handleDeleteRadioGroup = (groupId: string) => {
+    vhfRadioEngine.unlockAudio().catch(() => {});
+    setRadioGroups((prev) => prev.filter((g) => g.id !== groupId));
     realtime.deleteRadioGroup(groupId, 'admin');
     if (selectedRadioChannelIdRef.current === groupId) {
       setSelectedRadioChannelId('general');
@@ -11321,7 +11415,6 @@ export default function App() {
 
     const { speakerId, speakerName } = getLocalPttIdentity('admin');
     const txToken = ++emergencyTxTokenRef.current;
-    const stateNow = radioPttStateRef.current;
 
     setPttFeedbackMsg(null);
     isEmergencyLatchedRef.current = false;
@@ -11338,14 +11431,44 @@ export default function App() {
     setLocalPttTransmittingId(speakerId);
     pttSeqRef.current = 0;
 
-    await vhfRadioEngine.unlockAudio();
-    if (emergencyTxTokenRef.current !== txToken || localPttTransmittingIdRef.current !== speakerId) {
-      return;
-    }
+    // Avvia sblocco audio NON bloccante e acquisisci SUBITO il microfono con gate muto
+    // dentro il gesto utente (obbligatorio su Apple iOS Safari, evita il rifiuto dopo 3.8s!)
+    vhfRadioEngine.unlockAudio().catch(() => {});
+    const micCapturePromise = vhfRadioEngine.startCapture(
+      (pkt) => {
+        if (emergencyTxTokenRef.current !== txToken || localPttTransmittingIdRef.current !== speakerId) {
+          return;
+        }
+        pttSeqRef.current += 1;
+        realtime.sendPttAudioChunk(
+          speakerId,
+          pkt.payloadBase64,
+          pkt.sampleRate,
+          pttSeqRef.current,
+          pkt.codec,
+          'emergency'
+        );
+      },
+      {
+        preferOpus: false,
+        startMutedGate: true,
+        onError: (errMsg) => {
+          mostraFeedbackPtt(errMsg);
+          handleStopEmergencyTx();
+        },
+      }
+    );
 
     const opName = utenteCentrale?.nome
       ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
       : speakerName;
+
+    setRadioEmergency({
+      active: true,
+      triggeredBy: opName,
+      triggeredAt: Date.now(),
+      message: `TRASMISSIONE EMERGENZA IN CORSO (${opName})`,
+    });
 
     realtime.triggerRadioEmergency(true, opName, 'admin', `TRASMISSIONE EMERGENZA IN CORSO (${opName})`);
     realtime.startPtt(speakerId, speakerName, 'admin', {
@@ -11366,40 +11489,26 @@ export default function App() {
         if (emergencyTxTokenRef.current !== txToken || localPttTransmittingIdRef.current !== speakerId) {
           return;
         }
+        const started = await micCapturePromise;
+        if (!started || emergencyTxTokenRef.current !== txToken || localPttTransmittingIdRef.current !== speakerId) {
+          handleStopEmergencyTx();
+          return;
+        }
+        // Apri istantaneamente il gate TX già acquisito (0ms su PC, Android e Apple iOS)
+        vhfRadioEngine.setTxGateOpen(true);
         emergencyPhaseRef.current = 'live';
         setEmergencyPhase('live');
         setEmergencyCountdownSec(0);
-
-        const started = await vhfRadioEngine.startCapture(
-          (pkt) => {
-            if (emergencyTxTokenRef.current !== txToken || localPttTransmittingIdRef.current !== speakerId) {
-              return;
-            }
-            pttSeqRef.current += 1;
-            realtime.sendPttAudioChunk(
-              speakerId,
-              pkt.payloadBase64,
-              pkt.sampleRate,
-              pttSeqRef.current,
-              pkt.codec,
-              'emergency'
-            );
-          },
-          {
-            preferOpus: false,
-            onError: (errMsg) => {
-              mostraFeedbackPtt(errMsg);
-              handleStopEmergencyTx();
-            },
-          }
-        );
-
-        if (!started || emergencyTxTokenRef.current !== txToken || localPttTransmittingIdRef.current !== speakerId) {
-          handleStopEmergencyTx();
-        }
       },
     });
     cancelEmergencyAnnounceRef.current = cancelFn;
+
+    // Se l'utente nega il permesso microfono durante l'annuncio, interrompi subito in modo pulito
+    micCapturePromise.then((ok) => {
+      if (!ok && emergencyTxTokenRef.current === txToken && localPttTransmittingIdRef.current === speakerId) {
+        handleStopEmergencyTx();
+      }
+    }).catch(() => {});
   };
 
   const handleEmergencyRelease = () => {
@@ -11414,7 +11523,7 @@ export default function App() {
     }
   };
 
-  const handleClearRadioEmergency = async () => {
+  const handleClearRadioEmergency = () => {
     if (emergencyPhaseRef.current !== 'idle' || localPttIsEmergencyRef.current) {
       handleStopEmergencyTx();
     } else {
@@ -11423,6 +11532,11 @@ export default function App() {
     const opName = utenteCentrale?.nome
       ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
       : 'Operatore Centrale';
+    setRadioEmergency({
+      active: false,
+      triggeredBy: opName,
+      triggeredAt: Date.now(),
+    });
     realtime.triggerRadioEmergency(false, opName, 'admin');
   };
 
@@ -11476,11 +11590,9 @@ export default function App() {
     setLocalPttTransmittingId(speakerId);
     pttSeqRef.current = 0;
 
-    await vhfRadioEngine.unlockAudio();
-    if (localPttTransmittingIdRef.current !== speakerId) {
-      return;
-    }
-
+    // Non bloccare il gesto utente con await unlockAudio() prima di getUserMedia:
+    // avvia subito startCapture (0ms se microfono caldo) e sblocca audio in parallelo
+    vhfRadioEngine.unlockAudio().catch(() => {});
     vhfRadioEngine.playVhfKeyUp(ctxRole === 'admin' ? 'priority' : 'normal');
 
     const targetGrpForPtt =
@@ -11495,7 +11607,7 @@ export default function App() {
           ? (utenteCentrale?.id || 'vol-admin')
           : sessioneTelefonoServizioRef.current?.attivo
           ? sessioneTelefonoServizioRef.current.telefonoId
-          : (sessioneTurno?.volontarioId || ''),
+          : (sessioneTurno?.volontarioId || volontarioLoggatoCorrenteRef.current?.id || ''),
       isEmergency: false,
       groupSnapshot: targetGrpForPtt
         ? {
@@ -14851,6 +14963,7 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('RADIO_PTT_STATE', (payload: any) => {
         if (payload?.radioPtt) {
           const prevEnabled = radioPttStateRef.current.enabled;
+          const isSilentSync = Boolean(payload.isInitialSync || payload.isLocalOptimistic);
           const nextState: RadioPttState = {
             enabled: Boolean(payload.radioPtt.enabled),
             toggledBy: payload.radioPtt.toggledBy,
@@ -14859,7 +14972,7 @@ KM TOTALI: ${kmTot} KM`;
             activeSpeaker: payload.radioPtt.activeSpeaker || null,
           };
           setRadioPttState(nextState);
-          if (nextState.enabled && !prevEnabled) {
+          if (!isSilentSync && nextState.enabled && !prevEnabled) {
             vhfRadioEngine.armBackgroundReception('📡 Radio Generale (Tutti) Attiva').catch(() => {});
             vhfRadioEngine.playItalianPoliceSelcall('standard');
             if (typeof document !== 'undefined' && document.hidden) {
@@ -14871,8 +14984,10 @@ KM TOTALI: ${kmTot} KM`;
               });
             }
           } else if (!nextState.enabled && prevEnabled) {
-            vhfRadioEngine.interruptPlayback();
-            vhfRadioEngine.playVhfRogerBeep('normal');
+            if (!isSilentSync) {
+              vhfRadioEngine.interruptPlayback();
+              vhfRadioEngine.playVhfRogerBeep('normal');
+            }
             if (localPttTransmittingIdRef.current && activePttChannelRef.current === 'general') {
               vhfRadioEngine.stopCapture();
               localPttTransmittingIdRef.current = null;
@@ -14888,13 +15003,28 @@ KM TOTALI: ${kmTot} KM`;
         }
       }),
 
+      // 7b-chat. Sincronizzazione messaggi testuali e clip vocali radio via slot dedicato (anche per volontari solo PIN e Telefoni di Servizio)
+      realtime.on('RADIO_CHAT_FEED_UPDATED', (payload: any) => {
+        if (!Array.isArray(payload?.notifiche) || payload.notifiche.length === 0) return;
+        setNotificheCentrale((prev) => {
+          const seen = new Set(prev.map((n) => n.id));
+          const toAdd = payload.notifiche.filter((n: any) => n && n.id && !seen.has(n.id));
+          if (toAdd.length === 0) return prev;
+          return [...prev, ...toAdd].slice(-120);
+        });
+      }),
+
       // 7b-grp. Sincronizzazione Gruppi Radio Permanenti + auto-sintonizzazione membri quando gruppo viene acceso
       realtime.on('RADIO_GROUPS_UPDATED', (payload: any) => {
         if (Array.isArray(payload?.radioGroups)) {
           setRadioGroups(payload.radioGroups);
-          const myVolId = sessioneTurnoRef.current?.volontarioId;
+          const isSilentSync = Boolean(payload.isInitialSync || payload.isLocalOptimistic);
+          const myVolId =
+            sessioneTelefonoServizioRef.current?.attivo
+              ? sessioneTelefonoServizioRef.current.telefonoId
+              : (sessioneTurnoRef.current?.volontarioId || volontarioLoggatoCorrenteRef.current?.id);
           const toggledGrpId = payload?.toggledGroupId;
-          if (toggledGrpId) {
+          if (toggledGrpId && !isSilentSync) {
             const grp = payload.radioGroups.find((g: RadioGroup) => g.id === toggledGrpId);
             const isMember = Boolean(
               grp && (ruoloRef.current === 'admin' || (myVolId && grp.memberIds?.includes(myVolId)))
@@ -14936,6 +15066,7 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('RADIO_EMERGENCY_STATE', (payload: any) => {
         if (payload?.radioEmergency) {
           const prevActive = radioEmergencyRef.current.active;
+          const isSilentSync = Boolean(payload.isInitialSync || payload.isLocalOptimistic);
           const nextEm: RadioEmergencyState = payload.radioEmergency;
           setRadioEmergency(nextEm);
           if (nextEm.active && !prevActive) {
@@ -14945,18 +15076,20 @@ KM TOTALI: ${kmTot} KM`;
               setLocalPttTransmittingId(null);
               setPttTxLevel(0);
             }
-            if (!localPttIsEmergencyRef.current && Date.now() - lastRemoteEmergencyTriggerRef.current > 4000) {
+            if (!isSilentSync && !localPttIsEmergencyRef.current && Date.now() - lastRemoteEmergencyTriggerRef.current > 4000) {
               lastRemoteEmergencyTriggerRef.current = Date.now();
               vhfRadioEngine.armBackgroundReception(`🚨 EMERGENZA: ${nextEm.triggeredBy || 'Centrale'}`).catch(() => {});
               vhfRadioEngine.interruptPlayback();
               vhfRadioEngine.playEmergencyAnnouncement({ isSender: false });
             }
-            mostraNotificaNativa('🚨 EMERGENZA RADIO CENTRALE', {
-              body: nextEm.message || 'ATTENZIONE: Chiamata emergenza in arrivo dalla Centrale Operativa',
-              tag: `radio-emerg-${Date.now()}`,
-              vibrate: [200, 70, 200, 70, 300],
-              requireInteraction: true
-            });
+            if (!isSilentSync) {
+              mostraNotificaNativa('🚨 EMERGENZA RADIO CENTRALE', {
+                body: nextEm.message || 'ATTENZIONE: Chiamata emergenza in arrivo dalla Centrale Operativa',
+                tag: `radio-emerg-${Date.now()}`,
+                vibrate: [200, 70, 200, 70, 300],
+                requireInteraction: true
+              });
+            }
           } else if (!nextEm.active && prevActive) {
             lastRemoteEmergencyTriggerRef.current = 0;
             vhfRadioEngine.stopEmergencyAnnouncement();
@@ -14980,10 +15113,14 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('PTT_SPEAKER_CHANGED', (payload: any) => {
         const chId = String(payload?.channelId || payload?.groupId || 'general');
         const localId = localPttTransmittingIdRef.current;
+        const isSilentSync = Boolean(payload?.isInitialSync || payload?.isLocalOptimistic);
 
         if (payload?.groupId && payload?.radioGroup) {
           const grp: RadioGroup = payload.radioGroup;
-          const myVolId = sessioneTurnoRef.current?.volontarioId;
+          const myVolId =
+            sessioneTelefonoServizioRef.current?.attivo
+              ? sessioneTelefonoServizioRef.current.telefonoId
+              : (sessioneTurnoRef.current?.volontarioId || volontarioLoggatoCorrenteRef.current?.id);
           const isAllowed =
             ruoloRef.current === 'admin' || (myVolId && grp.memberIds?.includes(myVolId));
           if (!isAllowed) return;
@@ -14997,14 +15134,14 @@ KM TOTALI: ${kmTot} KM`;
             if (selectedRadioChannelIdRef.current !== grp.id && !localId) {
               setSelectedRadioChannelId(grp.id);
             }
-            if (nextSpeaker.speakerId !== localId && nextSpeaker.speakerId !== prevRemoteSpeakerIdRef.current) {
+            if (!isSilentSync && nextSpeaker.speakerId !== localId && nextSpeaker.speakerId !== prevRemoteSpeakerIdRef.current) {
               vhfRadioEngine.armBackgroundReception(`🔒 GRUPPO ${grp.name}: ${nextSpeaker.speakerName}`).catch(() => {});
               vhfRadioEngine.interruptPlayback();
               vhfRadioEngine.playVhfKeyUp(nextSpeaker.isCentralePriority ? 'priority' : 'normal');
             }
             prevRemoteSpeakerIdRef.current = nextSpeaker.speakerId;
           } else {
-            if (prevRemoteSpeakerIdRef.current && prevRemoteSpeakerIdRef.current !== localId) {
+            if (!isSilentSync && prevRemoteSpeakerIdRef.current && prevRemoteSpeakerIdRef.current !== localId) {
               vhfRadioEngine.flushBackgroundVoiceQueue();
               vhfRadioEngine.playVhfRogerBeep('normal');
               vhfRadioEngine.releaseIdleMediaSession();
@@ -15019,7 +15156,7 @@ KM TOTALI: ${kmTot} KM`;
         const prevRemoteId = prevRemoteSpeakerIdRef.current;
         const isEmergencySpk = Boolean(nextSpeaker?.isEmergency || chId === 'emergency');
         const isTransmittingOnGroup = Boolean(localId && activePttChannelRef.current !== 'general' && !isEmergencySpk);
-        const shouldPlayCues = isEmergencySpk || !isTransmittingOnGroup;
+        const shouldPlayCues = !isSilentSync && (isEmergencySpk || !isTransmittingOnGroup);
 
         if (shouldPlayCues) {
           if (nextSpeaker) {
@@ -15052,6 +15189,8 @@ KM TOTALI: ${kmTot} KM`;
             }
             prevRemoteSpeakerIdRef.current = null;
           }
+        } else if (isSilentSync) {
+          prevRemoteSpeakerIdRef.current = nextSpeaker ? nextSpeaker.speakerId : null;
         }
 
         setRadioPttState((prev) => ({
@@ -17345,6 +17484,10 @@ KM TOTALI: ${kmTot} KM`;
           bgPushSubscribed={bgRadioStatus.pushSubscribed}
           bgPermission={bgRadioStatus.permission}
           bgInIframe={bgRadioStatus.inIframe}
+          bgBusy={bgPushBusy}
+          bgTestBusy={bgTestPushBusy}
+          bgStatusNote={bgPushFeedback}
+          bgIosRequiresHomeScreen={bgIosRequiresHomeScreen}
           onToggleBgRadio={() => {
             attivaAscoltoRadioBackground().catch(() => {});
           }}
@@ -24788,6 +24931,10 @@ KM TOTALI: ${kmTot} KM`;
                 bgPushSubscribed={bgRadioStatus.pushSubscribed}
                 bgPermission={bgRadioStatus.permission}
                 bgInIframe={bgRadioStatus.inIframe}
+                bgBusy={bgPushBusy}
+                bgTestBusy={bgTestPushBusy}
+                bgStatusNote={bgPushFeedback}
+                bgIosRequiresHomeScreen={bgIosRequiresHomeScreen}
                 onToggleBgRadio={() => {
                   attivaAscoltoRadioBackground().catch(() => {});
                 }}
@@ -25866,69 +26013,6 @@ KM TOTALI: ${kmTot} KM`;
               </button>
             </div>
 
-            {/* Controllo Ascolto Radio in Background & Schermo Spento */}
-            <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 flex flex-col gap-1.5 mb-2.5">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                      bgRadioStatus.audioArmed && bgRadioStatus.pushSubscribed
-                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
-                        : bgRadioStatus.audioArmed || bgRadioStatus.pushSubscribed
-                        ? 'bg-amber-400'
-                        : 'bg-red-500'
-                    }`}
-                  />
-                  <span className="text-xs font-bold text-slate-200 truncate">
-                    {bgRadioStatus.audioArmed && bgRadioStatus.pushSubscribed
-                      ? 'Ricezione in Background Attiva (Audio + Push)'
-                      : bgRadioStatus.audioArmed
-                      ? 'Audio Background Attivo • Push da abilitare'
-                      : 'Ascolto a Schermo Spento da attivare'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {bgRadioStatus.pushSubscribed && (
-                    <button
-                      onClick={async () => {
-                        const r = await inviaTestPushRadioLocale();
-                        mostraFeedbackPtt(
-                          r.ok
-                            ? 'Notifica Push di test inviata: verifica arrivo anche a schermo spento.'
-                            : (r.error || 'Impossibile inviare il test Push su questo dispositivo.')
-                        );
-                      }}
-                      className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-sky-500/20 text-sky-300 border border-sky-500/40 hover:bg-sky-500/30 transition-colors"
-                    >
-                      Test Push
-                    </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      attivaAscoltoRadioBackground().catch(() => {});
-                    }}
-                    className={`px-2.5 py-1 rounded-lg font-bold text-[11px] shrink-0 transition-colors ${
-                      bgRadioStatus.audioArmed && bgRadioStatus.pushSubscribed
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                    }`}
-                  >
-                    {bgRadioStatus.audioArmed && bgRadioStatus.pushSubscribed ? '✓ Riconferma' : 'Attiva Background'}
-                  </button>
-                </div>
-              </div>
-              {bgRadioStatus.inIframe && !bgRadioStatus.pushSubscribed && (
-                <p className="text-[11px] text-amber-300 leading-snug">
-                  Apri l&apos;app dal collegamento diretto o installata sulla Home del telefono: dentro l&apos;anteprima incorporata il browser blocca le notifiche push a schermo spento.
-                </p>
-              )}
-              {!bgRadioStatus.inIframe && bgRadioStatus.permission === 'denied' && (
-                <p className="text-[11px] text-red-300 leading-snug">
-                  Notifiche bloccate sul browser: abilita le Notifiche nelle impostazioni del sito/app per ricevere le chiamate radio a schermo spento.
-                </p>
-              )}
-            </div>
-
             {/* Barra Azioni Rapide Suoneria dentro Notifiche */}
             <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 flex items-center justify-between gap-2 mb-3">
               <span className="text-xs text-slate-300 font-semibold flex items-center gap-1.5">
@@ -26042,7 +26126,7 @@ KM TOTALI: ${kmTot} KM`;
                   ruoloContext={ctxRole}
                   speakerName={identity.speakerName}
                   localSpeakerId={identity.speakerId}
-                  currentVolontarioId={ctxRole === 'admin' ? (utenteCentrale?.id || 'vol-admin') : (sessioneTurno?.volontarioId || '')}
+                  currentVolontarioId={ctxRole === 'admin' ? (utenteCentrale?.id || 'vol-admin') : (sessioneTurno?.volontarioId || volontarioLoggatoCorrente?.id || '')}
                   radioPttState={radioPttState}
                   radioGroups={radioGroups}
                   radioEmergency={radioEmergency}
@@ -26075,6 +26159,10 @@ KM TOTALI: ${kmTot} KM`;
                   bgPushSubscribed={bgRadioStatus.pushSubscribed}
                   bgPermission={bgRadioStatus.permission}
                   bgInIframe={bgRadioStatus.inIframe}
+                  bgBusy={bgPushBusy}
+                  bgTestBusy={bgTestPushBusy}
+                  bgStatusNote={bgPushFeedback}
+                  bgIosRequiresHomeScreen={bgIosRequiresHomeScreen}
                   onToggleBgRadio={() => {
                     attivaAscoltoRadioBackground().catch(() => {});
                   }}
