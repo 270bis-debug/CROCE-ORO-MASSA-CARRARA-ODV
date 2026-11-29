@@ -57,7 +57,7 @@ interface AdminPortalDashboardProps {
   serviziArchivio?: any[];
 }
 
-export const AdminPortalDashboard: React.FC<AdminPortalDashboardProps> = ({
+export const AdminPortalDashboard: React.FC<AdminPortalDashboardProps> = React.memo(({
   onSelectSection,
   operatoreNome,
   isPresidente,
@@ -486,4 +486,4 @@ export const AdminPortalDashboard: React.FC<AdminPortalDashboardProps> = ({
 
     </div>
   );
-};
+});

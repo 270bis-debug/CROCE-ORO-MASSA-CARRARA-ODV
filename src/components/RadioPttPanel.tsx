@@ -107,7 +107,7 @@ interface RadioPttPanelProps {
   compact?: boolean;
 }
 
-export const RadioPttPanel: React.FC<RadioPttPanelProps> = ({
+export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
   ruoloContext,
   speakerName,
   localSpeakerId,
@@ -1276,4 +1276,4 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = ({
       )}
     </div>
   );
-};
+});

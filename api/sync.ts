@@ -1,6 +1,6 @@
 // Vercel Serverless Function: GET /api/sync
 import type { IncomingMessage, ServerResponse } from 'http';
-import { applyStrictCors } from '../server-lib/apiAuth';
+import { applyStrictCors } from '../server-lib/apiAuth.js';
 
 export default function handler(
   req: IncomingMessage & { method?: string },

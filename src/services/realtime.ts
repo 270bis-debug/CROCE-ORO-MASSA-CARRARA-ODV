@@ -5197,6 +5197,7 @@ class RealtimeService {
   private startFallbackPolling() {
     if (typeof window === 'undefined') return;
     let pollCount = 0;
+    let lastPollSignature = '';
 
     const runPoll = async () => {
       pollCount++;
@@ -5227,7 +5228,14 @@ class RealtimeService {
             this.lastError = null;
             const mergedState = this.mergeIncomingExpressState(data.state);
             this.recomputeConnectionStatus();
-            this.emit('POLL_SYNC', mergedState);
+            let nextSig = '';
+            try {
+              nextSig = JSON.stringify(mergedState);
+            } catch {}
+            if (!nextSig || nextSig !== lastPollSignature) {
+              lastPollSignature = nextSig;
+              this.emit('POLL_SYNC', mergedState);
+            }
           } else {
             // Backend serverless privo di stato in-memory (es. Vercel senza Firebase Auth attiva)
             this.httpPollingOk = false;

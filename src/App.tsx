@@ -5966,13 +5966,24 @@ export default function App() {
       }, 650);
     });
 
-    // Fallback di soccorso HTTP ogni 2.5s SOLO quando il WebSocket non è connesso (es. reti 4G/Wi-Fi restrittive o riconnessione)
+    // Fallback di soccorso HTTP: evita di martellare Cloud Firestore ogni 2.5s su Vercel quando
+    // il canale real-time Cloud è già connesso e la radio live è spenta (riduce carico CPU/rete su PC)
+    let rescueTick = 0;
     const httpRescueTimer = window.setInterval(() => {
       if (unmounted) return;
       if (localPttTransmittingIdRef.current) return;
-      if (!realtime.getConnectionInfo().websocketActive) {
-        checkAndReplayMissedTransmissions();
+      if (document.visibilityState !== 'visible') return;
+      const conn = realtime.getConnectionInfo();
+      if (conn.websocketActive) return;
+      rescueTick++;
+      const radioAttiva =
+        radioPttStateRef.current.enabled ||
+        radioEmergencyRef.current.active ||
+        radioGroupsRef.current.some((g) => g.enabled);
+      if (conn.connected && !radioAttiva && rescueTick % 6 !== 0) {
+        return;
       }
+      checkAndReplayMissedTransmissions();
     }, 2500);
 
     if ('serviceWorker' in navigator) {
@@ -17197,6 +17208,42 @@ KM TOTALI: ${kmTot} KM`;
     }
   }, [archivioPDF]);
 
+  // Memoizzazioni leggere per evitare ordinamenti/filtri pesanti ad ogni singolo click su PC
+  const listaAccountSimulabiliMemo = useMemo(() => {
+    if (!isVeroAdminOPresidente) return [];
+    return [...volontari]
+      .filter((v) => v.id !== 'vol-admin' && v.pin !== '4451')
+      .sort((a, b) => `${a.cognome} ${a.nome}`.localeCompare(`${b.cognome} ${b.nome}`, 'it'));
+  }, [isVeroAdminOPresidente, volontari]);
+
+  const scadenzaPatentiCountMemo = useMemo(() => {
+    if (!(ruolo === 'admin' && isCentraleAdmin)) return 0;
+    return volontari.filter((v) => {
+      if (!v.patente?.inPossesso || !v.patente?.dataScadenza) return false;
+      const st = calcolaStatoScadenzaPatente(v.patente.dataScadenza);
+      return !!(st?.inScadenza7Giorni || st?.scaduta);
+    }).length;
+  }, [ruolo, isCentraleAdmin, volontari]);
+
+  const conteggioDonazioniMemo = useMemo(() => {
+    return archivioPDF.filter((s: any) => {
+      const imp = Number(
+        s?.donazione?.importo ??
+          s?.donazione?.somma ??
+          s?.datiDestinazione?.donazione?.somma ??
+          s?.donazioneLibera ??
+          s?.importoDonazione ??
+          0
+      );
+      return imp > 0;
+    }).length;
+  }, [archivioPDF]);
+
+  const conteggioMezziFuoriServizioMemo = useMemo(
+    () => mezziFlotta.filter((m) => m.stato === 'Fuori Servizio').length,
+    [mezziFlotta]
+  );
+
   // Se c'è una richiesta di operatore centrale in attivazione su questo device e non è ancora approvata:
   if (accountInAttivazione && !accountInAttivazione.approvato) {
     return (
@@ -17630,19 +17677,8 @@ KM TOTALI: ${kmTot} KM`;
         const puoVedereBtnRinominaDb = ruolo === 'admin' && isPulsanteStrumentiAbilitato(utenteCentraleLive, 'rinomina_db');
         const puoVedereBtnRinominaSub = ruolo === 'admin' && isPulsanteStrumentiAbilitato(utenteCentraleLive, 'rinomina_sub');
 
-        const listaAccountSimulabili = isVeroAdminOPresidente
-          ? [...volontari]
-              .filter((v) => v.id !== 'vol-admin' && v.pin !== '4451')
-              .sort((a, b) => `${a.cognome} ${a.nome}`.localeCompare(`${b.cognome} ${b.nome}`, 'it'))
-          : [];
-
-        const scadenzaPatentiCount = isAdminAttivoInHeader
-          ? volontari.filter(v => {
-              if (!v.patente?.inPossesso || !v.patente?.dataScadenza) return false;
-              const st = calcolaStatoScadenzaPatente(v.patente.dataScadenza);
-              return !!(st?.inScadenza7Giorni || st?.scaduta);
-            }).length
-          : 0;
+        const listaAccountSimulabili = listaAccountSimulabiliMemo;
+        const scadenzaPatentiCount = scadenzaPatentiCountMemo;
 
         const centraleOpIdBtn = utenteCentraleLive?.id || 'admin-centrale-root';
         const centraleOpNomeBtn = utenteCentraleLive?.nome
@@ -17679,7 +17715,7 @@ KM TOTALI: ${kmTot} KM`;
             className={
               isWeb
                 ? "border-b-2 border-slate-300 bg-white relative z-40 px-2 sm:px-4 py-1.5 shadow-sm w-full max-w-full"
-                : "border-b border-slate-800 bg-slate-900/95 backdrop-blur-md relative z-40 px-2 sm:px-4 py-1.5 shadow-md w-full max-w-full"
+                : "border-b border-slate-800 bg-slate-900 relative z-40 px-2 sm:px-4 py-1.5 shadow-md w-full max-w-full"
             }
             style={isWeb ? { backgroundColor: '#ffffff', borderColor: '#cbd5e1', color: '#0f172a' } : undefined}
           >
@@ -17768,7 +17804,7 @@ KM TOTALI: ${kmTot} KM`;
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
                           infoConnessione.connected
-                            ? 'bg-emerald-500 animate-pulse'
+                            ? 'bg-emerald-500'
                             : infoConnessione.status === 'polling' || infoConnessione.status === 'auth_required'
                             ? 'bg-amber-500'
                             : 'bg-red-500'
@@ -17827,7 +17863,7 @@ KM TOTALI: ${kmTot} KM`;
                       style={isWeb ? { backgroundColor: '#f1f5f9', color: '#0f172a', borderColor: '#cbd5e1' } : undefined}
                       title="Centro Notifiche account"
                     >
-                      <Bell className={`w-3.5 h-3.5 shrink-0 ${conteggioNotificheNonLette > 0 ? 'text-amber-500 animate-bounce' : 'text-slate-400'}`} />
+                      <Bell className={`w-3.5 h-3.5 shrink-0 ${conteggioNotificheNonLette > 0 ? 'text-amber-500' : 'text-slate-400'}`} />
                       <span className="hidden md:inline">Notifiche</span>
                       {conteggioNotificheNonLette > 0 ? (
                         <span className="px-1.5 min-w-[18px] h-4 rounded-full bg-red-600 text-white text-[9px] font-black flex items-center justify-center font-mono tabular-nums">
@@ -17901,17 +17937,17 @@ KM TOTALI: ${kmTot} KM`;
               </div>
 
               {/* RIGA 2: Ruolo + UNICO pulsante Accesso Volontario + Timbratura (sinistra) | Strumenti a tendina (mobile/tablet) o inline (desktop) */}
-              <div className={`flex items-center justify-between gap-1.5 pt-1.5 border-t w-full min-w-0 ${isWeb ? 'border-slate-200' : 'border-slate-800/80'}`}>
-                {/* Gruppo sinistro: Ruolo (sm+) + UNICO Accesso Volontario + Timbratura */}
-                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                  <div className="hidden sm:flex items-center gap-1 min-w-0">
+              <div className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-1.5 border-t w-full min-w-0 ${isWeb ? 'border-slate-200' : 'border-slate-800/80'}`}>
+                {/* Gruppo sinistro: Ruolo (sm+) + UNICO Accesso Volontario + Timbratura — protetto da shrink-0 per non essere mai compresso o sovrapposto */}
+                <div className="flex items-center gap-1.5 flex-wrap shrink-0 max-w-full">
+                  <div className="hidden sm:flex items-center gap-1 shrink-0">
                     {ruolo === 'admin' ? (
                       <Unlock className="w-3 h-3 text-emerald-500 shrink-0" />
                     ) : (
                       <Lock className="w-3 h-3 text-amber-500 shrink-0" />
                     )}
                     <span
-                      className={`text-[10px] sm:text-[11px] font-black uppercase truncate max-w-[140px] md:max-w-[200px] ${
+                      className={`text-[10px] sm:text-[11px] font-black uppercase whitespace-nowrap ${
                         isWeb
                           ? ruolo === 'admin'
                             ? 'text-emerald-800'
@@ -17936,7 +17972,7 @@ KM TOTALI: ${kmTot} KM`;
                     <button
                       type="button"
                       onClick={handleCambiaRuolo}
-                      className="text-[10.5px] sm:text-[11px] px-2 sm:px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black transition-all shadow-sm active:scale-95 border border-amber-700 cursor-pointer whitespace-nowrap shrink-0"
+                      className="text-[10.5px] sm:text-[11px] px-2 sm:px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black transition-colors shadow-sm active:scale-95 border border-amber-700 cursor-pointer whitespace-nowrap shrink-0"
                       style={{ backgroundColor: '#f59e0b', color: '#020617', borderColor: '#b45309' }}
                       title={ruolo === 'admin' ? 'Passa ad Accesso Volontario' : 'Accesso Avanzato — Database e Sottosezioni Abilitate'}
                     >
@@ -17949,7 +17985,7 @@ KM TOTALI: ${kmTot} KM`;
                     <button
                       type="button"
                       onClick={() => setModalTimbraturaCentraleAperta(true)}
-                      className={`text-[10.5px] sm:text-[11px] px-2 sm:px-2.5 py-1 rounded-lg font-black transition-all shadow-sm active:scale-95 border flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                      className={`text-[10.5px] sm:text-[11px] px-2 sm:px-2.5 py-1 rounded-lg font-black transition-colors shadow-sm active:scale-95 border flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                         timbCentraleAttivaBtn
                           ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400'
                           : 'bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border-teal-500/40'
@@ -17962,8 +17998,8 @@ KM TOTALI: ${kmTot} KM`;
                   )}
                 </div>
 
-                {/* Gruppo destro: su MOBILE/TABLET (< xl) Menù a tendina "Strumenti ▾" | su DESKTOP (xl+) Pulsanti inline */}
-                <div className="flex items-center gap-1.5 shrink-0">
+                {/* Gruppo destro: su MOBILE/TABLET (< xl) Menù a tendina "Strumenti ▾" | su DESKTOP (xl+) Pulsanti inline con wrap pulito senza sovrapposizioni */}
+                <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1">
                   {/* MOBILE & TABLET: Menù a tendina compatto per tutti gli strumenti operativi */}
                   <div className="relative xl:hidden" ref={menuHeaderAzioniRef}>
                     <button
@@ -18407,8 +18443,8 @@ KM TOTALI: ${kmTot} KM`;
                     )}
                   </div>
 
-                  {/* DESKTOP (xl+): Pulsanti rapidi compatti in 1 riga */}
-                  <div className="hidden xl:flex items-center gap-1.5 flex-wrap justify-end">
+                  {/* DESKTOP (xl+): Pulsanti rapidi compatti con wrap automatico e zero tagli laterali */}
+                  <div className="hidden xl:flex items-center gap-1.5 flex-wrap justify-end w-full min-w-0">
                     <div className={`flex items-center p-0.5 rounded-lg border ${isWeb ? 'bg-slate-100 border-slate-300' : 'bg-slate-950/90 border-slate-800'}`}>
                       <button
                         type="button"
@@ -18815,11 +18851,8 @@ KM TOTALI: ${kmTot} KM`;
             conteggioServiziArchivio={archivioPDF.length}
             conteggioVolontari={volontari.length}
             conteggioMezzi={mezziFlotta.length}
-            conteggioMezziFuoriServizio={mezziFlotta.filter(m => m.stato === 'Fuori Servizio').length}
-            conteggioDonazioni={archivioPDF.filter((s: any) => {
-              const imp = Number(s?.donazione?.importo ?? s?.donazione?.somma ?? s?.datiDestinazione?.donazione?.somma ?? s?.donazioneLibera ?? s?.importoDonazione ?? 0);
-              return imp > 0;
-            }).length}
+            conteggioMezziFuoriServizio={conteggioMezziFuoriServizioMemo}
+            conteggioDonazioni={conteggioDonazioniMemo}
             conteggioCorsi={corsiFormazione.length}
             conteggioSedi={sediAssociative.length}
             conteggioTurniOggi={turniSedi.length}
@@ -25701,7 +25734,7 @@ KM TOTALI: ${kmTot} KM`;
 
                   {/* BARRA FLUTTUANTE AZIONI SIMULTANEE PER FILE SELEZIONATI */}
                   {selectedArchiveIds.length > 0 && (
-                    <div className="sticky bottom-4 z-40 bg-slate-900/95 border-2 border-amber-500/80 backdrop-blur-md rounded-2xl p-3 sm:p-4 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-white animate-in slide-in-from-bottom duration-200">
+                    <div className="sticky bottom-4 z-40 bg-slate-900/95 border-2 border-amber-500/80 rounded-2xl p-3 sm:p-4 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-white animate-in slide-in-from-bottom duration-200">
                       <div className="flex items-center gap-3">
                         <span className="w-7 h-7 rounded-full bg-amber-500 text-slate-950 font-black flex items-center justify-center text-xs shrink-0 shadow">
                           {selectedArchiveIds.length}
@@ -25804,7 +25837,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE NOTIFICHE RADIO INTEGRATA (ACCESSIBILE DA ENTRAMBI) */}
       {/* ------------------------------------------------------------- */}
       {modalNotificheAperta && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-3 sm:p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-xl w-full p-4 sm:p-6 shadow-2xl flex flex-col max-h-[92vh] overflow-y-auto">
             
             {/* Header Modale Notifiche */}
@@ -26056,7 +26089,7 @@ KM TOTALI: ${kmTot} KM`;
 
       {/* MODALE VISUALIZZAZIONE / ESPORTAZIONE FOGLIO DI VIAGGIO */}
       {pdfSelezionato && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 shadow-2xl flex flex-col max-h-[85vh]">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
               <div className="flex items-center gap-2">
@@ -26320,7 +26353,7 @@ KM TOTALI: ${kmTot} KM`;
 
       {/* MODALE LOGIN PASSWORD CENTRALE (ADMIN) */}
       {modalAdminPass && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
           <form
             onSubmit={verificaPasswordAdmin}
             autoComplete="off"
@@ -26560,7 +26593,7 @@ KM TOTALI: ${kmTot} KM`;
 
       {/* MODAL PROMEMORIA OPERATORE CENTRALE: CONTATTARE TELEFONICAMENTE LA STRUTTURA */}
       {modalAvvisoTelefonataAperta && (
-        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 bg-slate-950/80 z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
           <div className="bg-slate-900 border-2 border-amber-500 rounded-2xl max-w-md w-full p-5 shadow-2xl text-slate-100 space-y-4">
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center text-xl font-black shrink-0 animate-bounce">
@@ -26818,7 +26851,7 @@ KM TOTALI: ${kmTot} KM`;
 
       {/* MODALE DI CONFERMA SICUREZZA USCITA CON SERVIZIO ATTIVO (PREVIENE PERDITA DATI INAVVERTITA) */}
       {modalConfermaUscitaServizioAttivo && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-sm z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 bg-black/85 z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95">
           <div className="bg-slate-900 border-2 border-amber-500 rounded-3xl max-w-sm w-full p-5 text-center space-y-4 shadow-2xl text-white">
             <div className="w-14 h-14 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center justify-center mx-auto text-2xl animate-bounce">
               ⚠️
@@ -26878,7 +26911,7 @@ KM TOTALI: ${kmTot} KM`;
 
       {/* MODALE CONFERMA USCITA / FINE TURNO VOLONTARIO (APERTA DAL PULSANTE ESCI IN FONDO ALLA SCHERMATA) */}
       {modalConfermaFineTurnoVolontario && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 bg-black/80 z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95">
           <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-xs w-full p-5 text-center space-y-4 shadow-2xl text-white">
             <div className="w-12 h-12 rounded-full bg-red-500/20 text-red-400 border border-red-500/40 flex items-center justify-center mx-auto">
               <LogOut className="w-6 h-6 text-red-400" />
@@ -26915,7 +26948,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE DEDICATA TIMBRATURA PRESENZA GPS VOLONTARIO (APERTA DAL BOTTONE PENNELLO O AL LOGIN IN TURNO) */}
       {modalTimbraturaVolontarioAperta && sessioneTurno.attivo && (
         <div
-          className="fixed inset-0 bg-black/85 backdrop-blur-sm z-[9995] flex items-center justify-center p-2 sm:p-4"
+          className="fixed inset-0 bg-black/85 z-[9995] flex items-center justify-center p-2 sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setModalTimbraturaVolontarioAperta(false);
           }}
@@ -27068,7 +27101,7 @@ KM TOTALI: ${kmTot} KM`;
 
         return (
           <div
-            className="fixed inset-0 bg-black/85 backdrop-blur-sm z-[9995] flex items-center justify-center p-2 sm:p-4"
+            className="fixed inset-0 bg-black/85 z-[9995] flex items-center justify-center p-2 sm:p-4"
             onClick={(e) => {
               if (e.target === e.currentTarget) setModalTimbraturaCentraleAperta(false);
             }}
@@ -27149,7 +27182,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* Suona continuamente a massimo volume finché il volontario non silenzia la notifica sul display */}
       {/* ------------------------------------------------------------- */}
       {notificaAnnullamentoDisplay && (
-        <div className="fixed inset-0 bg-red-950/90 backdrop-blur-md z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-red-950/90 z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
           <div className="bg-slate-900 border-4 border-red-500 rounded-3xl max-w-md w-full p-6 shadow-2xl text-white flex flex-col gap-4 text-center ring-4 ring-red-500/50">
             
             <div className="w-16 h-16 rounded-2xl bg-red-600 text-white flex items-center justify-center text-3xl font-black mx-auto shadow-xl shadow-red-600/50 animate-bounce">
@@ -27219,7 +27252,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* Suona continuamente a massimo volume finché il volontario non silenzia la notifica sul display */}
       {/* ------------------------------------------------------------- */}
       {notificaDestinazioneDisplay && (
-        <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-slate-950/90 z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
           <div className="bg-slate-900 border-4 border-cyan-500 rounded-3xl max-w-md w-full p-6 shadow-2xl text-white flex flex-col gap-4 text-center ring-4 ring-cyan-500/50">
             
             <div className="w-16 h-16 rounded-2xl bg-cyan-600 text-white flex items-center justify-center text-3xl font-black mx-auto shadow-xl shadow-cyan-600/50 animate-bounce">
@@ -27285,7 +27318,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* Suona continuamente a massimo volume finché il volontario non silenzia la notifica sul display */}
       {/* ------------------------------------------------------------- */}
       {notificaProprietarioDisplay && (
-        <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-slate-950/90 z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
           <div className="bg-slate-900 border-4 border-emerald-500 rounded-3xl max-w-md w-full p-6 shadow-2xl text-white flex flex-col gap-4 text-center ring-4 ring-emerald-500/50">
             
             <div className="w-16 h-16 rounded-2xl bg-emerald-600 text-white flex items-center justify-center text-3xl font-black mx-auto shadow-xl shadow-emerald-600/50 animate-bounce">
@@ -27400,7 +27433,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* (Suona continuamente sul device finché l'operatore non la silenzia) */}
       {/* ------------------------------------------------------------- */}
       {notificaCentraleEventoAttiva && (
-        <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-slate-950/90 z-[9999] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
           <div className="bg-slate-900 border-4 border-amber-500 rounded-3xl max-w-lg w-full p-6 shadow-2xl text-white flex flex-col gap-4 text-center ring-4 ring-amber-500/50">
             <div className="w-16 h-16 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center text-3xl font-black mx-auto shadow-xl shadow-amber-500/50 animate-bounce">
               {notificaCentraleEventoAttiva.icona}
@@ -27456,7 +27489,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE PROMEMORIA TURNO PER DOMANI (AVVISO ORE 09:00 DEL GIORNO PRIMA) */}
       {/* ------------------------------------------------------------- */}
       {promemoriaTurnoDomaniAlert && (
-        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-[9990] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-slate-950/85 z-[9990] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
           <div className="bg-slate-900 border-4 border-emerald-500 rounded-3xl max-w-lg w-full p-6 shadow-2xl text-white flex flex-col gap-4 text-center ring-4 ring-emerald-500/40">
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center text-3xl font-black mx-auto shadow-xl shadow-emerald-500/50">
               📅
@@ -27562,7 +27595,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* Suono distinto (NON sirena), con accesso rapido alla timbratura */}
       {/* ------------------------------------------------------------- */}
       {promemoriaTimbraturaAlert && (
-        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-[9992] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-slate-950/85 z-[9992] flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
           <div className="bg-slate-900 border-4 border-amber-500 rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl text-white flex flex-col gap-4 text-center ring-4 ring-amber-500/40">
             <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-slate-950 flex items-center justify-center text-3xl font-black mx-auto shadow-xl shadow-amber-500/40">
               {promemoriaTimbraturaAlert.tipo === 'corso' ? '🎓' : '⏱️'}
@@ -27628,7 +27661,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE CONDIVISIONE POSIZIONE LIVE MEZZO (DURATA MASSIMA 1 ORA) */}
       {/* ------------------------------------------------------------- */}
       {modalCondividiPosizioneAperta && (
-        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-[120] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 bg-slate-950/85 z-[120] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
           <div className="bg-slate-900 border-2 border-indigo-500 rounded-2xl max-w-lg w-full p-5 shadow-2xl text-slate-100 flex flex-col gap-4">
             
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
@@ -27963,7 +27996,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE INSERIMENTO KM OBBLIGATORI VOLONTARIO */}
       {/* ------------------------------------------------------------- */}
       {modalKmObbligatoriAperta && (
-        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-[120] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 bg-slate-950/85 z-[120] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
           <div className="bg-slate-900 border-2 border-amber-500 rounded-3xl max-w-md w-full p-5 shadow-2xl text-slate-100 flex flex-col gap-4">
             
             <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
@@ -28091,7 +28124,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE INSERIMENTO KM DA CENTRALE OPERATIVA (PER SBLOCCO PDF) */}
       {/* ------------------------------------------------------------- */}
       {modalCentraleKmAperta && servizioKmSelezionato && (
-        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-[120] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 bg-slate-950/85 z-[120] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
           <div className="bg-slate-900 border-2 border-indigo-500 rounded-3xl max-w-md w-full p-5 shadow-2xl text-slate-100 flex flex-col gap-4">
             
             <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
@@ -28225,7 +28258,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* (Visibile solo se >= 2 servizi inseriti nel turno e NON ancora dichiarati su AppToMe) */}
       {/* ------------------------------------------------------------- */}
       {modalServiziTurnoAperta && (
-        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-[130] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 bg-slate-950/85 z-[130] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
           <div className="bg-slate-900 border-2 border-indigo-500 rounded-3xl max-w-2xl w-full p-5 shadow-2xl text-slate-100 flex flex-col max-h-[90vh]">
             
             <div className="flex items-center justify-between border-b border-slate-800 pb-3 shrink-0">
@@ -28431,7 +28464,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE DI CONFERMA DICHIARAZIONE APPTOME */}
       {/* ------------------------------------------------------------- */}
       {modalConfermaAppToMeAperta && (
-        <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-[140] flex items-center justify-center p-3 sm:p-4 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 bg-slate-950/90 z-[140] flex items-center justify-center p-3 sm:p-4 animate-in fade-in zoom-in-95 duration-200">
           <div className="bg-slate-900 border-2 border-emerald-500 rounded-3xl max-w-md w-full p-6 shadow-2xl text-slate-100 flex flex-col gap-4 text-center ring-4 ring-emerald-500/30">
             <div className="w-16 h-16 rounded-2xl bg-emerald-600 text-white flex items-center justify-center text-3xl font-black mx-auto shadow-xl shadow-emerald-600/40 animate-bounce">
               ✅
@@ -28480,7 +28513,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE TABELLONE TURNI SETTIMANALE PER VOLONTARIO */}
       {/* ------------------------------------------------------------- */}
       {modalTabelloneTurniVolontario && (
-        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-[130] flex items-start sm:items-center justify-center p-2 sm:p-4 animate-in fade-in overflow-y-auto">
+        <div className="fixed inset-0 bg-slate-950/85 z-[130] flex items-start sm:items-center justify-center p-2 sm:p-4 animate-in fade-in overflow-y-auto">
           <div className="max-w-7xl w-full my-auto">
             <TabelloneTurniSettimanale
               turni={turniSedi}
@@ -28777,7 +28810,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* POP-UP VISIVO UNIVERSALE PER TUTTE LE NOTIFICHE A SCHERMO */}
       {/* ------------------------------------------------------------- */}
       {popupNotificaAttiva && (
-        <div className="fixed top-4 right-4 z-[140] max-w-sm w-full bg-slate-900/95 backdrop-blur-md border-2 border-amber-500/90 rounded-2xl p-4 shadow-2xl shadow-slate-950/80 animate-in slide-in-from-top-4 flex items-start gap-3">
+        <div className="fixed top-4 right-4 z-[140] max-w-sm w-full bg-slate-900/95 border-2 border-amber-500/90 rounded-2xl p-4 shadow-2xl shadow-slate-950/80 animate-in slide-in-from-top-4 flex items-start gap-3">
           <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border shadow-inner font-black text-lg bg-amber-500/20 text-amber-300 border-amber-500/40">
             {popupNotificaAttiva.categoria === 'servizio' ? (
               <span className="text-red-400 animate-bounce">🚨</span>
@@ -29053,7 +29086,7 @@ KM TOTALI: ${kmTot} KM`;
 
       {/* BANNER DISCRETO MODALITÀ OFFLINE & CODA DI INVIO AUTOMATICO (SOLO QUANDO OFFLINE O IN SINCRONIZZAZIONE CODA) */}
       {(!offlineQueueStatus.online || offlineQueueStatus.pendingCount > 0 || offlineQueueStatus.syncing) && (
-        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[140] max-w-[94vw] px-3.5 py-2 rounded-2xl shadow-2xl border backdrop-blur-md flex items-center gap-2.5 text-xs font-bold bg-slate-950/95 border-amber-500/60 text-amber-100">
+        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[140] max-w-[94vw] px-3.5 py-2 rounded-2xl shadow-2xl border flex items-center gap-2.5 text-xs font-bold bg-slate-950/95 border-amber-500/60 text-amber-100">
           {!offlineQueueStatus.online ? (
             <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
           ) : (

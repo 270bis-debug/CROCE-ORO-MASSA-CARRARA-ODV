@@ -1,7 +1,7 @@
 // Vercel Serverless Function: POST /api/push-subscribe
 // Conferma la sottoscrizione Push sul dominio statico (la persistenza multi-dispositivo è su Firestore push_subscriptions)
 import type { IncomingMessage, ServerResponse } from 'http';
-import { applyStrictCors } from '../server-lib/apiAuth';
+import { applyStrictCors } from '../server-lib/apiAuth.js';
 
 export default function handler(
   req: IncomingMessage & { method?: string; body?: any },

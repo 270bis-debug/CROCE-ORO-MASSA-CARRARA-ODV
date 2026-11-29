@@ -2,7 +2,7 @@
 // Inoltra notifiche Web Push autenticate ad alta priorità (Missioni, Emergenza, Radio, Bacheca, Turni)
 import type { IncomingMessage, ServerResponse } from 'http';
 import webpush from 'web-push';
-import { applyStrictCors, readJsonBody, verifyApiCaller } from '../server-lib/apiAuth';
+import { applyStrictCors, readJsonBody, verifyApiCaller } from '../server-lib/apiAuth.js';
 
 function configureWebPush(): { ok: boolean; error?: string } {
   const pub = (process.env.VAPID_PUBLIC_KEY || '').trim();
@@ -13,8 +13,15 @@ function configureWebPush(): { ok: boolean; error?: string } {
       error: 'Chiavi VAPID non configurate sul server (imposta VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY).',
     };
   }
-  webpush.setVapidDetails('mailto:centrale@croceoromassacarrara.it', pub, priv);
-  return { ok: true };
+  try {
+    webpush.setVapidDetails('mailto:centrale@croceoromassacarrara.it', pub, priv);
+    return { ok: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: `Configurazione chiavi VAPID non valida sul server (${err?.message || 'formato errato'}).`,
+    };
+  }
 }
 
 export default async function handler(
@@ -29,34 +36,35 @@ export default async function handler(
     return res.end(JSON.stringify(data));
   };
 
-  if (!applyStrictCors(req, res, 'POST, OPTIONS')) {
-    return sendJson(403, { success: false, error: 'Origine non autorizzata.' });
-  }
+  try {
+    if (!applyStrictCors(req, res, 'POST, OPTIONS')) {
+      return sendJson(403, { success: false, error: 'Origine non autorizzata.' });
+    }
 
-  if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    return res.end();
-  }
-  if (req.method !== 'POST') {
-    return sendJson(405, { success: false, error: 'Metodo non consentito' });
-  }
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      return res.end();
+    }
+    if (req.method !== 'POST') {
+      return sendJson(405, { success: false, error: 'Metodo non consentito' });
+    }
 
-  const caller = await verifyApiCaller(req);
-  if (!caller.authorized) {
-    return sendJson(401, { success: false, error: caller.reason || 'Non autorizzato' });
-  }
+    const caller = await verifyApiCaller(req);
+    if (!caller.authorized) {
+      return sendJson(401, { success: false, error: caller.reason || 'Non autorizzato' });
+    }
 
-  const vapidStatus = configureWebPush();
-  if (!vapidStatus.ok) {
-    return sendJson(503, { success: false, error: vapidStatus.error });
-  }
+    const vapidStatus = configureWebPush();
+    if (!vapidStatus.ok) {
+      return sendJson(503, { success: false, error: vapidStatus.error });
+    }
 
-  const body = await readJsonBody(req, 512_000);
-  const rawSubs = Array.isArray(body?.subscriptions) ? body.subscriptions.slice(0, 250) : [];
-  const notifPayload = body?.payload && typeof body.payload === 'object' ? body.payload : null;
-  if (rawSubs.length === 0 || !notifPayload) {
-    return sendJson(200, { success: true, sent: 0, expiredEndpoints: [] });
-  }
+    const body = await readJsonBody(req, 512_000);
+    const rawSubs = Array.isArray(body?.subscriptions) ? body.subscriptions.slice(0, 250) : [];
+    const notifPayload = body?.payload && typeof body.payload === 'object' ? body.payload : null;
+    if (rawSubs.length === 0 || !notifPayload) {
+      return sendJson(200, { success: true, sent: 0, expiredEndpoints: [] });
+    }
 
   const isBachecaNotif =
     notifPayload.tipo === 'bacheca_post' ||
@@ -138,5 +146,11 @@ export default async function handler(
     })
   );
 
-  return sendJson(200, { success: true, sent, expiredEndpoints });
+    return sendJson(200, { success: true, sent, expiredEndpoints });
+  } catch (err: any) {
+    return sendJson(500, {
+      success: false,
+      error: `Errore interno inoltro Push (${err?.message || 'imprevisto'}).`,
+    });
+  }
 }

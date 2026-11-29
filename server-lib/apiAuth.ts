@@ -2,7 +2,54 @@
 // Used by Vercel serverless routes (/api/push-send, /api/push-test, /api/[...slug])
 import type { IncomingMessage, ServerResponse } from 'http';
 import crypto from 'crypto';
-import firebaseConfig from '../firebase-applet-config.json';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+interface FirebaseAppletConfig {
+  apiKey?: string;
+  projectId?: string;
+  firestoreDatabaseId?: string;
+}
+
+let cachedFirebaseConfig: FirebaseAppletConfig | null = null;
+
+function getFirebaseConfig(): FirebaseAppletConfig {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+
+  const candidatePaths: string[] = [];
+  try {
+    const thisDir = path.dirname(fileURLToPath(import.meta.url));
+    candidatePaths.push(path.resolve(thisDir, '../firebase-applet-config.json'));
+  } catch {}
+  candidatePaths.push(path.resolve(process.cwd(), 'firebase-applet-config.json'));
+
+  for (const filePath of candidatePaths) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = fs.readFileSync(filePath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          cachedFirebaseConfig = {
+            apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : undefined,
+            projectId: typeof parsed.projectId === 'string' ? parsed.projectId.trim() : undefined,
+            firestoreDatabaseId:
+              typeof parsed.firestoreDatabaseId === 'string' ? parsed.firestoreDatabaseId.trim() : undefined,
+          };
+          return cachedFirebaseConfig;
+        }
+      }
+    } catch {}
+  }
+
+  cachedFirebaseConfig = {
+    apiKey: (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim() || undefined,
+    projectId: (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim() || undefined,
+    firestoreDatabaseId:
+      (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || '').trim() || undefined,
+  };
+  return cachedFirebaseConfig;
+}
 
 export interface VerifiedApiCaller {
   authorized: boolean;
@@ -126,6 +173,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; em
     return { uid: cached.uid, email: cached.email };
   }
 
+  const firebaseConfig = getFirebaseConfig();
   const apiKey = firebaseConfig?.apiKey;
   if (!apiKey) return null;
 
@@ -162,6 +210,7 @@ async function loadPublicRosterPinHashes(): Promise<Map<string, string>> {
     return rosterCache.entries;
   }
   const map = new Map<string, string>();
+  const firebaseConfig = getFirebaseConfig();
   const projectId = firebaseConfig?.projectId;
   const dbId = firebaseConfig?.firestoreDatabaseId || '(default)';
   if (!projectId) return map;

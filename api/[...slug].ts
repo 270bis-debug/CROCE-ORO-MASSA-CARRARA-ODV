@@ -3,8 +3,8 @@
 //    con autenticazione rigorosa del chiamante e credenziali SMTP lette solo da process.env.
 // 2. Evita 404 sugli endpoint REST legacy quando la sincronizzazione usa Firebase Cloud Firestore.
 import type { IncomingMessage, ServerResponse } from 'http';
-import { applyStrictCors, readJsonBody, verifyApiCaller } from '../server-lib/apiAuth';
-import { handleServerlessEmailRoute, isServerlessEmailPathname } from '../server-lib/smtpMailer';
+import { applyStrictCors, readJsonBody, verifyApiCaller } from '../server-lib/apiAuth.js';
+import { handleServerlessEmailRoute, isServerlessEmailPathname } from '../server-lib/smtpMailer.js';
 
 export default async function handler(
   req: IncomingMessage & { method?: string; url?: string; body?: any },
