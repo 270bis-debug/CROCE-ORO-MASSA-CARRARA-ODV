@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Building2,
   Search,
@@ -1123,7 +1124,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-800 text-xs">
                   <a
-                    href={`https://www.google.com/maps?q=${s.coordinate.lat},${s.coordinate.lng}`}
+                    href={`https://www.google.com/maps?q=${s.coordinate?.lat ?? 44.017},${s.coordinate?.lng ?? 10.15121}`}
                     target="_blank"
                     rel="noreferrer"
                     className="text-rose-400 hover:text-rose-300 font-bold flex items-center gap-1"
@@ -1136,26 +1137,30 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        const mezziArr = Array.isArray(s.mezziAssegnati) ? s.mezziAssegnati : [];
+                        const dotazioniArr = Array.isArray(s.dotazioniLocali) ? s.dotazioniLocali : [];
+                        const latSafe = typeof s.coordinate?.lat === 'number' && Number.isFinite(s.coordinate.lat) ? s.coordinate.lat : 44.01700;
+                        const lngSafe = typeof s.coordinate?.lng === 'number' && Number.isFinite(s.coordinate.lng) ? s.coordinate.lng : 10.15121;
                         setSedeInModifica(s);
-                        setFormCodice(s.codice);
-                        setFormNome(s.nome);
-                        setFormTipo(s.tipologia);
-                        setFormIndirizzo(s.indirizzoCompleto);
-                        setFormComune(s.comune);
-                        setFormCap(s.cap);
-                        setFormProvincia(s.provincia);
-                        setFormTel(s.telefonoFisso);
-                        setFormCell(s.cellulareEmergenza);
-                        setFormEmail(s.email);
+                        setFormCodice(s.codice || '');
+                        setFormNome(s.nome || '');
+                        setFormTipo(s.tipologia || 'Sezione Territoriale');
+                        setFormIndirizzo(s.indirizzoCompleto || '');
+                        setFormComune(s.comune || 'Massa');
+                        setFormCap(s.cap || '');
+                        setFormProvincia(s.provincia || 'MS');
+                        setFormTel(s.telefonoFisso || '');
+                        setFormCell(s.cellulareEmergenza || '');
+                        setFormEmail(s.email || '');
                         setFormPec(s.pec || '');
-                        setFormResponsabile(s.responsabileSede);
-                        setFormTelResp(s.telefonoResponsabile);
-                        setFormMezzi(s.mezziAssegnati.join(', '));
-                        setFormMezziList(s.mezziAssegnati || []);
-                        setFormDotazioni(s.dotazioniLocali.join(', '));
-                        setFormOrari(s.orariOperativita);
-                        setFormLat(s.coordinate.lat);
-                        setFormLng(s.coordinate.lng);
+                        setFormResponsabile(s.responsabileSede || '');
+                        setFormTelResp(s.telefonoResponsabile || '');
+                        setFormMezzi(mezziArr.join(', '));
+                        setFormMezziList(mezziArr);
+                        setFormDotazioni(dotazioniArr.join(', '));
+                        setFormOrari(s.orariOperativita || '');
+                        setFormLat(latSafe);
+                        setFormLng(lngSafe);
                         setFormNote(s.note || '');
                         setFormIntestatarioConti(s.intestatarioConti || 'CROCE ORO MASSA CARRARA ODV');
                         setFormBancaPoste(s.bancaPoste || 'POSTE ITALIANE');
@@ -1222,11 +1227,11 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                 </div>
                 <div className="text-xs text-slate-300">{s.indirizzoCompleto}</div>
                 <div className="font-mono text-[11px] text-slate-400 bg-slate-900 p-2 rounded-xl border border-slate-800 flex justify-between">
-                  <span>Lat: {s.coordinate.lat.toFixed(5)}</span>
-                  <span>Lng: {s.coordinate.lng.toFixed(5)}</span>
+                  <span>Lat: {(s.coordinate?.lat ?? 44.017).toFixed(5)}</span>
+                  <span>Lng: {(s.coordinate?.lng ?? 10.15121).toFixed(5)}</span>
                 </div>
                 <a
-                  href={`https://www.google.com/maps?q=${s.coordinate.lat},${s.coordinate.lng}`}
+                  href={`https://www.google.com/maps?q=${s.coordinate?.lat ?? 44.017},${s.coordinate?.lng ?? 10.15121}`}
                   target="_blank"
                   rel="noreferrer"
                   className="w-full py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all"
@@ -1269,7 +1274,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                     <span className="text-[11px] text-slate-400">{s.indirizzoCompleto}</span>
                   </div>
                   <span className="px-2.5 py-1 rounded-xl bg-slate-900 text-rose-300 border border-slate-700 font-bold text-xs">
-                    {s.mezziAssegnati.length} Mezzi Stazionati
+                    {(s.mezziAssegnati || []).length} Mezzi Stazionati
                   </span>
                 </div>
 
@@ -1277,8 +1282,8 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                   <div>
                     <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Mezzi della Flotta:</span>
                     <div className="flex items-center gap-2 flex-wrap">
-                      {s.mezziAssegnati.length > 0 ? (
-                        [...s.mezziAssegnati].sort((a, b) => a.localeCompare(b, 'it', { numeric: true, sensitivity: 'base' })).map((m) => (
+                      {(s.mezziAssegnati || []).length > 0 ? (
+                        [...(s.mezziAssegnati || [])].sort((a, b) => a.localeCompare(b, 'it', { numeric: true, sensitivity: 'base' })).map((m) => (
                           <span key={m} className="px-3 py-1.5 rounded-xl bg-amber-950 text-amber-300 border border-amber-700/50 font-mono font-black text-xs">
                             🚑 {m}
                           </span>
@@ -1292,11 +1297,15 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                   <div>
                     <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Dotazioni di Sede:</span>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {s.dotazioniLocali.map((d) => (
-                        <span key={d} className="px-2.5 py-1 rounded-lg bg-slate-900 text-slate-300 border border-slate-800 text-[11px]">
-                          ✓ {d}
-                        </span>
-                      ))}
+                      {(s.dotazioniLocali || []).length > 0 ? (
+                        (s.dotazioniLocali || []).map((d) => (
+                          <span key={d} className="px-2.5 py-1 rounded-lg bg-slate-900 text-slate-300 border border-slate-800 text-[11px]">
+                            ✓ {d}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-slate-500 text-xs italic">Nessuna dotazione specificata</span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2161,8 +2170,15 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
           />
         </div>
       )}
-      {modaleSedeAperta && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
+      {modaleSedeAperta &&
+        typeof document !== 'undefined' &&
+        createPortal(
+        <div
+          className="fixed inset-0 z-[130] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModaleSedeAperta(false);
+          }}
+        >
           <div className="bg-slate-900 border-2 border-rose-500/50 rounded-3xl max-w-3xl w-full p-5 shadow-2xl text-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
@@ -2248,9 +2264,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                   <label className="block text-slate-400 font-bold mb-1">Telefono Fisso</label>
                   <input
                     type="text"
-                    required
                     value={formTel}
                     onChange={(e) => setFormTel(e.target.value)}
+                    placeholder="es. 0585 625410"
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
                   />
                 </div>
@@ -2258,9 +2274,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                   <label className="block text-slate-400 font-bold mb-1">Cellulare Emergenze H24</label>
                   <input
                     type="text"
-                    required
                     value={formCell}
                     onChange={(e) => setFormCell(e.target.value)}
+                    placeholder="es. 333 4455667"
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
                   />
                 </div>
@@ -2271,9 +2287,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                   <label className="block text-slate-400 font-bold mb-1">Responsabile di Sede</label>
                   <input
                     type="text"
-                    required
                     value={formResponsabile}
                     onChange={(e) => setFormResponsabile(e.target.value)}
+                    placeholder="es. Coordinatore Operativo / Referente Sezione"
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
                   />
                 </div>
@@ -2657,12 +2673,21 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODALE GESTIONE MEZZI ASSEGNATI ALLA SEDE */}
-      {modaleGestioneMezziSedeAperta && sedePerGestioneMezzi && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
+      {modaleGestioneMezziSedeAperta &&
+        sedePerGestioneMezzi &&
+        typeof document !== 'undefined' &&
+        createPortal(
+        <div
+          className="fixed inset-0 z-[130] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModaleGestioneMezziSedeAperta(false);
+          }}
+        >
           <div className="bg-slate-900 border-2 border-amber-500/60 rounded-3xl max-w-xl w-full p-5 shadow-2xl text-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
@@ -2789,7 +2814,8 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {pdfWorkflowSedi && (

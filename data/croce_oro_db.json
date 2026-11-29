@@ -42,7 +42,7 @@
       "richiedeResetPassword": true,
       "indirizzoResidenza": "Via Roma 1, 54100 Massa (MS)",
       "resetToken": "rst-1794832952041-3ryw6dq",
-      "loggatoUpdatedAt": 1795216423724,
+      "loggatoUpdatedAt": 1795939863390,
       "isPublicRosterOnly": false,
       "pinIsEmergency": false,
       "hasFirma": true
@@ -197,10 +197,12 @@
       "sezioneAppartenenzaId": "sede-carrara-fossone",
       "mansione": "Autista",
       "esenteQuotaAssociativa": false,
-      "loggatoUpdatedAt": 1795722680975,
+      "loggatoUpdatedAt": 1795940454773,
       "isPublicRosterOnly": false,
       "pinIsEmergency": false,
-      "hasFirma": true
+      "hasFirma": true,
+      "pinHash": "567539c1a28f6ba8fba00e4c8650ec95c6c2183577433b8fe2a43fe2cb0aba44",
+      "passkeys": []
     },
     {
       "id": "vol-1792318394496",
@@ -336,7 +338,9 @@
         "Soccorritore Base"
       ],
       "isPublicRosterOnly": false,
-      "pinIsEmergency": false
+      "pinIsEmergency": false,
+      "pinHash": "2df249bc6279bc84d761dd7b9e9ff6d0339642b3b760845d638e74cb58165b7d",
+      "hasFirma": false
     },
     {
       "id": "vol-quattrini",
@@ -501,7 +505,8 @@
       ],
       "isPublicRosterOnly": false,
       "pinIsEmergency": true,
-      "hasFirma": true
+      "hasFirma": true,
+      "pinHash": "78a61b980b999cf307ac1bf7bd0855d327a64210dc27a92386cc44e04decc9b2"
     },
     {
       "id": "vol-ricci",
@@ -659,7 +664,11 @@
       "resetToken": "rst-mwjc44o9-47585q1a5i6p1q50",
       "isPublicRosterOnly": false,
       "pinIsEmergency": false,
-      "hasFirma": true
+      "hasFirma": true,
+      "pinHash": "15a99956c30e2b3089d824c879ccebe0aab547c85adb0dfd837adfb3474b0c74",
+      "loggato": true,
+      "loggatoUpdatedAt": 1795720634313,
+      "ultimoAccesso": "20:17:14"
     },
     {
       "richiedeResetPassword": true,
@@ -867,7 +876,13 @@
         "lng": 10.092297,
         "comune": "Massa",
         "lat": 44.034338
-      }
+      },
+      "pinHash": "fce1ceb840afef84faa5e4c6a74a5bd01e9a0f42c37f3695cb0576122534e1ff",
+      "pinIsEmergency": true,
+      "hasFirma": true,
+      "isPublicRosterOnly": false,
+      "bloccatoPerTentativi": false,
+      "tentativiErrati": 0
     },
     {
       "vestiario": {
@@ -1047,7 +1062,11 @@
       "dataRegistrazione": "16/11/2026",
       "sediTurniAbilitate": [
         "sede-massa-lejare"
-      ]
+      ],
+      "pinHash": "3afa61b8a238a967d5ce9c76d8399b05718772f72324594dd1274bcd0704ac10",
+      "pinIsEmergency": false,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "cognome": "Bordigoni",
@@ -1217,7 +1236,11 @@
       "mansioni": [
         "Autista",
         "Autista Soccorritore"
-      ]
+      ],
+      "pinHash": "d1dc90ba7362adfd14b820ff84ad3f55055a63399600416640502562da7616e0",
+      "pinIsEmergency": false,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "mansione": "Soccorritore Base",
@@ -1388,7 +1411,11 @@
       ],
       "provinciaNascita": "MS",
       "macroCategorieAbilitate": [],
-      "sezioneAppartenenzaNome": "Sezione Territoriale Carrara (Fossone / Monteverde)"
+      "sezioneAppartenenzaNome": "Sezione Territoriale Carrara (Fossone / Monteverde)",
+      "pinHash": "ede1434ed8aaab5a905a68ecb53a8cff41b7563bd6e8eb03e1782d88952fb0f2",
+      "pinIsEmergency": false,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "nome": "Andrea",
@@ -1561,7 +1588,11 @@
       },
       "mansione": "Autista",
       "sesso": "M",
-      "profiloCentrale": false
+      "profiloCentrale": false,
+      "pinHash": "859df0a5f37fdacafc5ca1e470d185036b96768f9b751f9567fa893a8ca86289",
+      "pinIsEmergency": true,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "esenteQuotaAssociativa": false,
@@ -1731,7 +1762,11 @@
         "Soccorritore Base",
         "Barelliere / Accompagnatore Sanitario"
       ],
-      "sesso": "F"
+      "sesso": "F",
+      "pinHash": "065433293ca5d1904f011c1e2d27859cfd1dcca7f7727dd9962f283fad3d3062",
+      "pinIsEmergency": false,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "tesseramento": {
@@ -1909,7 +1944,11 @@
         "tipo": "Carta d'Identità",
         "numero": "CA5737OB",
         "dataScadenza": ""
-      }
+      },
+      "pinHash": "cbd56556c91329981822d401dafb61a954b7b3c4a0c95448cbdef3e3603fa71c",
+      "pinIsEmergency": true,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "macroCategorieAbilitate": [],
@@ -2094,7 +2133,11 @@
         "numero": "U138VV7044L"
       },
       "resetToken": "rst-mwjvsq4w-2b0g284x0m6h705e",
-      "dataRichiestaResetPassword": "17/11/2026 00:15:10"
+      "dataRichiestaResetPassword": "17/11/2026 00:15:10",
+      "pinHash": "b53de68a6d19bd08b1bc7c205e9f28d9b24bfb36f34975bf940f0ccd4fd48dfa",
+      "pinIsEmergency": true,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "inTurno": false,
@@ -2278,7 +2321,11 @@
       "provinciaNascita": "EE",
       "dataRichiestaResetPassword": "17/11/2026 00:20:25",
       "comuneNascita": "Comune (Z100)",
-      "nome": "Suela"
+      "nome": "Suela",
+      "pinHash": "9f2de484e0b14d9f85ba0a1ab882f38553b94c20753b696a817e6dc9821050e8",
+      "pinIsEmergency": false,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "provinciaNascita": "EE",
@@ -2457,7 +2504,11 @@
         }
       },
       "cognome": "Frasca",
-      "sesso": "M"
+      "sesso": "M",
+      "pinHash": "a27e4437742fe242cf207c5de3c1ce4e84d1ddbe27fd82c9538e433e5b77c1ff",
+      "pinIsEmergency": false,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     },
     {
       "email": "santuccinicole06@outlook.it",
@@ -2652,7 +2703,13 @@
         "lat": 44.0365,
         "cap": "54033"
       },
-      "resetToken": "rst-mwjw9dou-203d05075v365b2p"
+      "resetToken": "rst-mwjw9dou-203d05075v365b2p",
+      "pinHash": "b6e1ff6bb04ac6fe1171af810e1182bab555f3da1ca539721ee86bf47a5de9a1",
+      "pinIsEmergency": true,
+      "hasFirma": false,
+      "isPublicRosterOnly": false,
+      "bloccatoPerTentativi": false,
+      "tentativiErrati": 0
     },
     {
       "id": "vol-1794872032009",
@@ -2845,7 +2902,11 @@
       "telefono": "3661061098",
       "dataNascita": "1969-12-02",
       "approvato": true,
-      "codiceFiscale": "SNTFNC69T02B832H"
+      "codiceFiscale": "SNTFNC69T02B832H",
+      "pinHash": "b2050269dfcf0385befd1c861a4e351048fe1ac4cc3e1a53d755673934f1e422",
+      "pinIsEmergency": false,
+      "hasFirma": false,
+      "isPublicRosterOnly": false
     }
   ],
   "volontariEliminatiIds": [
@@ -2864,11 +2925,11 @@
     "timestamp": 0
   },
   "gpsPosition": {
-    "lat": 44.0638361,
-    "lng": 10.0493973,
-    "accuratezza": 14,
+    "lat": 44.066249647820214,
+    "lng": 10.048954389457393,
+    "accuratezza": 121,
     "velocita": null,
-    "orario": "20:50:28"
+    "orario": "09:21:11"
   },
   "activeShift": {
     "attivo": false
@@ -4092,6 +4153,9 @@
   "segnalazioniGuastiUpdatedAt": 0,
   "documentiAssociativiSop": [],
   "documentiSopUpdatedAt": 0,
+  "telefoniServizio": [],
+  "telefoniServizioUpdatedAt": 0,
+  "telefoniServizioGps": {},
   "convocazioniAssemblee": [],
   "sondaggiRapidi": [],
   "assembleeSondaggiUpdatedAt": 0,
@@ -4163,16 +4227,22 @@
   "loggedSessions": {
     "vol-admin": {
       "loggato": true,
-      "updatedAt": 1795216423724,
+      "updatedAt": 1795939863390,
       "volontarioNome": "Amministratore Centrale",
       "mezzoScelto": ""
     },
     "vol-1790806001919": {
       "loggato": true,
-      "updatedAt": 1795722680975,
+      "updatedAt": 1795940454773,
       "volontarioNome": "Claudio Simonini",
       "mezzoScelto": "",
-      "orarioInizio": "09:49:53"
+      "orarioInizio": "08:23:13"
+    },
+    "vol-ricci": {
+      "loggato": true,
+      "updatedAt": 1795720634313,
+      "volontarioNome": "Noemi Ricci",
+      "mezzoScelto": ""
     }
   },
   "pushSubscribers": [
@@ -4218,5 +4288,5 @@
   "radioEmergency": {
     "active": false
   },
-  "publicAppUrl": ""
+  "publicAppUrl": "https://croce-oro-massa-carrarra.vercel.app"
 }

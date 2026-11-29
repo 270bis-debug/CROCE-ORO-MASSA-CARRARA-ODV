@@ -110,6 +110,7 @@ import { mergeLoggedSessionsSafe, mergeVolontariListsSafe, normalizeDeletedIds }
 import { mergeNotificheBachecaRecenti, NotificaBachecaRecord } from '../utils/bachecaCorsi';
 import {
   normalizzaListaSediAssociative,
+  mergeSediPubblicheConEsistenti,
   normalizzaListaLuoghiTimbratura,
   normalizzaTurniSedi,
   normalizzaComunicazioniBacheca,
@@ -121,7 +122,7 @@ import {
   isProtectedAiStudioHost,
   saveConfiguredPublicUrlLocal,
 } from '../utils/publicUrl';
-import { LEGACY_MOCK_CORSI_IDS } from '../data/adminMockData';
+import { LEGACY_MOCK_CORSI_IDS, SEDI_ASSOCIATIVE_INIZIALI } from '../data/adminMockData';
 import { applicaMansioniConfigDaSync, getMansioniConfigUpdatedAt } from '../utils/mansioniVolontari';
 import {
   applicaCustomEmojiIconsDaSync,
@@ -1109,6 +1110,22 @@ class RealtimeService {
     } catch {}
   }
 
+  private getExistingSediForPublicMerge(): any[] {
+    if (Array.isArray(this.cloudState.sedi) && this.cloudState.sedi.length > 0) {
+      return this.cloudState.sedi;
+    }
+    try {
+      const raw = localStorage.getItem('CROCE_ORO_SEDI_COMPLETE');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {}
+    return SEDI_ASSOCIATIVE_INIZIALI;
+  }
+
   private applyPublicBoardSnapshot(docData: PublicBoardDoc | null): { turniCount: number; sediCount: number } {
     if (!docData) return { turniCount: 0, sediCount: 0 };
     let turniCount = 0;
@@ -1133,7 +1150,8 @@ class RealtimeService {
       docData.sedi.length > 0 &&
       !(this.firebaseSession.isAuthorized && this.shardLoadedFromCloud['config'])
     ) {
-      const sediNorm = normalizzaListaSediAssociative(docData.sedi);
+      const existingSedi = this.getExistingSediForPublicMerge();
+      const sediNorm = mergeSediPubblicheConEsistenti(docData.sedi, existingSedi);
       this.cloudState.sedi = sediNorm;
       sediCount = sediNorm.length;
       try {
@@ -1254,7 +1272,8 @@ class RealtimeService {
     const hasPrivateBacheca = (this.firebaseSession.isAuthorized && this.shardLoadedFromCloud['bacheca']) || hasGoogleAuthOrPending;
     const hasPrivateTimbrature = this.firebaseSession.isAuthorized && this.shardLoadedFromCloud['timbrature'];
 
-    const sediNorm = sediRaw.length > 0 ? normalizzaListaSediAssociative(sediRaw) : [];
+    const existingSedi = this.getExistingSediForPublicMerge();
+    const sediNorm = sediRaw.length > 0 ? mergeSediPubblicheConEsistenti(sediRaw, existingSedi) : [];
     const bachecaNorm = bachecaRaw.length > 0 ? normalizzaComunicazioniBacheca(bachecaRaw) : [];
 
     if (!hasPrivateConfig && sediNorm.length > 0) {

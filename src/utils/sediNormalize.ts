@@ -222,6 +222,132 @@ export function detectCanonicalSedeKey(input: {
   return null;
 }
 
+const CANONICAL_CAP_COMUNE: Record<CanonicalSedeKey, { cap: string; comune: string; provincia: string }> = {
+  ronchi: { cap: '54100', comune: 'Massa', provincia: 'MS' },
+  lejare: { cap: '54100', comune: 'Massa', provincia: 'MS' },
+  carrara: { cap: '54033', comune: 'Carrara', provincia: 'MS' },
+  pietrasanta: { cap: '55045', comune: 'Pietrasanta', provincia: 'LU' },
+  lunigiana: { cap: '54011', comune: 'Aulla', provincia: 'MS' },
+};
+
+function ensureSafeSedeShape(
+  s: SedeAssociativaCompleta,
+  canonFallback?: { cap: string; comune: string; provincia: string; coordinate: { lat: number; lng: number } }
+): SedeAssociativaCompleta {
+  const safeCoord =
+    s.coordinate &&
+    typeof s.coordinate.lat === 'number' &&
+    Number.isFinite(s.coordinate.lat) &&
+    typeof s.coordinate.lng === 'number' &&
+    Number.isFinite(s.coordinate.lng)
+      ? s.coordinate
+      : canonFallback
+        ? { ...canonFallback.coordinate }
+        : { lat: 44.01700, lng: 10.15121 };
+
+  return {
+    ...s,
+    codice: typeof s.codice === 'string' ? s.codice : '',
+    nome: typeof s.nome === 'string' ? s.nome : '',
+    tipologia: s.tipologia || 'Sezione Territoriale',
+    indirizzoCompleto: typeof s.indirizzoCompleto === 'string' ? s.indirizzoCompleto : '',
+    comune: (typeof s.comune === 'string' && s.comune.trim()) ? s.comune : (canonFallback?.comune || ''),
+    cap: (typeof s.cap === 'string' && s.cap.trim()) ? s.cap : (canonFallback?.cap || ''),
+    provincia: (typeof s.provincia === 'string' && s.provincia.trim()) ? s.provincia : (canonFallback?.provincia || 'MS'),
+    telefonoFisso: typeof s.telefonoFisso === 'string' ? s.telefonoFisso : '',
+    cellulareEmergenza: typeof s.cellulareEmergenza === 'string' ? s.cellulareEmergenza : '',
+    email: typeof s.email === 'string' ? s.email : '',
+    responsabileSede: typeof s.responsabileSede === 'string' ? s.responsabileSede : '',
+    telefonoResponsabile: typeof s.telefonoResponsabile === 'string' ? s.telefonoResponsabile : '',
+    mezziAssegnati: Array.isArray(s.mezziAssegnati) ? s.mezziAssegnati.filter((m): m is string => typeof m === 'string') : [],
+    dotazioniLocali: Array.isArray(s.dotazioniLocali) ? s.dotazioniLocali.filter((d): d is string => typeof d === 'string') : [],
+    orariOperativita: typeof s.orariOperativita === 'string' ? s.orariOperativita : '',
+    coordinate: safeCoord,
+  };
+}
+
+/**
+ * Unisce le sedi ridotte provenienti dai feed pubblici Zero-PII (che omettono telefoni, email,
+ * dotazioni, note e credenziali Wi-Fi) con le sedi complete già presenti in cache/locale,
+ * evitando che un aggiornamento del feed pubblico cancelli i campi completi dell'anagrafica.
+ */
+export function mergeSediPubblicheConEsistenti(
+  publicSedi: SedeAssociativaCompleta[],
+  existingSedi: SedeAssociativaCompleta[]
+): SedeAssociativaCompleta[] {
+  if (!Array.isArray(publicSedi) || publicSedi.length === 0) {
+    return normalizzaListaSediAssociative(existingSedi || []);
+  }
+  const existingList = Array.isArray(existingSedi) ? existingSedi : [];
+
+  const findExisting = (pub: SedeAssociativaCompleta): SedeAssociativaCompleta | undefined => {
+    if (!pub) return undefined;
+    const byId = existingList.find((e) => e && e.id && pub.id && e.id === pub.id);
+    if (byId) return byId;
+    const pubKey = detectCanonicalSedeKey({
+      id: pub.id,
+      codice: pub.codice,
+      nome: pub.nome,
+      indirizzo: pub.indirizzoCompleto,
+      coordinate: pub.coordinate,
+    });
+    if (pubKey) {
+      return existingList.find(
+        (e) =>
+          e &&
+          detectCanonicalSedeKey({
+            id: e.id,
+            codice: e.codice,
+            nome: e.nome,
+            indirizzo: e.indirizzoCompleto,
+            coordinate: e.coordinate,
+          }) === pubKey
+      );
+    }
+    return undefined;
+  };
+
+  const merged = publicSedi.map((pub) => {
+    const prev = findExisting(pub);
+    if (!prev) return pub;
+    return {
+      ...prev,
+      ...pub,
+      codice: (typeof pub.codice === 'string' && pub.codice.trim()) ? pub.codice : prev.codice,
+      nome: (typeof pub.nome === 'string' && pub.nome.trim()) ? pub.nome : prev.nome,
+      tipologia: pub.tipologia || prev.tipologia,
+      indirizzoCompleto: (typeof pub.indirizzoCompleto === 'string' && pub.indirizzoCompleto.trim()) ? pub.indirizzoCompleto : prev.indirizzoCompleto,
+      comune: (typeof pub.comune === 'string' && pub.comune.trim()) ? pub.comune : prev.comune,
+      cap: (typeof pub.cap === 'string' && pub.cap.trim()) ? pub.cap : prev.cap,
+      provincia: (typeof pub.provincia === 'string' && pub.provincia.trim()) ? pub.provincia : prev.provincia,
+      telefonoFisso: (typeof pub.telefonoFisso === 'string' && pub.telefonoFisso.trim()) ? pub.telefonoFisso : prev.telefonoFisso,
+      cellulareEmergenza: (typeof pub.cellulareEmergenza === 'string' && pub.cellulareEmergenza.trim()) ? pub.cellulareEmergenza : prev.cellulareEmergenza,
+      email: (typeof pub.email === 'string' && pub.email.trim()) ? pub.email : prev.email,
+      pec: pub.pec ?? prev.pec,
+      responsabileSede: (typeof pub.responsabileSede === 'string' && pub.responsabileSede.trim()) ? pub.responsabileSede : prev.responsabileSede,
+      telefonoResponsabile: (typeof pub.telefonoResponsabile === 'string' && pub.telefonoResponsabile.trim()) ? pub.telefonoResponsabile : prev.telefonoResponsabile,
+      mezziAssegnati: Array.isArray(pub.mezziAssegnati) ? pub.mezziAssegnati : prev.mezziAssegnati,
+      dotazioniLocali: Array.isArray(pub.dotazioniLocali) ? pub.dotazioniLocali : prev.dotazioniLocali,
+      orariOperativita: (typeof pub.orariOperativita === 'string' && pub.orariOperativita.trim()) ? pub.orariOperativita : prev.orariOperativita,
+      note: pub.note !== undefined ? pub.note : prev.note,
+      coordinate: pub.coordinate && typeof pub.coordinate.lat === 'number' ? pub.coordinate : prev.coordinate,
+      intestatarioConti: pub.intestatarioConti || prev.intestatarioConti,
+      bancaPoste: pub.bancaPoste || prev.bancaPoste,
+      ibanPoste: pub.ibanPoste || prev.ibanPoste,
+      ccPostale: pub.ccPostale || prev.ccPostale,
+      bancaAppoggio: pub.bancaAppoggio || prev.bancaAppoggio,
+      ibanBanca: pub.ibanBanca || prev.ibanBanca,
+      contiCorrenti: Array.isArray(pub.contiCorrenti) && pub.contiCorrenti.length > 0 ? pub.contiCorrenti : prev.contiCorrenti,
+      wifiSsid: pub.wifiSsid ?? prev.wifiSsid,
+      wifiPassword: pub.wifiPassword ?? prev.wifiPassword,
+      wifiSicurezza: pub.wifiSicurezza ?? prev.wifiSicurezza,
+      wifiCountry: pub.wifiCountry ?? prev.wifiCountry,
+    } as SedeAssociativaCompleta;
+  });
+
+  return normalizzaListaSediAssociative(merged);
+}
+
 export function normalizzaListaSediAssociative(
   sedi: SedeAssociativaCompleta[]
 ): SedeAssociativaCompleta[] {
@@ -246,29 +372,35 @@ export function normalizzaListaSediAssociative(
       }
       seenKeys.add(key);
       const canon = SEDI_CANONICHE[key];
+      const capMeta = CANONICAL_CAP_COMUNE[key];
       const hasStaleInd = isStaleIndirizzoSede(s.indirizzoCompleto);
       const hasStaleCoord = canon.staleCoords.some((sc) => approxCoordEqual(s.coordinate, sc));
       const nomeNorm = key === 'carrara' ? normalizzaNomeCarraraTesto(s.nome) : s.nome;
 
-      out.push({
-        ...s,
-        id: s.id || canon.sedeId,
-        codice: s.codice || canon.codiceSede,
-        nome: nomeNorm || canon.nome,
-        indirizzoCompleto: hasStaleInd || !s.indirizzoCompleto ? canon.indirizzoBase : s.indirizzoCompleto,
-        coordinate:
-          !s.coordinate ||
-          typeof s.coordinate.lat !== 'number' ||
-          typeof s.coordinate.lng !== 'number' ||
-          hasStaleCoord
-            ? { ...canon.coordinate }
-            : s.coordinate
-      });
+      out.push(
+        ensureSafeSedeShape(
+          {
+            ...s,
+            id: s.id || canon.sedeId,
+            codice: s.codice || canon.codiceSede,
+            nome: nomeNorm || canon.nome,
+            indirizzoCompleto: hasStaleInd || !s.indirizzoCompleto ? canon.indirizzoBase : s.indirizzoCompleto,
+            coordinate:
+              !s.coordinate ||
+              typeof s.coordinate.lat !== 'number' ||
+              typeof s.coordinate.lng !== 'number' ||
+              hasStaleCoord
+                ? { ...canon.coordinate }
+                : s.coordinate
+          },
+          { ...capMeta, coordinate: canon.coordinate }
+        )
+      );
     } else {
       const dedupeKey = (s.id || s.nome || '').toLowerCase();
       if (seenKeys.has(dedupeKey)) continue;
       seenKeys.add(dedupeKey);
-      out.push(s);
+      out.push(ensureSafeSedeShape(s));
     }
   }
 
