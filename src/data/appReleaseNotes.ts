@@ -52,6 +52,36 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.6.4',
+    dataPubblicazione: '2026-11-30',
+    oraPubblicazione: '09:40',
+    updatedAt: 1796028016842,
+    titolo: 'Novità Aggiornamento App v5.6.4',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Centrale Operativa — Nuove Sottosezioni & Mappa Real-Time',
+        testo: 'Terminali Volontari Loggati (ora visibili tutti i loggati, con mezzo mostrato solo a servizio avviato), Archivio Fogli di Viaggio & Database Servizi (con evidenziazione viola per i servizi inseriti in attesa avvio) e Mappa Operativa Real-Time (sagoma omino per volontari loggati, ambulanza in servizio, ambulanza ancorata su obiettivo/destinazione + omino oltre 10 metri, e condivisione posizione 1 ora per persona o mezzo anche non di turno) sono ora in sottosezioni dedicate della Centrale Operativa.',
+        scopes: ['centrale', 'admin'],
+      },
+      {
+        gruppoLabel: 'Servizi Programmati, Notifiche Cloud & Timbratura',
+        testo: 'I servizi indirizzati a volontari specifici (anche non di turno) arrivano subito in cloud con tutti i dati e pulsante di presa visione, promemoria automatico -10 minuti prima dell’inizio e autocompilazione del campo Cosa stai facendo? in timbratura ingresso con Ambito e Sottocategoria Veterinaria fuori turno.',
+        scopes: ['volontario', 'centrale', 'admin'],
+      },
+      {
+        gruppoLabel: 'Servizio Veterinario & Lista Animali di Sistema',
+        testo: 'Aggiunta selezione obbligatoria Servizio in convenzione / Servizio da privato per Soccorso, Trasporto e Recupero Animale, supporto a più animali con razza/taglia/condizioni per ciascuno e gestione completa della lista animali nelle Impostazioni della Centrale Operativa.',
+        scopes: ['centrale', 'admin'],
+      },
+      {
+        gruppoLabel: 'Contabilità, Mezzi & Sedi GPS',
+        testo: 'Sincronizzazione automatica dei luoghi/PIN GPS di sezione con la macrocategoria Sedi, selezione obbligatoria e visualizzazione esclusiva dei metodi di pagamento scelti sulle Note di Debito, destinatari multipli A: e CCN: su ricevute e note di debito, richieste di modifica/rimozione verso Admin/Tesoriere su documenti contabili e fatture tagliandi, regole Contabilità bloccate a Admin/Presidente e aggiornamento globale Codice Fiscale / Partita IVA.',
+        scopes: ['tesoreria', 'mezzi', 'admin', 'direttivo'],
+      },
+    ],
+  },
+  {
     version: '5.6.3',
     dataPubblicazione: '2026-11-29',
     oraPubblicazione: '13:20',

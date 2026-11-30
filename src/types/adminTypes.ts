@@ -252,6 +252,16 @@ export interface VoceNotaDiDebito {
   completamenteEditabile?: boolean;
 }
 
+export interface MetodoPagamentoSelezionatoNota {
+  id: string;
+  etichetta: string;
+  tipo?: 'banca' | 'posta' | 'assegno' | 'contanti' | 'custom' | string;
+  intestatario?: string;
+  iban?: string;
+  ccPostale?: string;
+  dettagli?: string;
+}
+
 export interface NotaDiDebito {
   id: string;
   numeroProgressivo: string; // es. "ND-2026/001"
@@ -261,6 +271,8 @@ export interface NotaDiDebito {
   indirizzoDebitore: string;
   emailDestinatario?: string;
   emailNonDisponibile?: boolean; // Dichiarazione di non possesso indirizzo email al momento dell'emissione
+  destinatariEmailAggiuntivi?: string[];
+  destinatariCcnAggiuntivi?: string[];
   pecDestinatario?: string;
   pecNonDisponibile?: boolean; // Dichiarazione di non possesso indirizzo PEC al momento dell'emissione
   causale: string; // es. "Servizio Trasporto Paziente Dializzato codice ORO-412"
@@ -278,7 +290,8 @@ export interface NotaDiDebito {
   proprietarioImmobile?: ProprietarioImmobileData;
   importoTotale: number; // in euro
   scadenzaPagamento: string; // YYYY-MM-DD
-  metodoPagamento: string; // es. "Bonifico Bancario - Credit Agricole (IBAN: IT79M...)" o "Bonifico Bancario IBAN"
+  metodoPagamento: string; // Riepilogo testuale del/i metodo/i selezionato/i
+  metodiPagamentoSelezionati?: MetodoPagamentoSelezionatoNota[]; // Uno o più metodi esplicitamente selezionati all'emissione (minimo 1)
   contoAccredito?: 'Credit Agricole' | 'Poste Italiane' | 'Altro' | string;
   ibanAccredito?: string;
   ccPostaleAccredito?: string;
@@ -304,6 +317,8 @@ export interface RicevutaContabile {
   indirizzoIntestatario: string;
   emailDestinatario?: string;
   emailNonDisponibile?: boolean; // Dichiarazione di non possesso indirizzo email al momento dell'emissione
+  destinatariEmailAggiuntivi?: string[];
+  destinatariCcnAggiuntivi?: string[];
   pecDestinatario?: string;
   pecNonDisponibile?: boolean; // Dichiarazione di non possesso indirizzo PEC al momento dell'emissione
   causale: string;

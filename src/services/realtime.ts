@@ -187,6 +187,21 @@ import {
   applicaImpostazioniMacroCategorieDaSync,
   getImpostazioniMacroCategorieUpdatedAt,
 } from '../utils/impostazioniMacroCategorieStore';
+import {
+  applicaRichiesteModificaDocumentiDaSync,
+  getRichiesteModificaDocumentiUpdatedAt,
+} from '../utils/richiesteModificaDocumentiStore';
+import {
+  applicaListaAnimaliDaSync,
+  getListaAnimaliUpdatedAt,
+  loadListaAnimali,
+} from '../utils/animaliStore';
+import {
+  applicaNotificheServiziProgrammatiDaSync,
+  getNotificheServiziProgrammatiUpdatedAt,
+  loadNotificheServiziProgrammati,
+  mergeNotificheServiziProgrammati,
+} from '../utils/notificheServiziProgrammatiStore';
 
 const stripLegacyCorsi = (list: any): any[] => {
   if (!Array.isArray(list)) return [];
@@ -2270,6 +2285,88 @@ class RealtimeService {
           }
         }
 
+        // 1f. Notifiche Servizi Programmati indirizzati a volontari specifici (raggiunge ANCHE volontari PIN-only e non di turno!)
+        if (Array.isArray(p.notificheServiziProgrammati)) {
+          const incTs = Number(p.notificheServiziProgrammatiUpdatedAt || docData.sentAtMs || 0);
+          const merged = mergeNotificheServiziProgrammati(
+            this.cloudState.notificheServiziProgrammati || loadNotificheServiziProgrammati(),
+            p.notificheServiziProgrammati
+          );
+          const prevSig = JSON.stringify((this.cloudState.notificheServiziProgrammati || []).map((n: any) => [n.id, n.lettaDaIds, n.servizioIniziato, n.promemoria10MinInviato]));
+          const nextSig = JSON.stringify(merged.map((n: any) => [n.id, n.lettaDaIds, n.servizioIniziato, n.promemoria10MinInviato]));
+          this.cloudState.notificheServiziProgrammati = merged;
+          this.cloudState.notificheServiziProgrammatiUpdatedAt = Math.max(
+            Number(this.cloudState.notificheServiziProgrammatiUpdatedAt || 0),
+            incTs
+          );
+          if (isFirst || prevSig !== nextSig) {
+            applicaNotificheServiziProgrammatiDaSync(merged, this.cloudState.notificheServiziProgrammatiUpdatedAt);
+            this.emit('NOTIFICHE_SERVIZI_PROGRAMMATI_UPDATED', {
+              notifiche: merged,
+              updatedAt: this.cloudState.notificheServiziProgrammatiUpdatedAt,
+              isInitialSync: isFirst,
+            });
+            // Se siamo operatore autorizzato, persisti le conferme di lettura dei volontari PIN nello shard mission
+            if (this.firebaseSession.isAuthorized && isRemoteLive) {
+              this.scheduleShardWrite('mission', {
+                notificheServiziProgrammati: merged.slice(0, 60),
+                notificheServiziProgrammatiUpdatedAt: this.cloudState.notificheServiziProgrammatiUpdatedAt,
+              });
+            }
+          }
+        }
+
+        // 1g. Mirror Missione Attiva per dispositivi PIN-only (garantisce ricezione completa di tutti i campi della scheda)
+        if ('activeMissionMirror' in p) {
+          const incomingMission = p.activeMissionMirror && typeof p.activeMissionMirror === 'object' ? p.activeMissionMirror : null;
+          const prevMission = this.cloudState.activeMission || null;
+          if (incomingMission && (!prevMission || prevMission.codice !== incomingMission.codice)) {
+            this.cloudState.activeMission = incomingMission;
+            this.emit('MISSION_DISPATCHED', {
+              mission: incomingMission,
+              ringing: p.ringing || this.cloudState.ringing,
+              source: 'radio_live_state',
+            });
+          }
+        }
+
+        // 1h. Lista Animali di sistema (disponibile anche su terminali PIN-only)
+        if (Array.isArray(p.listaAnimali) && p.listaAnimali.length > 0) {
+          const incAnimaliTs = Number(p.listaAnimaliUpdatedAt || 0);
+          if (incAnimaliTs >= getListaAnimaliUpdatedAt()) {
+            this.cloudState.listaAnimali = p.listaAnimali;
+            this.cloudState.listaAnimaliUpdatedAt = incAnimaliTs;
+            applicaListaAnimaliDaSync(p.listaAnimali, incAnimaliTs);
+            this.emit('LISTA_ANIMALI_UPDATED', {
+              lista: p.listaAnimali,
+              updatedAt: incAnimaliTs,
+            });
+          }
+        }
+
+        // 1i. Posizioni GPS live per singolo volontario (omino / ambulanza su mappa)
+        if (p.posizioniVolontariLive && typeof p.posizioniVolontariLive === 'object') {
+          const prevMap = this.cloudState.posizioniVolontariLive && typeof this.cloudState.posizioniVolontariLive === 'object'
+            ? { ...this.cloudState.posizioniVolontariLive }
+            : {};
+          let posChanged = false;
+          for (const [vid, pos] of Object.entries<any>(p.posizioniVolontariLive)) {
+            if (!vid || !pos || typeof pos.lat !== 'number' || typeof pos.lng !== 'number') continue;
+            const prevTs = Number(prevMap[vid]?.timestampMs || 0);
+            const nextTs = Number(pos.timestampMs || 0);
+            if (nextTs >= prevTs) {
+              if (!prevMap[vid] || prevMap[vid].lat !== pos.lat || prevMap[vid].lng !== pos.lng || prevTs !== nextTs) {
+                prevMap[vid] = pos;
+                posChanged = true;
+              }
+            }
+          }
+          if (posChanged) {
+            this.cloudState.posizioniVolontariLive = prevMap;
+            this.emit('VOLONTARI_GPS_UPDATED', { posizioni: prevMap });
+          }
+        }
+
         // Attiva i 12 listener audio slot_0..slot_11 solo quando almeno un canale radio/gruppo/emergenza è attivo
         this.syncRadioAudioRingSubscription();
       },
@@ -2428,6 +2525,18 @@ class RealtimeService {
         radioGroupSpeakers: this.cloudState.radioGroupSpeakers || {},
         radioEmergency: this.cloudState.radioEmergency || { active: false },
         ringing: this.cloudState.ringing || { active: false, source: '', soundType: 'telefono', timestamp: 0 },
+        notificheServiziProgrammati: Array.isArray(this.cloudState.notificheServiziProgrammati)
+          ? this.cloudState.notificheServiziProgrammati.slice(0, 20)
+          : loadNotificheServiziProgrammati().slice(0, 20),
+        notificheServiziProgrammatiUpdatedAt:
+          this.cloudState.notificheServiziProgrammatiUpdatedAt || getNotificheServiziProgrammatiUpdatedAt() || 0,
+        activeMissionMirror: this.cloudState.activeMission || null,
+        listaAnimali: Array.isArray(this.cloudState.listaAnimali) ? this.cloudState.listaAnimali : loadListaAnimali(),
+        listaAnimaliUpdatedAt: this.cloudState.listaAnimaliUpdatedAt || getListaAnimaliUpdatedAt() || 0,
+        posizioniVolontariLive:
+          this.cloudState.posizioniVolontariLive && typeof this.cloudState.posizioniVolontariLive === 'object'
+            ? this.cloudState.posizioniVolontariLive
+            : {},
       },
     })
       .then((ok) => {
@@ -4108,6 +4217,31 @@ class RealtimeService {
           updatedAt: payload.impostazioniMacroCategorieUpdatedAt,
         });
       }
+      if (Array.isArray(payload.richiesteModificaDocumenti)) {
+        this.cloudState.richiesteModificaDocumenti = payload.richiesteModificaDocumenti;
+        if (payload.richiesteModificaDocumentiUpdatedAt) {
+          this.cloudState.richiesteModificaDocumentiUpdatedAt = payload.richiesteModificaDocumentiUpdatedAt;
+        }
+        applicaRichiesteModificaDocumentiDaSync(
+          payload.richiesteModificaDocumenti,
+          payload.richiesteModificaDocumentiUpdatedAt
+        );
+        this.emit('RICHIESTE_MODIFICA_DOCUMENTI_UPDATED', {
+          richieste: payload.richiesteModificaDocumenti,
+          updatedAt: payload.richiesteModificaDocumentiUpdatedAt,
+        });
+      }
+      if (Array.isArray(payload.listaAnimali) && payload.listaAnimali.length > 0) {
+        this.cloudState.listaAnimali = payload.listaAnimali;
+        if (payload.listaAnimaliUpdatedAt) {
+          this.cloudState.listaAnimaliUpdatedAt = payload.listaAnimaliUpdatedAt;
+        }
+        applicaListaAnimaliDaSync(payload.listaAnimali, payload.listaAnimaliUpdatedAt);
+        this.emit('LISTA_ANIMALI_UPDATED', {
+          lista: payload.listaAnimali,
+          updatedAt: payload.listaAnimaliUpdatedAt,
+        });
+      }
       if (Array.isArray(payload.metodiPagamentoCustom)) {
         this.cloudState.metodiPagamentoCustom = payload.metodiPagamentoCustom;
         if (payload.metodiPagamentoCustomUpdatedAt) {
@@ -4430,6 +4564,42 @@ class RealtimeService {
           }
         }
         this.emit('LOGGED_SESSIONS_UPDATED', { loggedSessions: mergedSessions });
+      }
+      if (Array.isArray(payload.notificheServiziProgrammati)) {
+        const merged = mergeNotificheServiziProgrammati(
+          this.cloudState.notificheServiziProgrammati || loadNotificheServiziProgrammati(),
+          payload.notificheServiziProgrammati
+        );
+        const ts = Number(payload.notificheServiziProgrammatiUpdatedAt || Date.now());
+        this.cloudState.notificheServiziProgrammati = merged;
+        this.cloudState.notificheServiziProgrammatiUpdatedAt = Math.max(
+          Number(this.cloudState.notificheServiziProgrammatiUpdatedAt || 0),
+          ts
+        );
+        applicaNotificheServiziProgrammatiDaSync(merged, this.cloudState.notificheServiziProgrammatiUpdatedAt);
+        this.emit('NOTIFICHE_SERVIZI_PROGRAMMATI_UPDATED', {
+          notifiche: merged,
+          updatedAt: this.cloudState.notificheServiziProgrammatiUpdatedAt,
+        });
+      }
+      if (payload.posizioniVolontariLive && typeof payload.posizioniVolontariLive === 'object') {
+        const prevMap = this.cloudState.posizioniVolontariLive && typeof this.cloudState.posizioniVolontariLive === 'object'
+          ? { ...this.cloudState.posizioniVolontariLive }
+          : {};
+        let changed = false;
+        for (const [vid, pos] of Object.entries<any>(payload.posizioniVolontariLive)) {
+          if (!vid || !pos || typeof pos.lat !== 'number' || typeof pos.lng !== 'number') continue;
+          const prevTs = Number(prevMap[vid]?.timestampMs || 0);
+          const nextTs = Number(pos.timestampMs || 0);
+          if (nextTs >= prevTs) {
+            prevMap[vid] = pos;
+            changed = true;
+          }
+        }
+        if (changed) {
+          this.cloudState.posizioniVolontariLive = prevMap;
+          this.emit('VOLONTARI_GPS_UPDATED', { posizioni: prevMap });
+        }
       }
       if (payload.activeShift) {
         const shiftChanged =
@@ -4757,6 +4927,12 @@ class RealtimeService {
               ? this.cloudState.impostazioniMacroCategorie
               : undefined,
           impostazioniMacroCategorieUpdatedAt: this.cloudState.impostazioniMacroCategorieUpdatedAt || undefined,
+          richiesteModificaDocumenti: Array.isArray(this.cloudState.richiesteModificaDocumenti)
+            ? this.cloudState.richiesteModificaDocumenti
+            : undefined,
+          richiesteModificaDocumentiUpdatedAt: this.cloudState.richiesteModificaDocumentiUpdatedAt || undefined,
+          listaAnimali: Array.isArray(this.cloudState.listaAnimali) ? this.cloudState.listaAnimali : undefined,
+          listaAnimaliUpdatedAt: this.cloudState.listaAnimaliUpdatedAt || undefined,
           rubricaNumeriUtili: Array.isArray(this.cloudState.rubricaNumeriUtili) ? this.cloudState.rubricaNumeriUtili : undefined,
           rubricaNumeriUtiliUpdatedAt: this.cloudState.rubricaNumeriUtiliUpdatedAt || undefined,
           modelliAttestatiCategoria:
@@ -5892,6 +6068,13 @@ class RealtimeService {
 
     switch (type) {
       case 'DISPATCH_MISSION':
+        this.cloudState.activeMission = data;
+        this.cloudState.ringing = {
+          active: true,
+          source: `Centrale Operativa (${data?.codice || 'Nuova Scheda'})`,
+          soundType: data?.urgenza === 'ROSSO' ? 'sirena' : 'telefono',
+          timestamp: Date.now(),
+        };
         this.scheduleShardWrite('mission', {
           activeMission: data,
           letturaConfermata: false,
@@ -5899,13 +6082,9 @@ class RealtimeService {
           datiDestinazione: null,
           kmInizio: '',
           kmFine: '',
-          ringing: {
-            active: true,
-            source: `Centrale Operativa (${data?.codice || 'Nuova Scheda'})`,
-            soundType: data?.urgenza === 'ROSSO' ? 'sirena' : 'telefono',
-            timestamp: Date.now(),
-          },
+          ringing: this.cloudState.ringing,
         });
+        this.writeRadioLiveStateToCloud('general');
         break;
       case 'CONFIRM_MISSION_READ':
         this.scheduleShardWrite('mission', {
@@ -6344,9 +6523,34 @@ class RealtimeService {
         this.scheduleShardWrite('mission', patchStop);
         break;
       }
-      case 'UPDATE_GPS':
-        this.scheduleShardWrite('mission', { gpsPosition: data });
+      case 'UPDATE_GPS': {
+        const patch: Record<string, any> = { gpsPosition: data };
+        const volIdGps = data?.volontarioId ? String(data.volontarioId).trim() : '';
+        if (volIdGps && typeof data?.lat === 'number' && typeof data?.lng === 'number') {
+          const entry = {
+            volontarioId: volIdGps,
+            volontarioNome: String(data?.volontarioNome || ''),
+            lat: data.lat,
+            lng: data.lng,
+            accuracy: typeof data?.accuracy === 'number' ? data.accuracy : (typeof data?.accuratezza === 'number' ? data.accuratezza : 0),
+            speed: typeof data?.speed === 'number' ? data.speed : (typeof data?.velocita === 'number' ? data.velocita : 0),
+            orario: String(data?.orario || formatTimeItaly()),
+            mezzo: String(data?.mezzo || ''),
+            inServizio: Boolean(data?.inServizio),
+            timestampMs: Number(data?.timestampMs || Date.now()),
+          };
+          const prevMap = this.cloudState.posizioniVolontariLive && typeof this.cloudState.posizioniVolontariLive === 'object'
+            ? { ...this.cloudState.posizioniVolontariLive }
+            : {};
+          prevMap[volIdGps] = entry;
+          this.cloudState.posizioniVolontariLive = prevMap;
+          patch.posizioniVolontariLive = prevMap;
+          this.emit('VOLONTARI_GPS_UPDATED', { posizioni: prevMap });
+          this.writeRadioLiveStateToCloud('general');
+        }
+        this.scheduleShardWrite('mission', patch);
         break;
+      }
       case 'UPDATE_SHIFT': {
         const nowTs = Number(data?.updatedAt) || Date.now();
         const volId = data?.volontarioId ? String(data.volontarioId).trim() : '';
@@ -7004,6 +7208,42 @@ class RealtimeService {
           });
         }
         break;
+      case 'UPDATE_RICHIESTE_MODIFICA_DOCUMENTI':
+        if (Array.isArray(data?.richieste)) {
+          this.scheduleShardWrite('config', {
+            richiesteModificaDocumenti: data.richieste,
+            richiesteModificaDocumentiUpdatedAt: data?.updatedAt || Date.now(),
+          });
+        }
+        break;
+      case 'UPDATE_LISTA_ANIMALI':
+        if (Array.isArray(data?.lista)) {
+          const ts = data?.updatedAt || Date.now();
+          this.cloudState.listaAnimali = data.lista;
+          this.cloudState.listaAnimaliUpdatedAt = ts;
+          this.scheduleShardWrite('config', {
+            listaAnimali: data.lista,
+            listaAnimaliUpdatedAt: ts,
+          });
+          this.writeRadioLiveStateToCloud('general');
+        }
+        break;
+      case 'UPDATE_NOTIFICHE_SERVIZI_PROGRAMMATI':
+        if (Array.isArray(data?.notifiche)) {
+          const ts = data?.updatedAt || Date.now();
+          const merged = mergeNotificheServiziProgrammati(
+            this.cloudState.notificheServiziProgrammati || loadNotificheServiziProgrammati(),
+            data.notifiche
+          );
+          this.cloudState.notificheServiziProgrammati = merged;
+          this.cloudState.notificheServiziProgrammatiUpdatedAt = ts;
+          this.scheduleShardWrite('mission', {
+            notificheServiziProgrammati: merged.slice(0, 60),
+            notificheServiziProgrammatiUpdatedAt: ts,
+          });
+          this.writeRadioLiveStateToCloud('general');
+        }
+        break;
       case 'UPDATE_RUBRICA_NUMERI_UTILI':
         if (Array.isArray(data?.rubrica)) {
           this.scheduleShardWrite('config', {
@@ -7553,19 +7793,28 @@ class RealtimeService {
         rec.gpsUpdatedAtMs > 0 &&
         Date.now() - rec.gpsUpdatedAtMs < 15 * 60 * 1000
       ) {
+        const gpsData = {
+          lat: rec.gpsLat,
+          lng: rec.gpsLng,
+          accuracy: typeof rec.gpsAccuracy === 'number' ? rec.gpsAccuracy : 0,
+          speed: typeof rec.gpsSpeed === 'number' ? rec.gpsSpeed : 0,
+          orario: rec.gpsOrario || formatTimeItaly(new Date(rec.gpsUpdatedAtMs)),
+          mezzo: rec.mezzoScelto || vol.mezzoAttivo || '',
+          volontarioId: volId,
+          volontarioNome: rec.volontarioNome || `${vol.nome || ''} ${vol.cognome || ''}`.trim(),
+          timestampMs: rec.gpsUpdatedAtMs,
+        };
+        const prevVolMap = this.cloudState.posizioniVolontariLive && typeof this.cloudState.posizioniVolontariLive === 'object'
+          ? { ...this.cloudState.posizioniVolontariLive }
+          : {};
+        const prevVolTs = Number(prevVolMap[volId]?.timestampMs || 0);
+        if (rec.gpsUpdatedAtMs >= prevVolTs) {
+          prevVolMap[volId] = gpsData;
+          this.cloudState.posizioniVolontariLive = prevVolMap;
+          this.emit('VOLONTARI_GPS_UPDATED', { posizioni: prevVolMap });
+        }
         const prevGpsTs = Number(this.cloudState.gps?.timestampMs || 0);
         if (rec.gpsUpdatedAtMs > prevGpsTs) {
-          const gpsData = {
-            lat: rec.gpsLat,
-            lng: rec.gpsLng,
-            accuracy: typeof rec.gpsAccuracy === 'number' ? rec.gpsAccuracy : 0,
-            speed: typeof rec.gpsSpeed === 'number' ? rec.gpsSpeed : 0,
-            orario: rec.gpsOrario || formatTimeItaly(new Date(rec.gpsUpdatedAtMs)),
-            mezzo: rec.mezzoScelto || vol.mezzoAttivo || '',
-            volontarioId: volId,
-            volontarioNome: rec.volontarioNome || `${vol.nome || ''} ${vol.cognome || ''}`.trim(),
-            timestampMs: rec.gpsUpdatedAtMs,
-          };
           this.cloudState.gps = gpsData;
           this.emit('GPS_UPDATED', gpsData);
         }
@@ -9119,6 +9368,37 @@ class RealtimeService {
     this.cloudState.impostazioniMacroCategorie = store;
     this.cloudState.impostazioniMacroCategorieUpdatedAt = updatedAt;
     this.send('UPDATE_IMPOSTAZIONI_MACRO_CATEGORIE', { store, updatedAt });
+  }
+
+  public syncRichiesteModificaDocumenti(richieste: any[], updatedAtOverride?: number) {
+    const updatedAt = updatedAtOverride || getRichiesteModificaDocumentiUpdatedAt() || Date.now();
+    this.cloudState.richiesteModificaDocumenti = richieste;
+    this.cloudState.richiesteModificaDocumentiUpdatedAt = updatedAt;
+    this.send('UPDATE_RICHIESTE_MODIFICA_DOCUMENTI', { richieste, updatedAt });
+  }
+
+  public syncListaAnimali(lista: string[], updatedAtOverride?: number) {
+    const updatedAt = updatedAtOverride || getListaAnimaliUpdatedAt() || Date.now();
+    this.cloudState.listaAnimali = lista;
+    this.cloudState.listaAnimaliUpdatedAt = updatedAt;
+    this.send('UPDATE_LISTA_ANIMALI', { lista, updatedAt });
+  }
+
+  public syncNotificheServiziProgrammati(notifiche: any[], updatedAtOverride?: number) {
+    const updatedAt = updatedAtOverride || getNotificheServiziProgrammatiUpdatedAt() || Date.now();
+    const merged = mergeNotificheServiziProgrammati(
+      this.cloudState.notificheServiziProgrammati || loadNotificheServiziProgrammati(),
+      notifiche
+    );
+    this.cloudState.notificheServiziProgrammati = merged;
+    this.cloudState.notificheServiziProgrammatiUpdatedAt = updatedAt;
+    this.send('UPDATE_NOTIFICHE_SERVIZI_PROGRAMMATI', { notifiche: merged, updatedAt });
+  }
+
+  public getPosizioniVolontariLive(): Record<string, any> {
+    return this.cloudState.posizioniVolontariLive && typeof this.cloudState.posizioniVolontariLive === 'object'
+      ? { ...this.cloudState.posizioniVolontariLive }
+      : {};
   }
 
   private mergePromemoriaCompleanniMap(

@@ -115,7 +115,10 @@ export interface InfoSottosezioneDatabase {
 export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezioneDatabase[]> = {
   centrale: [
     { id: 'missioni', numero: '1', titoloDefault: 'Invio Schede & Missioni', descrizione: 'Compilazione scheda intervento, dispatch e stato mezzi' },
-    { id: 'giornale_bordo', numero: '2', titoloDefault: 'Giornale di Bordo & Brogliaccio', descrizione: 'Registro eventi di sala operativa e consegne' },
+    { id: 'terminali_loggati', numero: '2', titoloDefault: 'Terminali Volontari Loggati', descrizione: 'Monitoraggio in tempo reale di tutti i volontari connessi e dello stato servizio' },
+    { id: 'archivio_servizi', numero: '3', titoloDefault: 'Archivio Fogli di Viaggio & Database Servizi', descrizione: 'Storico servizi programmati, in corso e completati con esportazione PDF' },
+    { id: 'mappa_realtime', numero: '4', titoloDefault: 'Mappa Operativa Real-Time & Tracciamento Ambulanza', descrizione: 'Posizione live di volontari e mezzi con condivisione posizione temporanea' },
+    { id: 'giornale_bordo', numero: '5', titoloDefault: 'Giornale di Bordo & Brogliaccio', descrizione: 'Registro eventi di sala operativa e consegne' },
   ],
   volontari: [
     { id: 'anagrafiche', numero: '1', titoloDefault: 'Anagrafiche Volontari' },

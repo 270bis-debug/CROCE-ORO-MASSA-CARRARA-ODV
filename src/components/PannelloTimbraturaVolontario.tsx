@@ -227,6 +227,13 @@ interface PannelloTimbraturaVolontarioProps {
     lezioneId?: string
   ) => void;
   onTimbraturaServizioRegistrata?: (tipo: 'entrata' | 'uscita', timbratura: TimbraturaVolontario) => void;
+  /** Eventuale servizio attivo o programmato inviato dalla Centrale Operativa (usato se il volontario non ricade in un turno segnato) */
+  servizioAttivo?: {
+    ambito?: string;
+    sottoAmbitoVet?: string;
+    tipologiaServizio?: string;
+    mezzoAssegnato?: string;
+  } | null;
 }
 
 export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontarioProps> = ({
@@ -243,7 +250,8 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
   corsiFormazione,
   turni,
   onTimbraPresenzaGPSCorso,
-  onTimbraturaServizioRegistrata
+  onTimbraturaServizioRegistrata,
+  servizioAttivo = null
 }) => {
   // Stato espansione storico timbrature
   const [mostraStorico, setMostraStorico] = useState(false);
@@ -412,9 +420,10 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       turni,
       corsiFormazione,
       targetCorsoId,
-      targetLezioneId
+      targetLezioneId,
+      servizioAttivo
     });
-  }, [analisiDistanza.luogoValido, volontarioId, volontarioNome, turni, corsiFormazione]);
+  }, [analisiDistanza.luogoValido, volontarioId, volontarioNome, turni, corsiFormazione, servizioAttivo]);
 
   // Calcolo ore di volontariato regolarmente timbrate nel mese in corso
   const oreMeseCorrente = useMemo(() => {
@@ -643,7 +652,7 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       // 1. TIMBRATURA INGRESSO (con secondi HH:MM:SS)
       // -------------------------------------------------------------
       const tipoTimb: 'turno' | 'corso' | 'manuale' = attivitaRilevata.trovata
-        ? (hasTurno ? 'turno' : 'corso')
+        ? (attivitaRilevata.tipo === 'servizio' ? 'manuale' : hasTurno ? 'turno' : 'corso')
         : 'manuale';
 
       const nuovaTimb: TimbraturaVolontario = {
@@ -1102,6 +1111,8 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
                   ? '📅🎓 Timbratura Simultanea: Turno + Corso/Formazione'
                   : attivitaRilevata.tipo === 'corso'
                   ? '🎓 Compilato da Corso/Formazione'
+                  : attivitaRilevata.tipo === 'servizio'
+                  ? '🚑 Compilato da Servizio Centrale Operativa'
                   : '📅 Compilato da Turno in App'}
               </span>
             ) : (

@@ -487,6 +487,177 @@ export function normalizzaListaLuoghiTimbratura(
   return out;
 }
 
+/**
+ * Quando un luogo di timbratura GPS collegato a una Sede di Sezione (es. SEDE_OPERATIVA
+ * o corrispondente per ID/chiave canonica/nome) viene modificato (PIN coordinate GPS,
+ * nome, indirizzo, descrizione/note o stato attivo), aggiorna automaticamente anche
+ * la relativa scheda nella Macrocategoria Sedi Associative.
+ */
+export function sincronizzaSediDaLuoghiTimbratura(
+  sediAttuali: SedeAssociativaCompleta[],
+  nuoviLuoghi: LuogoTimbratura[],
+  vecchiLuoghi: LuogoTimbratura[] = []
+): {
+  sediAggiornate: SedeAssociativaCompleta[];
+  cambiato: boolean;
+  sediToccateNomi: string[];
+} {
+  if (!Array.isArray(sediAttuali) || sediAttuali.length === 0 || !Array.isArray(nuoviLuoghi)) {
+    return { sediAggiornate: sediAttuali || [], cambiato: false, sediToccateNomi: [] };
+  }
+
+  const prevById = new Map<string, LuogoTimbratura>();
+  vecchiLuoghi.forEach((l) => {
+    if (l?.id) prevById.set(l.id, l);
+  });
+
+  const parseIndirizzoLuogo = (rawInd: string, sedeFallback: SedeAssociativaCompleta) => {
+    const clean = String(rawInd || '').trim();
+    if (!clean) {
+      return {
+        indirizzoCompleto: sedeFallback.indirizzoCompleto,
+        cap: sedeFallback.cap,
+        comune: sedeFallback.comune,
+        provincia: sedeFallback.provincia,
+      };
+    }
+    // Esempio tipico: "Via Delle Jare, 9, 54100 Massa (MS)"
+    const m = clean.match(/^(.*?)(?:,\s*)?(\d{5})\s+([^()]+?)(?:\s*\(([A-Za-z]{2})\))?$/);
+    if (m) {
+      return {
+        indirizzoCompleto: (m[1] || clean).replace(/,\s*$/, '').trim() || sedeFallback.indirizzoCompleto,
+        cap: m[2] || sedeFallback.cap,
+        comune: (m[3] || '').trim() || sedeFallback.comune,
+        provincia: (m[4] || sedeFallback.provincia || '').toUpperCase(),
+      };
+    }
+    return {
+      indirizzoCompleto: clean,
+      cap: sedeFallback.cap,
+      comune: sedeFallback.comune,
+      provincia: sedeFallback.provincia,
+    };
+  };
+
+  let cambiato = false;
+  const sediToccateNomi: string[] = [];
+
+  const sediAggiornate = sediAttuali.map((sede) => {
+    const sedeKey = detectCanonicalSedeKey({
+      id: sede.id,
+      codice: sede.codice,
+      nome: sede.nome,
+      indirizzo: sede.indirizzoCompleto,
+      coordinate: sede.coordinate,
+    });
+    const sedeNomeLow = String(sede.nome || '').trim().toLowerCase();
+
+    const matchedLuogo = nuoviLuoghi.find((l) => {
+      if (!l) return false;
+      const prevL = prevById.get(l.id);
+      if (l.id === sede.id || l.id === `sede-${sede.id}`) return true;
+      const lKey = detectCanonicalSedeKey({
+        id: l.id,
+        codice: l.codice,
+        nome: l.nome,
+        indirizzo: l.indirizzo,
+        coordinate: l.coordinate,
+      });
+      if (sedeKey && lKey && sedeKey === lKey) return true;
+      if (prevL) {
+        const prevKey = detectCanonicalSedeKey({
+          id: prevL.id,
+          codice: prevL.codice,
+          nome: prevL.nome,
+          indirizzo: prevL.indirizzo,
+          coordinate: prevL.coordinate,
+        });
+        if (sedeKey && prevKey && sedeKey === prevKey) return true;
+        if (String(prevL.nome || '').trim().toLowerCase() === sedeNomeLow) return true;
+      }
+      if (String(l.tipo || '').toLowerCase() === 'sede_operativa' && String(l.nome || '').trim().toLowerCase() === sedeNomeLow) {
+        return true;
+      }
+      return false;
+    });
+
+    if (!matchedLuogo) return sede;
+
+    const prevL = prevById.get(matchedLuogo.id);
+    const hasCoordinateChange =
+      Boolean(
+        matchedLuogo.coordinate &&
+          typeof matchedLuogo.coordinate.lat === 'number' &&
+          typeof matchedLuogo.coordinate.lng === 'number'
+      ) &&
+      (!sede.coordinate ||
+        Math.abs((sede.coordinate.lat || 0) - matchedLuogo.coordinate.lat) > 0.000001 ||
+        Math.abs((sede.coordinate.lng || 0) - matchedLuogo.coordinate.lng) > 0.000001);
+
+    const prevLuogoChanged =
+      !prevL ||
+      prevL.nome !== matchedLuogo.nome ||
+      prevL.indirizzo !== matchedLuogo.indirizzo ||
+      prevL.descrizione !== matchedLuogo.descrizione ||
+      prevL.attivo !== matchedLuogo.attivo ||
+      prevL.tipo !== matchedLuogo.tipo ||
+      prevL.raggioMetri !== matchedLuogo.raggioMetri ||
+      Math.abs((prevL.coordinate?.lat || 0) - (matchedLuogo.coordinate?.lat || 0)) > 0.000001 ||
+      Math.abs((prevL.coordinate?.lng || 0) - (matchedLuogo.coordinate?.lng || 0)) > 0.000001;
+
+    if (!prevLuogoChanged) return sede;
+
+    const nextSede: SedeAssociativaCompleta = { ...sede };
+    let sedeModificata = false;
+
+    if (hasCoordinateChange && matchedLuogo.coordinate) {
+      nextSede.coordinate = {
+        lat: Number(matchedLuogo.coordinate.lat),
+        lng: Number(matchedLuogo.coordinate.lng),
+      };
+      sedeModificata = true;
+    }
+
+    if (prevL && prevL.nome !== matchedLuogo.nome && matchedLuogo.nome.trim()) {
+      nextSede.nome = matchedLuogo.nome.trim();
+      sedeModificata = true;
+    }
+
+    const indirizzoLuogoClean = String(matchedLuogo.indirizzo || '').trim();
+    if (prevL && prevL.indirizzo !== matchedLuogo.indirizzo && indirizzoLuogoClean) {
+      const parsed = parseIndirizzoLuogo(indirizzoLuogoClean, sede);
+      nextSede.indirizzoCompleto = parsed.indirizzoCompleto;
+      nextSede.cap = parsed.cap;
+      nextSede.comune = parsed.comune;
+      nextSede.provincia = parsed.provincia;
+      sedeModificata = true;
+    }
+
+    if (prevL && (prevL.descrizione || '') !== (matchedLuogo.descrizione || '')) {
+      nextSede.note = matchedLuogo.descrizione || '';
+      sedeModificata = true;
+    }
+
+    if (prevL && prevL.attivo !== matchedLuogo.attivo) {
+      nextSede.orariOperativita = matchedLuogo.attivo
+        ? sede.orariOperativita === 'Sede Disattivata'
+          ? 'H24 7 giorni su 7'
+          : sede.orariOperativita
+        : 'Sede Disattivata';
+      sedeModificata = true;
+    }
+
+    if (sedeModificata) {
+      cambiato = true;
+      sediToccateNomi.push(nextSede.nome);
+      return nextSede;
+    }
+    return sede;
+  });
+
+  return { sediAggiornate, cambiato, sediToccateNomi };
+}
+
 export function normalizzaTurniSedi(turni: TurnoSedeOperativa[]): TurnoSedeOperativa[] {
   if (!Array.isArray(turni)) return [];
   return turni.map((t) => {

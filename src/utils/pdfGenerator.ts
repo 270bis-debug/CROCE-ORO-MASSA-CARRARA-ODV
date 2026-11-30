@@ -146,6 +146,13 @@ export interface ReportDataPDF {
   };
   tipoAnimale?: string;
   tipoAnimaleAltro?: string;
+  regimeServizioVeterinario?: 'convenzione' | 'privato';
+  animaliCoinvolti?: Array<{
+    id?: string;
+    tipoAnimale: string;
+    tipoAnimaleAltro?: string;
+    razzaTagliaCondizioni?: string;
+  }>;
   nonDiProprieta?: boolean;
   microchip?: string;
   noMicrochip?: boolean;
@@ -1080,6 +1087,21 @@ export function generaDocumentoPDF(data: ReportDataPDF): jsPDF {
 
     const effTipo = data.tipoAnimale || destData?.animale?.tipo || 'Cane / Gatto';
     const effAltro = data.tipoAnimaleAltro || destData?.animale?.tipoAltro ? ` (${data.tipoAnimaleAltro || destData?.animale?.tipoAltro})` : '';
+    const multiAnimaliStr =
+      Array.isArray(data.animaliCoinvolti) && data.animaliCoinvolti.length > 1
+        ? data.animaliCoinvolti
+            .map((a) => {
+              const t = a.tipoAnimale === 'Altro' && a.tipoAnimaleAltro ? a.tipoAnimaleAltro : a.tipoAnimale;
+              return a.razzaTagliaCondizioni ? `${t} (${a.razzaTagliaCondizioni})` : t;
+            })
+            .join(' | ')
+        : `${effTipo}${effAltro}`;
+    const regimeLabel =
+      data.regimeServizioVeterinario === 'convenzione'
+        ? ' [IN CONVENZIONE]'
+        : data.regimeServizioVeterinario === 'privato'
+        ? ' [DA PRIVATO]'
+        : '';
     const isNonProp = Boolean(data.nonDiProprieta || destData?.animale?.nonDiProprieta);
     const effChip = data.microchip || destData?.animale?.microchip || (data.noMicrochip || destData?.animale?.noMicrochip ? 'DICHIARATO ASSENTE (NO MICROCHIP)' : 'Non specificato');
 
@@ -1089,7 +1111,7 @@ export function generaDocumentoPDF(data: ReportDataPDF): jsPDF {
     doc.text('Specie Animale:', margin + 4, y2 + 13.5);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text(`${effTipo}${effAltro}`, margin + 30, y2 + 13.5);
+    doc.text(sanitizeWinAnsi(`${multiAnimaliStr}${regimeLabel}`), margin + 30, y2 + 13.5, { maxWidth: contentWidth / 2 - 28 });
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(71, 85, 105);
@@ -1138,10 +1160,10 @@ export function generaDocumentoPDF(data: ReportDataPDF): jsPDF {
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(71, 85, 105);
-    doc.text('Codice Fiscale:', margin + 4, y2 + 19.5);
+    doc.text('Codice Fiscale / Partita IVA:', margin + 4, y2 + 19.5);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(15, 23, 42);
-    doc.text(sanitizeWinAnsi(destData?.proprietario?.codiceFiscale || 'Non specificato'), margin + 25, y2 + 19.5, { maxWidth: leftBox2MaxW });
+    doc.text(sanitizeWinAnsi(destData?.proprietario?.codiceFiscale || 'Non specificato'), margin + 44, y2 + 19.5, { maxWidth: Math.max(20, leftBox2MaxW - 19) });
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(71, 85, 105);
@@ -2320,7 +2342,7 @@ export function generaDocumentoIdentitaPDF(data: ReportDataPDF): jsPDF {
   doc.setFont('helvetica', 'normal');
 
   doc.text(`Data di Nascita: ${datiProp.dataNascita || '-'}`, margin + 4, currentY + 17.5);
-  doc.text(`Codice Fiscale: ${datiProp.codiceFiscale || '-'}`, margin + 4, currentY + 23);
+  doc.text(`Codice Fiscale / Partita IVA: ${datiProp.codiceFiscale || '-'}`, margin + 4, currentY + 23);
   doc.text(`Telefono: ${datiProp.telefono || '-'}`, margin + 4, currentY + 28.5);
 
   const col2PropX = margin + 85;

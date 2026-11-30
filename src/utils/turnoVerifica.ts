@@ -23,7 +23,7 @@ export interface EsitoVerificaTurno {
 
 export interface AttivitaRilevataTimbratura {
   trovata: boolean;
-  tipo: 'turno' | 'corso' | 'entrambi' | null;
+  tipo: 'turno' | 'corso' | 'entrambi' | 'servizio' | null;
   titolo: string;
   mezzoAssegnato?: string;
   turnoId?: string;
@@ -467,6 +467,12 @@ export function rilevaAttivitaProgrammataPerTimbratura(params: {
   corsiFormazione?: CorsoFormazione[];
   targetCorsoId?: string;
   targetLezioneId?: string;
+  servizioAttivo?: {
+    ambito?: string;
+    sottoAmbitoVet?: string;
+    tipologiaServizio?: string;
+    mezzoAssegnato?: string;
+  } | null;
 }): AttivitaRilevataTimbratura {
   const {
     volontarioId,
@@ -474,7 +480,8 @@ export function rilevaAttivitaProgrammataPerTimbratura(params: {
     turni: turniParam,
     corsiFormazione = [],
     targetCorsoId,
-    targetLezioneId
+    targetLezioneId,
+    servizioAttivo
   } = params;
 
   const nowMs = Date.now();
@@ -620,7 +627,23 @@ export function rilevaAttivitaProgrammataPerTimbratura(params: {
     };
   }
 
-  // 4. Nessun turno o corso trovato -> campo editabile libero
+  // 4. Se il volontario non ricade in un turno dove è segnato, ma ha un servizio assegnato dalla Centrale Operativa:
+  //    auto-compila "Cosa stai facendo?" con Ambito d'Intervento seguito dalla Sottocategoria Veterinaria (se presente)
+  if (servizioAttivo) {
+    const ambitoStr = String(servizioAttivo.ambito || servizioAttivo.tipologiaServizio || '').trim();
+    const sottoVetStr = String(servizioAttivo.sottoAmbitoVet || '').trim();
+    if (ambitoStr) {
+      const titoloServizio = sottoVetStr ? `${ambitoStr} — ${sottoVetStr}` : ambitoStr;
+      return {
+        trovata: true,
+        tipo: 'servizio',
+        titolo: titoloServizio,
+        mezzoAssegnato: servizioAttivo.mezzoAssegnato,
+      };
+    }
+  }
+
+  // 5. Nessun turno, corso o servizio trovato -> campo editabile libero
   return {
     trovata: false,
     tipo: null,

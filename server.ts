@@ -533,6 +533,11 @@ export interface ServerState {
   telefoniServizio?: any[];
   telefoniServizioUpdatedAt?: number;
   telefoniServizioGps?: Record<string, any>;
+  posizioniVolontariLive?: Record<string, any>;
+  listaAnimali?: string[];
+  listaAnimaliUpdatedAt?: number;
+  notificheServiziProgrammati?: any[];
+  notificheServiziProgrammatiUpdatedAt?: number;
   convocazioniAssemblee?: any[];
   sondaggiRapidi?: any[];
   assembleeSondaggiUpdatedAt?: number;
@@ -4718,9 +4723,30 @@ async function startServer() {
             break;
           }
 
-          // 8. Posizione GPS in Tempo Reale
+          // 8. Posizione GPS in Tempo Reale (globale + per singolo volontario loggato)
           case 'UPDATE_GPS': {
             state.gpsPosition = data;
+            if (data?.volontarioId && typeof data?.lat === 'number' && typeof data?.lng === 'number') {
+              if (!state.posizioniVolontariLive || typeof state.posizioniVolontariLive !== 'object') {
+                state.posizioniVolontariLive = {};
+              }
+              state.posizioniVolontariLive[String(data.volontarioId)] = {
+                volontarioId: String(data.volontarioId),
+                volontarioNome: String(data.volontarioNome || ''),
+                lat: data.lat,
+                lng: data.lng,
+                accuracy: typeof data.accuracy === 'number' ? data.accuracy : (typeof data.accuratezza === 'number' ? data.accuratezza : 0),
+                speed: typeof data.speed === 'number' ? data.speed : (typeof data.velocita === 'number' ? data.velocita : 0),
+                orario: String(data.orario || formatTimeItaly()),
+                mezzo: String(data.mezzo || ''),
+                inServizio: Boolean(data.inServizio),
+                timestampMs: Number(data.timestampMs || Date.now()),
+              };
+              broadcast({
+                type: 'VOLONTARI_GPS_UPDATED',
+                posizioni: state.posizioniVolontariLive,
+              });
+            }
             broadcast({
               type: 'GPS_UPDATED',
               position: state.gpsPosition
@@ -5996,6 +6022,64 @@ async function startServer() {
                   updatedAt: state.rubricaNumeriUtiliUpdatedAt
                 });
               }
+            }
+            break;
+          }
+
+          case 'UPDATE_LISTA_ANIMALI': {
+            if (Array.isArray(data?.lista)) {
+              const incomingTs = typeof data?.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : Date.now();
+              const currTs = typeof state.listaAnimaliUpdatedAt === 'number' ? state.listaAnimaliUpdatedAt : 0;
+              if (currTs === 0 || incomingTs >= currTs) {
+                state.listaAnimali = data.lista;
+                state.listaAnimaliUpdatedAt = incomingTs;
+                persistState();
+                broadcast({
+                  type: 'LISTA_ANIMALI_UPDATED',
+                  lista: state.listaAnimali,
+                  updatedAt: state.listaAnimaliUpdatedAt,
+                });
+              }
+            }
+            break;
+          }
+
+          case 'UPDATE_NOTIFICHE_SERVIZI_PROGRAMMATI': {
+            if (Array.isArray(data?.notifiche)) {
+              const prevList = Array.isArray(state.notificheServiziProgrammati) ? state.notificheServiziProgrammati : [];
+              const prevByCode = new Map<string, any>(prevList.map((n: any) => [String(n?.codice || ''), n]));
+              const incomingTs = typeof data?.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : Date.now();
+              state.notificheServiziProgrammati = data.notifiche.slice(0, 60);
+              state.notificheServiziProgrammatiUpdatedAt = incomingTs;
+              persistState();
+              broadcast({
+                type: 'NOTIFICHE_SERVIZI_PROGRAMMATI_UPDATED',
+                notifiche: state.notificheServiziProgrammati,
+                updatedAt: state.notificheServiziProgrammatiUpdatedAt,
+              });
+              // Invia Web Push ai volontari destinatari per nuovi servizi programmati o promemoria -10 minuti
+              (state.notificheServiziProgrammati || []).forEach((n: any) => {
+                if (!n || n.servizioIniziato || !Array.isArray(n.destinatariVolontariIds)) return;
+                const prev = prevByCode.get(String(n.codice || ''));
+                const isNew = !prev;
+                const isNewRem10 = Boolean(n.promemoria10MinInviato && !prev?.promemoria10MinInviato);
+                if (!isNew && !isNewRem10) return;
+                const title = isNewRem10
+                  ? `⏰ PROMEMORIA -10 MIN SERVIZIO ${n.codice}`
+                  : `🟣 NUOVO SERVIZIO PROGRAMMATO ${n.codice}`;
+                const body = `${n.missione?.ambito || 'Servizio'} • ${n.missione?.indirizzo || ''}${
+                  n.oraInizioServizioSpecifico ? ` (Inizio: ${n.dataInizioServizioSpecifico || ''} ${n.oraInizioServizioSpecifico})` : ''
+                }`;
+                n.destinatariVolontariIds.forEach((volId: string) => {
+                  if (!volId) return;
+                  sendPushNotificationToVolunteer(volId, {
+                    title,
+                    body,
+                    tag: `srv-prog-${n.codice}-${isNewRem10 ? 'rem10' : 'init'}`,
+                    url: '/',
+                  });
+                });
+              });
             }
             break;
           }
@@ -7500,6 +7584,10 @@ async function startServer() {
     createdAt: number;
     expiresAt: number; // Date.now() + 60 * 60 * 1000 (1 ora di validità massima)
     mezzo: string;
+    targetType?: 'persona' | 'mezzo';
+    targetId?: string;
+    targetLabel?: string;
+    initialPosition?: { lat: number; lng: number; orario?: string; accuratezza?: number; velocita?: number };
     codiceMissione?: string;
     indirizzo?: string;
     coordinateObiettivo?: { lat: number; lng: number };
@@ -7521,25 +7609,56 @@ async function startServer() {
     }
   }, 5 * 60 * 1000);
 
-  // Crea o rinnova una sessione di tracciamento live valida per massimo 1 ora
+  // Crea o rinnova una sessione di tracciamento live valida per massimo 1 ora (persona o mezzo, anche non di turno)
   app.post('/api/track/create', (req, res) => {
     try {
-      const { mezzo, codiceMissione, indirizzo, coordinateObiettivo, destinazione, coordinateDestinazione, urgenza } = req.body || {};
+      const {
+        mezzo,
+        targetType,
+        targetId,
+        targetLabel,
+        coordinate,
+        codiceMissione,
+        indirizzo,
+        coordinateObiettivo,
+        destinazione,
+        coordinateDestinazione,
+        urgenza,
+      } = req.body || {};
       const now = Date.now();
       const expiresAt = now + 60 * 60 * 1000; // 1 ora di durata massima
       const token = `trk-${now}-${Math.random().toString(36).substring(2, 9)}`;
+
+      const resolvedType: 'persona' | 'mezzo' = targetType === 'persona' ? 'persona' : 'mezzo';
+      const resolvedLabel =
+        String(targetLabel || '').trim() ||
+        String(mezzo || '').trim() ||
+        state.activeMission?.mezzoAssegnato ||
+        state.activeShift?.mezzoScelto ||
+        'Posizione Operativa';
 
       const session: LiveTrackingSession = {
         token,
         createdAt: now,
         expiresAt,
-        mezzo: mezzo || state.activeMission?.mezzoAssegnato || state.activeShift?.mezzoScelto || 'T4606 Ambulanza',
-        codiceMissione: codiceMissione || state.activeMission?.codice || undefined,
-        indirizzo: indirizzo || state.activeMission?.indirizzo || undefined,
-        coordinateObiettivo: coordinateObiettivo || state.activeMission?.coordinate || undefined,
-        destinazione: destinazione || state.activeMission?.destinazione || undefined,
+        mezzo: resolvedLabel,
+        targetType: resolvedType,
+        targetId: targetId ? String(targetId).trim() : undefined,
+        targetLabel: resolvedLabel,
+        initialPosition:
+          coordinate && typeof coordinate.lat === 'number' && typeof coordinate.lng === 'number'
+            ? {
+                lat: coordinate.lat,
+                lng: coordinate.lng,
+                orario: formatTimeItaly(now, false),
+              }
+            : undefined,
+        codiceMissione: codiceMissione || (resolvedType === 'mezzo' ? state.activeMission?.codice : undefined),
+        indirizzo: indirizzo || (resolvedType === 'mezzo' ? state.activeMission?.indirizzo : undefined),
+        coordinateObiettivo: coordinateObiettivo || (resolvedType === 'mezzo' ? state.activeMission?.coordinate : undefined),
+        destinazione: destinazione || (resolvedType === 'mezzo' ? state.activeMission?.destinazione : undefined),
         coordinateDestinazione: coordinateDestinazione || undefined,
-        urgenza: urgenza || state.activeMission?.urgenza || undefined,
+        urgenza: urgenza || (resolvedType === 'mezzo' ? state.activeMission?.urgenza : undefined),
         active: true
       };
 
@@ -7585,6 +7704,35 @@ async function startServer() {
     const remainingMs = session.expiresAt - now;
     const remainingSeconds = Math.max(0, Math.floor(remainingMs / 1000));
 
+    let resolvedPosition = state.gpsPosition;
+    if (session.targetType === 'persona' && session.targetId) {
+      const volPos = state.posizioniVolontariLive?.[session.targetId];
+      if (volPos && typeof volPos.lat === 'number' && typeof volPos.lng === 'number') {
+        resolvedPosition = {
+          lat: volPos.lat,
+          lng: volPos.lng,
+          accuratezza: volPos.accuracy || 10,
+          velocita: volPos.speed || 0,
+          orario: volPos.orario || formatTimeItaly(),
+        };
+      } else if (session.initialPosition) {
+        resolvedPosition = session.initialPosition as any;
+      }
+    } else if (session.targetType === 'mezzo' && session.targetId && state.telefoniServizioGps?.[session.targetId]) {
+      const sp = state.telefoniServizioGps[session.targetId];
+      if (typeof sp.lat === 'number' && typeof sp.lng === 'number') {
+        resolvedPosition = {
+          lat: sp.lat,
+          lng: sp.lng,
+          accuratezza: sp.accuratezza || 10,
+          velocita: sp.velocita || 0,
+          orario: sp.orario || formatTimeItaly(),
+        };
+      }
+    } else if (session.initialPosition && (!resolvedPosition || typeof resolvedPosition.lat !== 'number')) {
+      resolvedPosition = session.initialPosition as any;
+    }
+
     res.json({
       success: true,
       valid: true,
@@ -7592,8 +7740,8 @@ async function startServer() {
       remainingSeconds,
       remainingMinutes: Math.ceil(remainingSeconds / 60),
       session,
-      position: state.gpsPosition,
-      activeMission: state.activeMission ? {
+      position: resolvedPosition,
+      activeMission: session.targetType === 'persona' ? null : (state.activeMission ? {
         codice: state.activeMission.codice,
         mezzoAssegnato: state.activeMission.mezzoAssegnato,
         indirizzo: state.activeMission.indirizzo,
@@ -7602,7 +7750,7 @@ async function startServer() {
         datiDestinazione: state.activeMission.datiDestinazione,
         urgenza: state.activeMission.urgenza,
         ambito: state.activeMission.ambito
-      } : null
+      } : null)
     });
   });
 
@@ -10139,6 +10287,8 @@ async function startServer() {
         dataEmissione,
         destinatarioNome,
         destinatarioEmail,
+        destinatariEmailAggiuntivi,
+        destinatariCcnAggiuntivi,
         tesoriereEmail,
         tesoriereNome,
         importoTotale,
@@ -10163,6 +10313,25 @@ async function startServer() {
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&#39;');
+      const parseExtraEmails = (input: unknown): { validi: string[]; invalidi: string[] } => {
+        const rawList: string[] = Array.isArray(input)
+          ? input.map((v) => String(v ?? ''))
+          : typeof input === 'string'
+            ? input.split(/[,;\n\r]+/)
+            : [];
+        const validiSet = new Set<string>();
+        const invalidi: string[] = [];
+        for (const item of rawList) {
+          const clean = stripHeader(item, 254).toLowerCase();
+          if (!clean) continue;
+          if (emailRegex.test(clean)) {
+            validiSet.add(clean);
+          } else {
+            invalidi.push(clean);
+          }
+        }
+        return { validi: Array.from(validiSet).slice(0, 20), invalidi };
+      };
 
       const tipoNorm = tipoDocumento === 'nota_debito' ? 'nota_debito' : 'ricevuta';
       const emailDest = stripHeader(destinatarioEmail, 254).toLowerCase();
@@ -10172,6 +10341,24 @@ async function startServer() {
           error: 'Indirizzo email ordinario (non PEC) del destinatario mancante o non valido.'
         });
       }
+
+      const parsedToExtra = parseExtraEmails(destinatariEmailAggiuntivi);
+      const parsedBccExtra = parseExtraEmails(destinatariCcnAggiuntivi);
+      if (parsedToExtra.invalidi.length > 0) {
+        return res.status(400).json({
+          success: false,
+          error: `Indirizzi email aggiuntivi nel campo A: non validi: ${parsedToExtra.invalidi.join(', ')}`
+        });
+      }
+      if (parsedBccExtra.invalidi.length > 0) {
+        return res.status(400).json({
+          success: false,
+          error: `Indirizzi email nel campo CCN: non validi: ${parsedBccExtra.invalidi.join(', ')}`
+        });
+      }
+
+      const toList = Array.from(new Set([emailDest, ...parsedToExtra.validi]));
+      const toSet = new Set(toList);
 
       // Recupera automaticamente l'account Tesoriere dall'anagrafica volontari di sistema
       const listaVol = Array.isArray(state.volontari) ? state.volontari : [];
@@ -10200,6 +10387,8 @@ async function startServer() {
         (rawTesoriereEmailReq && emailRegex.test(rawTesoriereEmailReq) ? rawTesoriereEmailReq : '') ||
         'tesoreria@croceoro.org';
 
+      const bccList = parsedBccExtra.validi.filter((addr) => !toSet.has(addr) && addr !== ccTesoriere.toLowerCase());
+
       const nomeTesoriere = tesoriereSistema
         ? stripHeader(`${tesoriereSistema.nome || ''} ${tesoriereSistema.cognome || ''}`, 120) || 'Tesoriere'
         : stripHeader(tesoriereNome || 'Tesoriere', 120) || 'Tesoriere';
@@ -10210,7 +10399,7 @@ async function startServer() {
       const causaleDoc = String(causale || '').trim().slice(0, 1000);
       const importoVal = Number(importoTotale) || 0;
       const scadenzaDoc = stripHeader(scadenzaPagamento || '', 40);
-      const metodoDoc = stripHeader(metodoPagamento || '', 80);
+      const metodoDoc = stripHeader(metodoPagamento || '', 160);
       const tipologiaDoc = stripHeader(tipologia || '', 120);
 
       const safeFileBase = stripHeader(nomeFile || `${tipoNorm === 'nota_debito' ? 'Nota_Di_Debito' : 'Ricevuta'}_${numDoc}.pdf`, 120)
@@ -10280,7 +10469,7 @@ async function startServer() {
             </p>
           </div>
           <div style="background-color: #f1f5f9; padding: 14px 20px; font-size: 11px; color: #64748b; text-align: center; border-top: 1px solid #e2e8f0;">
-            ${escapeHtmlSafe(denom)} &bull; CF ${escapeHtmlSafe(carta.codiceFiscale || '')}
+            ${escapeHtmlSafe(denom)} &bull; CF / P.IVA ${escapeHtmlSafe(carta.codiceFiscale || '')}
           </div>
         </div>
       `;
@@ -10295,6 +10484,9 @@ async function startServer() {
       const smtpPass = process.env.SMTP_PASS || '';
       const smtpFrom = process.env.SMTP_FROM || '';
 
+      const toHeader = toList.join(', ');
+      const bccHeader = bccList.join(', ');
+
       if (smtpHost && smtpUser && smtpPass) {
         try {
           const transporter = nodemailer.createTransport({
@@ -10307,14 +10499,17 @@ async function startServer() {
 
           const mailOptions: any = {
             from: smtpFrom || `"${MITTENTE_UFFICIALE}" <${smtpUser}>`,
-            to: emailDest,
+            to: toHeader,
             subject: oggetto,
             text: testoEmail,
             html: htmlEmail,
             replyTo: ccTesoriere
           };
-          if (ccTesoriere && ccTesoriere.toLowerCase() !== emailDest.toLowerCase()) {
+          if (ccTesoriere && !toSet.has(ccTesoriere.toLowerCase())) {
             mailOptions.cc = ccTesoriere;
+          }
+          if (bccList.length > 0) {
+            mailOptions.bcc = bccHeader;
           }
           if (pdfBuffer) {
             mailOptions.attachments = [
@@ -10330,7 +10525,7 @@ async function startServer() {
           const infoMail = await transporter.sendMail(mailOptions);
           speditoViaSmtp = true;
           console.log(
-            `[Email Documento Contabile] ${etichettaDoc} ${numDoc} inviata via SMTP a ${emailDest} (CC: ${ccTesoriere}) - MsgID: ${infoMail.messageId}`
+            `[Email Documento Contabile] ${etichettaDoc} ${numDoc} inviata via SMTP a ${toHeader} (CC: ${ccTesoriere}${bccHeader ? ` | CCN: ${bccHeader}` : ''}) - MsgID: ${infoMail.messageId}`
           );
         } catch (err: any) {
           erroreSmtp = err?.message || 'Errore invio SMTP';
@@ -10338,14 +10533,14 @@ async function startServer() {
         }
       } else {
         console.log(
-          `[Email Documento Contabile] SMTP non configurato; invio registrato per ${emailDest} (CC: ${ccTesoriere}, file: ${filename}, allegato: ${pdfBuffer ? pdfBuffer.length : 0} bytes)`
+          `[Email Documento Contabile] SMTP non configurato; invio registrato per ${toHeader} (CC: ${ccTesoriere}${bccHeader ? ` | CCN: ${bccHeader}` : ''}, file: ${filename}, allegato: ${pdfBuffer ? pdfBuffer.length : 0} bytes)`
         );
       }
 
       const notificaRadio: RadioNotification = {
         id: generateUniqueNotifId(),
         orario: formatTimeItaly(),
-        testo: `📧 ${etichettaDoc.toUpperCase()} ${numDoc} (${nomeDest}): salvata e predisposto invio email a ${emailDest} con CC Tesoriere ${ccTesoriere}`,
+        testo: `📧 ${etichettaDoc.toUpperCase()} ${numDoc} (${nomeDest}): salvata e predisposto invio email a ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccList.length}` : ''})`,
         tipo: 'sistema'
       };
       state.notifiche.push(notificaRadio);
@@ -10359,15 +10554,18 @@ async function startServer() {
       return res.json({
         success: true,
         destinatario: emailDest,
+        toList,
+        destinatariEmailAggiuntivi: parsedToExtra.validi,
         ccTesoriere,
+        bccList,
         tesoriereNome: nomeTesoriere,
         speditoViaSmtp,
         erroreSmtp,
         filename,
         dimensioneAllegatoBytes: pdfBuffer ? pdfBuffer.length : 0,
         message: speditoViaSmtp
-          ? `${etichettaDoc} ${numDoc} inviata via email a ${emailDest} (CC Tesoriere: ${ccTesoriere}).`
-          : `${etichettaDoc} ${numDoc} salvata. Client email predisposto per ${emailDest} (CC Tesoriere: ${ccTesoriere}).`
+          ? `${etichettaDoc} ${numDoc} inviata via email a ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccHeader}` : ''}).`
+          : `${etichettaDoc} ${numDoc} salvata. Client email predisposto per ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccHeader}` : ''}).`
       });
     } catch (err: any) {
       console.error('[Email Documento Contabile] Errore endpoint:', err);

@@ -423,7 +423,7 @@ export function esportaRiepilogoOreCsv(
   const headers = [
     'Matricola',
     'Volontario',
-    'Codice Fiscale',
+    'Codice Fiscale / Partita IVA',
     'Qualifica',
     'Sezione',
     'Ore Timbrature Valide',

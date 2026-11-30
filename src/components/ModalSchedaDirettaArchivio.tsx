@@ -24,7 +24,7 @@ import {
   TIPOLOGIE_SERVIZIO_ISTITUTO,
   TIPOLOGIE_SERVIZIO_VETERINARIO
 } from '../data/tipologieServizio';
-import { LISTA_ANIMALI_DIFFUSI } from '../data/animali';
+import { useListaAnimali } from '../utils/animaliStore';
 import { IndirizzoCollezionato, ProprietarioImmobileData } from '../types/adminTypes';
 import { IndirizzoAutocompleteInput, RisultatoSelezioneIndirizzo } from './IndirizzoAutocompleteInput';
 import { formatDateItaly, formatISODateItaly, formatTimeItaly, getCurrentYearItaly } from '../utils/italianTime';
@@ -253,6 +253,7 @@ export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProp
   const [soupRt, setSoupRt] = useState<string>('');
   const [allertaMeteo, setAllertaMeteo] = useState<'Rossa' | 'Arancione' | 'Giallo' | 'Verde' | 'Nessuna'>('Nessuna');
 
+  const listaAnimaliSistema = useListaAnimali();
   const [tipoAnimale, setTipoAnimale] = useState<string>('Cane');
   const [tipoAnimaleAltro, setTipoAnimaleAltro] = useState<string>('');
   const [nonDiProprieta, setNonDiProprieta] = useState<boolean>(false);
@@ -860,7 +861,7 @@ export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProp
                     onChange={(e) => setTipoAnimale(e.target.value)}
                     className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs"
                   >
-                    {LISTA_ANIMALI_DIFFUSI.map((a) => (
+                    {listaAnimaliSistema.map((a) => (
                       <option key={a} value={a}>
                         {a}
                       </option>
@@ -920,7 +921,7 @@ export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProp
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Codice Fiscale</label>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Codice Fiscale / Partita IVA</label>
                     <input
                       type="text"
                       maxLength={16}

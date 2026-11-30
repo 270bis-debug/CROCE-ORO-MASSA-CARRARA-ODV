@@ -194,11 +194,11 @@ export function generaPDFDomandaIscrizione(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
   doc.setTextColor(29, 26, 96);
-  doc.text('Codice Fiscale:', textStartX, currentY + 16);
+  doc.text('Codice Fiscale / Partita IVA:', textStartX, currentY + 16);
   doc.setFont('courier', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(15, 23, 42);
-  doc.text(pulisciTesto(volontario.codiceFiscale || 'NON SPECIFICATO'), textStartX + 26, currentY + 16);
+  doc.text(pulisciTesto(volontario.codiceFiscale || 'NON SPECIFICATO'), textStartX + 41, currentY + 16);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);

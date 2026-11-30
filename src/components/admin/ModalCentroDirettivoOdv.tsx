@@ -1612,7 +1612,7 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
                         <tr className="bg-slate-950 text-[10px] uppercase text-slate-400 border-b border-slate-800">
                           <th className="py-2 px-3">Matricola</th>
                           <th className="py-2 px-3">Cognome e Nome</th>
-                          <th className="py-2 px-3">Codice Fiscale</th>
+                          <th className="py-2 px-3">Codice Fiscale / Partita IVA</th>
                           <th className="py-2 px-3">Sezione</th>
                           <th className="py-2 px-3">Stato</th>
                         </tr>

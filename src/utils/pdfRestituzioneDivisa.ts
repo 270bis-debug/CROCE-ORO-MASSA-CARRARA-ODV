@@ -125,11 +125,11 @@ export function generaPDFRestituzioneDivisa(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.2);
   doc.setTextColor(29, 26, 96);
-  doc.text('Codice Fiscale:', col1X, currentY + 16.5);
+  doc.text('Codice Fiscale / Partita IVA:', col1X, currentY + 16.5);
   doc.setFont('courier', 'bold');
   doc.setFontSize(8.2);
   doc.setTextColor(15, 23, 42);
-  doc.text(sanitizeWinAnsi(volontario.codiceFiscale || 'NON SPECIFICATO'), col1X + 28, currentY + 16.5);
+  doc.text(sanitizeWinAnsi(volontario.codiceFiscale || 'NON SPECIFICATO'), col1X + 43, currentY + 16.5);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.2);

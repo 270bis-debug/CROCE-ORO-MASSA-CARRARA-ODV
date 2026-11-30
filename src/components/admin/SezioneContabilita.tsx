@@ -53,8 +53,17 @@ import {
   VoceNotaDiDebito,
   ProprietarioImmobileData,
   MovimentoAltreEntrateUscite,
-  VoceCostoGestione
+  VoceCostoGestione,
+  MetodoPagamentoSelezionatoNota
 } from '../../types/adminTypes';
+import {
+  RichiestaModificaDocumento,
+  ElementoDocumentoRichiesta,
+  AzioneRichiestaDocumento,
+  loadRichiesteModificaDocumenti,
+  saveRichiesteModificaDocumenti,
+  RICHIESTE_MODIFICA_DOC_EVENT
+} from '../../utils/richiesteModificaDocumentiStore';
 import {
   useCategorieCostiServizio,
   salvaCategorieCostiServizio,
@@ -108,6 +117,7 @@ interface SezioneContabilitaProps {
   onAggiornaRicevuteContabilita?: (ricevute: RicevutaContabile[]) => void;
   operatoreCorrente?: string;
   isAdmin?: boolean;
+  isTesoriere?: boolean;
   onNotificaRadio?: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
   volontari?: Volontario[];
   contatti?: ContattoEsterno[];
@@ -136,6 +146,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   onAggiornaRicevuteContabilita,
   operatoreCorrente = 'Amministratore',
   isAdmin = true,
+  isTesoriere = false,
   onNotificaRadio,
   volontari = [],
   contatti = [],
@@ -146,6 +157,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   allowedSubtabs = null,
   puoModificarePreavvisoFiscale = false
 }) => {
+  const puoGestireAutonomamente = Boolean(isAdmin || isTesoriere);
   const nomiSubCustom = useNomiSottosezioniCustom();
   const { scadenze: scadenzeFiscaliOdvLista } = useScadenzeFiscaliOdv();
   const [sottoTab, setSottoTab] = useState<'donazioni' | 'tesseramento' | 'noteDebito' | 'commercialista' | 'costiServizio' | 'contiCorrenti' | 'altreEntrateUscite' | 'costiGestione' | 'ricevute' | 'scadenzeFiscali'>('donazioni');
@@ -223,8 +235,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [tesseraDaAnnullare, setTesseraDaAnnullare] = useState<TesseraAssociativa | null>(null);
   const [motivoAnnullamentoTessera, setMotivoAnnullamentoTessera] = useState('Dimissioni volontarie del socio');
 
-  // Modale Nuova Nota di Debito (con servizio collegato, voci editabili e scontistiche)
+  // Modale Nuova / Modifica Nota di Debito (con servizio collegato, voci editabili, scontistiche e selezione obbligatoria metodi pagamento)
   const [modaleNuovaNotaAperta, setModaleNuovaNotaAperta] = useState(false);
+  const [editingNotaId, setEditingNotaId] = useState<string | null>(null);
   const [formNotaDebitore, setFormNotaDebitore] = useState('Azienda USL Toscana Nord Ovest');
   const [formNotaPiva, setFormNotaPiva] = useState('02198590503');
   const [formNotaIndirizzo, setFormNotaIndirizzo] = useState('Via Monterotondo 49, Livorno (LI)');
@@ -238,6 +251,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     addDaysISODate(formatISODateItaly(), 30)
   );
   const [formNotaMetodo, setFormNotaMetodo] = useState<string>(defaultMetodoNota);
+  const [formNotaMetodiIds, setFormNotaMetodiIds] = useState<string[]>([]);
+  const [formNotaMetodoErrore, setFormNotaMetodoErrore] = useState<string | null>(null);
   const [formNotaRiferimento, setFormNotaRiferimento] = useState('');
   const [formServizioCollegatoId, setFormServizioCollegatoId] = useState<string>('');
   const [formKmPercorsiServizio, setFormKmPercorsiServizio] = useState<number>(0);
@@ -252,6 +267,89 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [formScontoTipo, setFormScontoTipo] = useState<'nessuno' | 'percentuale' | 'fisso'>('nessuno');
   const [formScontoValore, setFormScontoValore] = useState<number>(0);
   const [formScontoDescrizione, setFormScontoDescrizione] = useState<string>('');
+
+  // Opzioni selezionabili (uno o piu, minimo 1 obbligatorio) per i metodi di pagamento sulle Note di Debito
+  const opzioniMetodiPagamentoNota = React.useMemo<MetodoPagamentoSelezionatoNota[]>(() => {
+    const base: MetodoPagamentoSelezionatoNota[] = [
+      {
+        id: 'credit_agricole_bonifico',
+        etichetta: `Bonifico Bancario - ${bancaCreditAgricole}`,
+        tipo: 'banca',
+        intestatario: intestatarioUfficiale,
+        iban: ibanCreditAgricole,
+      },
+      {
+        id: 'credit_agricole_riba',
+        etichetta: `RiBa 30gg Ricevuta Bancaria - ${bancaCreditAgricole}`,
+        tipo: 'banca',
+        intestatario: intestatarioUfficiale,
+        iban: ibanCreditAgricole,
+      },
+      {
+        id: 'poste_bonifico',
+        etichetta: `Bonifico Bancario / Postale - ${bancaPoste}`,
+        tipo: 'poste',
+        intestatario: intestatarioUfficiale,
+        iban: ibanPoste,
+        ccPostale,
+      },
+      {
+        id: 'poste_bollettino',
+        etichetta: `Bollettino C/C Postale - ${bancaPoste}`,
+        tipo: 'poste',
+        intestatario: intestatarioUfficiale,
+        iban: ibanPoste,
+        ccPostale,
+      },
+      {
+        id: 'assegno',
+        etichetta: `Assegno Bancario / Circolare`,
+        tipo: 'assegno',
+        intestatario: intestatarioUfficiale,
+        dettagli: `Intestato a ${intestatarioUfficiale}`,
+      },
+      {
+        id: 'contanti',
+        etichetta: 'Contanti / Cassa di Sede (con rilascio quietanza)',
+        tipo: 'contanti',
+      },
+    ];
+    const custom: MetodoPagamentoSelezionatoNota[] = metodiPerPagamenti.map((m) => ({
+      id: `custom_${m.id}`,
+      etichetta: m.nome,
+      tipo: 'custom',
+      intestatario: m.intestatario || intestatarioUfficiale,
+      dettagli: [m.coordinateODettagli, m.note].filter(Boolean).join(' — ') || undefined,
+    }));
+    return [...base, ...custom];
+  }, [bancaCreditAgricole, ibanCreditAgricole, bancaPoste, ibanPoste, ccPostale, intestatarioUfficiale, metodiPerPagamenti]);
+
+  // Destinatari email facoltativi aggiuntivi (A: multipli e CCN:) durante l'invio di Ricevute o Note di Debito
+  const [emailAggiuntiviToInput, setEmailAggiuntiviToInput] = useState('');
+  const [emailAggiuntiviBccInput, setEmailAggiuntiviBccInput] = useState('');
+
+  // Richieste modifica / rimozione Ricevute e Note di Debito (Operatori -> Admin / Tesoriere)
+  const [richiesteModificaDoc, setRichiesteModificaDoc] = useState<RichiestaModificaDocumento[]>(() =>
+    loadRichiesteModificaDocumenti()
+  );
+  const [modaleRichiestaDoc, setModaleRichiestaDoc] = useState<{
+    tipoDoc: 'nota_debito' | 'ricevuta';
+    elementi: ElementoDocumentoRichiesta[];
+    azione: AzioneRichiestaDocumento;
+    motivazione: string;
+    dettagliModifica: string;
+  } | null>(null);
+  const [noteDecisioneRichiesta, setNoteDecisioneRichiesta] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const refresh = () => setRichiesteModificaDoc(loadRichiesteModificaDocumenti());
+    window.addEventListener(RICHIESTE_MODIFICA_DOC_EVENT, refresh);
+    const unsub = realtime.on('RICHIESTE_MODIFICA_DOCUMENTI_UPDATED', refresh);
+    return () => {
+      window.removeEventListener(RICHIESTE_MODIFICA_DOC_EVENT, refresh);
+      unsub?.();
+    };
+  }, []);
 
   // Stato Costi di Servizio (Sotto-sezione 5)
   const [costiServizioLocali, setCostiServizioLocali] = useState<TariffaCostoServizio[]>(() => {
@@ -464,6 +562,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [ricercaRicevute, setRicercaRicevute] = useState('');
   const [filtroStatoRicevuta, setFiltroStatoRicevuta] = useState<'tutte' | 'Emessa' | 'Annullata'>('tutte');
   const [modaleNuovaRicevutaAperta, setModaleNuovaRicevutaAperta] = useState(false);
+  const [editingRicevutaId, setEditingRicevutaId] = useState<string | null>(null);
   const [formRicTipologia, setFormRicTipologia] = useState<RicevutaContabile['tipologia']>('Erogazione Liberale / Donazione');
   const [formRicData, setFormRicData] = useState<string>(() => formatISODateItaly());
   const [formRicIntestatario, setFormRicIntestatario] = useState('');
@@ -1311,6 +1410,69 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     );
   };
 
+  const toggleMetodoNotaSelezionato = (idMetodo: string) => {
+    setFormNotaMetodiIds((prev) => {
+      const next = prev.includes(idMetodo) ? prev.filter((x) => x !== idMetodo) : [...prev, idMetodo];
+      if (next.length > 0) setFormNotaMetodoErrore(null);
+      return next;
+    });
+  };
+
+  const apriModificaNotaDiDebito = (nota: NotaDiDebito) => {
+    setEditingNotaId(nota.id);
+    setFormNotaDebitore(nota.debitoreIntestatario || '');
+    setFormNotaPiva(nota.partitaIvaCodiceFiscale || '');
+    setFormNotaIndirizzo(nota.indirizzoDebitore || '');
+    setFormNotaEmail(nota.emailDestinatario || '');
+    setFormNotaEmailNonDisponibile(Boolean(nota.emailNonDisponibile));
+    setFormNotaPec(nota.pecDestinatario || '');
+    setFormNotaPecNonDisponibile(Boolean(nota.pecNonDisponibile));
+    setFormNotaCausale(nota.causale || '');
+    setFormNotaImporto(Number(nota.imponibileLordo ?? nota.importoTotale ?? 0));
+    setFormNotaScadenza(nota.scadenzaPagamento || addDaysISODate(formatISODateItaly(), 30));
+    setFormNotaRiferimento(nota.codiceServizioRiferimento || '');
+    setFormServizioCollegatoId(nota.servizioCollegatoId || '');
+    setFormKmPercorsiServizio(Number(nota.kmPercorsiServizio || 0));
+    setFormOreImpiegoServizio(Number(nota.oreImpiegoServizio || 0));
+    const prop = nota.proprietarioImmobile || nota.datiProprietarioImmobile;
+    if (prop) {
+      setFormProprietarioImmobile({
+        nomeCognome: prop.nomeCognome || '',
+        codiceFiscale: prop.codiceFiscale || '',
+        indirizzoResidenza: prop.indirizzoResidenza || ''
+      });
+      setMostraSezioneProprietario(true);
+    } else {
+      setFormProprietarioImmobile({ nomeCognome: '', codiceFiscale: '', indirizzoResidenza: '' });
+      setMostraSezioneProprietario(false);
+    }
+    setFormVociDettaglio(Array.isArray(nota.vociDettaglio) ? nota.vociDettaglio : []);
+    setFormScontoTipo(nota.scontoTipo || 'nessuno');
+    setFormScontoValore(Number(nota.scontoValore || 0));
+    setFormScontoDescrizione(nota.scontoDescrizione || '');
+    if (Array.isArray(nota.metodiPagamentoSelezionati) && nota.metodiPagamentoSelezionati.length > 0) {
+      setFormNotaMetodiIds(nota.metodiPagamentoSelezionati.map((m) => m.id));
+    } else {
+      const mLow = (nota.metodoPagamento || '').toLowerCase();
+      if (nota.contoAccredito === 'Poste Italiane' || mLow.includes('poste') || mLow.includes('bollettino')) {
+        setFormNotaMetodiIds([mLow.includes('bollettino') ? 'poste_bollettino' : 'poste_bonifico']);
+      } else if (nota.contoAccredito === 'Credit Agricole' || mLow.includes('credit') || mLow.includes('bonifico')) {
+        setFormNotaMetodiIds([mLow.includes('riba') ? 'credit_agricole_riba' : 'credit_agricole_bonifico']);
+      } else if (mLow.includes('assegno')) {
+        setFormNotaMetodiIds(['assegno']);
+      } else if (mLow.includes('contant')) {
+        setFormNotaMetodiIds(['contanti']);
+      } else {
+        const customMatch = metodiPerPagamenti.find((cm) =>
+          (nota.metodoPagamento || '').toLowerCase().includes(cm.nome.toLowerCase())
+        );
+        setFormNotaMetodiIds(customMatch ? [`custom_${customMatch.id}`] : []);
+      }
+    }
+    setFormNotaMetodoErrore(null);
+    setModaleNuovaNotaAperta(true);
+  };
+
   const handleEmettiNotaDiDebito = (e: React.FormEvent) => {
     e.preventDefault();
     const emailPulita = formNotaEmail.trim();
@@ -1324,19 +1486,29 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       return;
     }
 
-    const metodoCustomSel = metodiPerPagamenti.find((m) => formattaEtichettaMetodoPagamento(m) === formNotaMetodo);
-    const isPoste = !metodoCustomSel && (formNotaMetodo.includes('Poste') || formNotaMetodo.includes('00001007035676') || formNotaMetodo.includes('C/C Postale'));
-    const isCredit = !metodoCustomSel && (formNotaMetodo.includes('Credit Agricole') || formNotaMetodo.includes('Agricole') || (!isPoste && formNotaMetodo.includes('Bonifico')));
+    const metodiSelezionati = opzioniMetodiPagamentoNota.filter((opt) => formNotaMetodiIds.includes(opt.id));
+    if (metodiSelezionati.length === 0) {
+      const errMsg = 'Seleziona obbligatoriamente almeno 1 metodo di pagamento che indichi dove ricevere il saldo della Nota di Debito.';
+      setFormNotaMetodoErrore(errMsg);
+      mostraAvviso(errMsg);
+      return;
+    }
+    setFormNotaMetodoErrore(null);
 
-    const contoAccredito = metodoCustomSel
-      ? metodoCustomSel.nome
-      : isPoste
-        ? 'Poste Italiane'
-        : isCredit
+    const metodoRiepilogo = metodiSelezionati.map((m) => m.etichetta).join(' / ');
+    const primoMetodo = metodiSelezionati[0];
+    const hasPoste = metodiSelezionati.some((m) => m.tipo === 'poste');
+    const hasBanca = metodiSelezionati.some((m) => m.tipo === 'banca');
+    const contoAccredito =
+      metodiSelezionati.length > 1
+        ? `Multipli (${metodiSelezionati.length})`
+        : hasBanca
           ? 'Credit Agricole'
-          : 'Altro';
-    const ibanAccredito = metodoCustomSel?.coordinateODettagli || (isPoste ? ibanPoste : isCredit ? ibanCreditAgricole : undefined);
-    const ccPostaleAccredito = isPoste ? ccPostale : undefined;
+          : hasPoste
+            ? 'Poste Italiane'
+            : primoMetodo.etichetta;
+    const ibanAccredito = primoMetodo.iban;
+    const ccPostaleAccredito = primoMetodo.ccPostale;
 
     const haPropImmobile = Boolean(
       formProprietarioImmobile.nomeCognome.trim() ||
@@ -1344,10 +1516,14 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       formProprietarioImmobile.indirizzoResidenza.trim()
     );
 
+    const existingNota = editingNotaId ? noteDiDebito.find((n) => n.id === editingNotaId) : undefined;
+
     const nuovaNota: NotaDiDebito = {
-      id: `nd-${Date.now()}`,
-      numeroProgressivo: `ND-${getCurrentYearItaly()}/${String(noteDiDebito.length + 1).padStart(3, '0')}`,
-      dataEmissione: formatISODateItaly(),
+      id: existingNota?.id || `nd-${Date.now()}`,
+      numeroProgressivo:
+        existingNota?.numeroProgressivo ||
+        `ND-${getCurrentYearItaly()}/${String(noteDiDebito.length + 1).padStart(3, '0')}`,
+      dataEmissione: existingNota?.dataEmissione || formatISODateItaly(),
       debitoreIntestatario: formNotaDebitore.trim(),
       partitaIvaCodiceFiscale: formNotaPiva.trim(),
       indirizzoDebitore: formNotaIndirizzo.trim(),
@@ -1375,20 +1551,39 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       scontoImportoCalcolato: calcoliNotaCorrente.scontoCalcolato > 0 ? calcoliNotaCorrente.scontoCalcolato : undefined,
       importoTotale: calcoliNotaCorrente.totaleNetto,
       scadenzaPagamento: formNotaScadenza,
-      metodoPagamento: formNotaMetodo,
+      metodoPagamento: metodoRiepilogo,
+      metodiPagamentoSelezionati: metodiSelezionati,
       contoAccredito,
       ibanAccredito,
       ccPostaleAccredito,
-      stato: 'Emessa',
-      operatoreEmissione: operatoreCorrente
+      stato: existingNota?.stato || 'Emessa',
+      dataIncasso: existingNota?.dataIncasso,
+      operatoreEmissione: existingNota?.operatoreEmissione || operatoreCorrente
     };
 
+    if (existingNota) {
+      onAggiornaNoteDiDebito(noteDiDebito.map((n) => (n.id === existingNota.id ? nuovaNota : n)));
+      setEditingNotaId(null);
+      setModaleNuovaNotaAperta(false);
+      onNotificaRadio?.(
+        `✏️ NOTA DI DEBITO MODIFICATA: Aggiornata nota ${nuovaNota.numeroProgressivo} (€ ${nuovaNota.importoTotale.toFixed(2)}) da ${operatoreCorrente}`,
+        'sistema'
+      );
+      mostraAvviso(`Nota di Debito ${nuovaNota.numeroProgressivo} aggiornata con successo.`);
+      return;
+    }
+
     setModaleNuovaNotaAperta(false);
+    setEmailAggiuntiviToInput('');
+    setEmailAggiuntiviBccInput('');
     setBozzaPdfWorkflow({ tipo: 'nota', data: nuovaNota, salvato: false });
   };
 
   const salvaBozzaNotaInArchivio = (nuovaNota: NotaDiDebito) => {
-    if (noteDiDebito.some((n) => n.id === nuovaNota.id)) return;
+    if (noteDiDebito.some((n) => n.id === nuovaNota.id)) {
+      onAggiornaNoteDiDebito(noteDiDebito.map((n) => (n.id === nuovaNota.id ? nuovaNota : n)));
+      return;
+    }
     onAggiornaNoteDiDebito([nuovaNota, ...noteDiDebito]);
     onNotificaRadio?.(`📑 NOTA DI DEBITO: Emessa nuova nota ${nuovaNota.numeroProgressivo} di € ${nuovaNota.importoTotale.toFixed(2)} a ${nuovaNota.debitoreIntestatario}`, 'sistema');
     if (!isAdmin) {
@@ -1402,8 +1597,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     mostraAvviso(`Nota di Debito ${nuovaNota.numeroProgressivo} salvata in archivio con successo.`);
   };
 
-  // Emissione, Annullamento e Rimozione Ricevute Contabili (Sotto-sezione 9)
+  // Emissione, Modifica, Annullamento e Rimozione Ricevute Contabili (Sotto-sezione 9)
   const apriModaleNuovaRicevuta = () => {
+    setEditingRicevutaId(null);
     setFormRicTipologia('Erogazione Liberale / Donazione');
     setFormRicData(formatISODateItaly());
     setFormRicIntestatario('');
@@ -1418,6 +1614,25 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormRicImporto('');
     setFormRicMetodo('Contanti');
     setFormRicNote('');
+    setModaleNuovaRicevutaAperta(true);
+  };
+
+  const apriModificaRicevuta = (r: RicevutaContabile) => {
+    setEditingRicevutaId(r.id);
+    setFormRicTipologia(r.tipologia);
+    setFormRicData(r.dataEmissione || formatISODateItaly());
+    setFormRicIntestatario(r.intestatario || '');
+    setFormRicCfPiva(r.codiceFiscalePartitaIva || '');
+    setFormRicIndirizzo(r.indirizzoIntestatario || '');
+    setFormRicEmail(r.emailDestinatario || '');
+    setFormRicEmailNonDisponibile(Boolean(r.emailNonDisponibile));
+    setFormRicPec(r.pecDestinatario || '');
+    setFormRicPecNonDisponibile(Boolean(r.pecNonDisponibile));
+    setFormRicCausale(r.causale || '');
+    setFormRicRiferimento(r.codiceServizioRiferimento || '');
+    setFormRicImporto(String(r.importoTotale ?? ''));
+    setFormRicMetodo(r.metodoPagamento || 'Contanti');
+    setFormRicNote(r.note || '');
     setModaleNuovaRicevutaAperta(true);
   };
 
@@ -1450,13 +1665,15 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       return;
     }
 
+    const existingRic = editingRicevutaId ? listaRicevute.find((r) => r.id === editingRicevutaId) : undefined;
     const annoCorrente = getCurrentYearItaly();
     const maxProg = listaRicevute.reduce((acc, r) => {
       const m = (r.numeroProgressivo || '').match(new RegExp(`RIC-${annoCorrente}/(\\d+)`));
       const num = m ? parseInt(m[1], 10) : 0;
       return num > acc ? num : acc;
     }, 0);
-    const numeroProgressivo = `RIC-${annoCorrente}/${String(maxProg + 1).padStart(3, '0')}`;
+    const numeroProgressivo =
+      existingRic?.numeroProgressivo || `RIC-${annoCorrente}/${String(maxProg + 1).padStart(3, '0')}`;
 
     const metodoCustomSel = metodiPerPagamenti.find((m) => formattaEtichettaMetodoPagamento(m) === formRicMetodo);
     const isPoste = !metodoCustomSel && (formRicMetodo.includes('Poste') || formRicMetodo.includes('00001007035676') || formRicMetodo.includes('C/C Postale'));
@@ -1473,7 +1690,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     const ccPostaleAccredito = isPoste ? ccPostale : undefined;
 
     const nuovaRicevuta: RicevutaContabile = {
-      id: `ric-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: existingRic?.id || `ric-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       numeroProgressivo,
       dataEmissione: formRicData || formatISODateItaly(),
       tipologia: formRicTipologia,
@@ -1491,18 +1708,36 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       contoAccredito,
       ibanAccredito,
       ccPostaleAccredito,
-      stato: 'Emessa',
-      operatoreEmissione: operatoreCorrente,
+      stato: existingRic?.stato || 'Emessa',
+      motivoAnnullamento: existingRic?.motivoAnnullamento,
+      operatoreEmissione: existingRic?.operatoreEmissione || operatoreCorrente,
       note: formRicNote.trim() || undefined,
-      createdAt: Date.now()
+      createdAt: existingRic?.createdAt || Date.now()
     };
 
+    if (existingRic) {
+      salvaRicevuteContabilita(listaRicevute.map((r) => (r.id === existingRic.id ? nuovaRicevuta : r)));
+      setEditingRicevutaId(null);
+      setModaleNuovaRicevutaAperta(false);
+      onNotificaRadio?.(
+        `✏️ RICEVUTA MODIFICATA: Aggiornata ricevuta ${nuovaRicevuta.numeroProgressivo} (€ ${nuovaRicevuta.importoTotale.toFixed(2)}) da ${operatoreCorrente}`,
+        'sistema'
+      );
+      mostraAvviso(`Ricevuta ${nuovaRicevuta.numeroProgressivo} aggiornata con successo.`);
+      return;
+    }
+
     setModaleNuovaRicevutaAperta(false);
+    setEmailAggiuntiviToInput('');
+    setEmailAggiuntiviBccInput('');
     setBozzaPdfWorkflow({ tipo: 'ricevuta', data: nuovaRicevuta, salvato: false });
   };
 
   const salvaBozzaRicevutaInArchivio = (nuovaRicevuta: RicevutaContabile) => {
-    if (listaRicevute.some((r) => r.id === nuovaRicevuta.id)) return;
+    if (listaRicevute.some((r) => r.id === nuovaRicevuta.id)) {
+      salvaRicevuteContabilita(listaRicevute.map((r) => (r.id === nuovaRicevuta.id ? nuovaRicevuta : r)));
+      return;
+    }
     salvaRicevuteContabilita([nuovaRicevuta, ...listaRicevute]);
     onNotificaRadio?.(
       `🧾 RICEVUTA CONTABILE: Emessa ricevuta ${nuovaRicevuta.numeroProgressivo} di € ${nuovaRicevuta.importoTotale.toFixed(2)} a ${nuovaRicevuta.intestatario}`,
@@ -1520,7 +1755,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   };
 
   const handleConfermaAnnullaRicevuta = () => {
-    if (!ricevutaDaAnnullare) return;
+    if (!ricevutaDaAnnullare || !puoGestireAutonomamente) return;
     const aggiornate = listaRicevute.map((r) =>
       r.id === ricevutaDaAnnullare.id
         ? {
@@ -1540,12 +1775,188 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   };
 
   const handleEliminaRicevuta = (id: string) => {
+    if (!puoGestireAutonomamente) return;
     const target = listaRicevute.find((r) => r.id === id);
     salvaRicevuteContabilita(listaRicevute.filter((r) => r.id !== id));
+    setSelectedRicevuteIds((prev) => prev.filter((x) => x !== id));
     setConfermaEliminaRicevutaId(null);
     if (target) {
       mostraAvviso(`Ricevuta ${target.numeroProgressivo} rimossa dall'archivio.`);
     }
+  };
+
+  const handleEliminaRicevuteSelezionateAutonomo = () => {
+    if (!puoGestireAutonomamente || selectedRicevuteIds.length === 0) return;
+    const delSet = new Set(selectedRicevuteIds);
+    const count = delSet.size;
+    salvaRicevuteContabilita(listaRicevute.filter((r) => !delSet.has(r.id)));
+    setSelectedRicevuteIds([]);
+    onNotificaRadio?.(
+      `🗑️ RICEVUTE CONTABILI: Rimosse ${count} ricevute dall'archivio da parte di ${operatoreCorrente}`,
+      'sistema'
+    );
+    mostraAvviso(`Rimosse ${count} ricevute dall'archivio.`);
+  };
+
+  // Workflow Richieste Modifica / Rimozione (Operatori Contabilita -> Amministratore o Tesoriere)
+  const apriRichiestaModificaNote = (noteScelte: NotaDiDebito[], azioneDefault: AzioneRichiestaDocumento = 'rimozione') => {
+    if (noteScelte.length === 0) return;
+    setModaleRichiestaDoc({
+      tipoDoc: 'nota_debito',
+      elementi: noteScelte.map((n) => ({
+        id: n.id,
+        etichetta: `${n.numeroProgressivo} — ${n.debitoreIntestatario}`,
+        importo: Number(n.importoTotale || 0),
+        data: n.dataEmissione,
+      })),
+      azione: azioneDefault,
+      motivazione: '',
+      dettagliModifica: '',
+    });
+  };
+
+  const apriRichiestaModificaRicevute = (ricevuteScelte: RicevutaContabile[], azioneDefault: AzioneRichiestaDocumento = 'rimozione') => {
+    if (ricevuteScelte.length === 0) return;
+    setModaleRichiestaDoc({
+      tipoDoc: 'ricevuta',
+      elementi: ricevuteScelte.map((r) => ({
+        id: r.id,
+        etichetta: `${r.numeroProgressivo} — ${r.intestatario}`,
+        importo: Number(r.importoTotale || 0),
+        data: r.dataEmissione,
+      })),
+      azione: azioneDefault,
+      motivazione: '',
+      dettagliModifica: '',
+    });
+  };
+
+  const handleInviaRichiestaModificaDoc = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modaleRichiestaDoc) return;
+    const mot = modaleRichiestaDoc.motivazione.trim();
+    if (!mot) {
+      mostraAvviso('Inserisci la motivazione della richiesta per Amministratore e Tesoriere.');
+      return;
+    }
+    const nuovaRichiesta: RichiestaModificaDocumento = {
+      id: `req-doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ambito: 'contabilita',
+      tipoDocumento: modaleRichiestaDoc.tipoDoc,
+      azione: modaleRichiestaDoc.azione,
+      elementi: modaleRichiestaDoc.elementi,
+      motivazione: mot,
+      dettagliModifica: modaleRichiestaDoc.dettagliModifica.trim() || undefined,
+      richiestaDa: operatoreCorrente,
+      dataRichiesta: new Date().toLocaleString('it-IT'),
+      createdAt: Date.now(),
+      stato: 'in_attesa',
+    };
+    const nextList = saveRichiesteModificaDocumenti([nuovaRichiesta, ...richiesteModificaDoc]);
+    setRichiesteModificaDoc(nextList);
+    realtime.syncRichiesteModificaDocumenti(nextList);
+    const tipoLabel = modaleRichiestaDoc.tipoDoc === 'nota_debito' ? 'Note di Debito' : 'Ricevute';
+    const azioneLabel = modaleRichiestaDoc.azione === 'rimozione' ? 'rimozione' : 'modifica';
+    onNotificaRadio?.(
+      `📩 RICHIESTA CONTABILITÀ (${azioneLabel.toUpperCase()}): ${operatoreCorrente} chiede ad Amministratore/Tesoriere la ${azioneLabel} di ${modaleRichiestaDoc.elementi.length} ${tipoLabel} (${modaleRichiestaDoc.elementi.map((x) => x.etichetta).join(', ')}).`,
+      'sistema'
+    );
+    inviaNotificaModificaAdmin(
+      'contabilita',
+      `Richiesta ${azioneLabel} ${tipoLabel}`,
+      `${operatoreCorrente} richiede ${azioneLabel} di ${modaleRichiestaDoc.elementi.length} ${tipoLabel}: ${modaleRichiestaDoc.elementi.map((x) => x.etichetta).join('; ')}. Motivo: ${mot}`,
+      operatoreCorrente
+    );
+    mostraAvviso(`Richiesta di ${azioneLabel} inviata ad Amministratore e Tesoriere.`);
+    setModaleRichiestaDoc(null);
+  };
+
+  const handleApprovaRichiestaDoc = async (req: RichiestaModificaDocumento) => {
+    if (!puoGestireAutonomamente) return;
+    const notaDec = (noteDecisioneRichiesta[req.id] || '').trim();
+    const targetIds = new Set(req.elementi.map((el) => el.id));
+
+    if (req.azione === 'rimozione') {
+      if (req.tipoDocumento === 'nota_debito') {
+        const daRimuovere = noteDiDebito.filter((n) => targetIds.has(n.id));
+        if (daRimuovere.length > 0) {
+          onAggiornaNoteDiDebito(noteDiDebito.filter((n) => !targetIds.has(n.id)));
+          setSelectedNoteIds((prev) => prev.filter((id) => !targetIds.has(id)));
+          try {
+            await fetch('/api/elimina-note-debito-notifica', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                noteEliminate: daRimuovere,
+                operatore: `${operatoreCorrente} (su richiesta di ${req.richiestaDa})`,
+                motivazione: req.motivazione
+              })
+            });
+          } catch {}
+        }
+      } else if (req.tipoDocumento === 'ricevuta') {
+        salvaRicevuteContabilita(listaRicevute.filter((r) => !targetIds.has(r.id)));
+        setSelectedRicevuteIds((prev) => prev.filter((id) => !targetIds.has(id)));
+      }
+    } else if (req.azione === 'modifica' && req.elementi.length === 1) {
+      // Se è una richiesta di modifica su un singolo documento, apre subito il modulo di modifica per Admin/Tesoriere
+      const singoloId = req.elementi[0].id;
+      if (req.tipoDocumento === 'nota_debito') {
+        const found = noteDiDebito.find((n) => n.id === singoloId);
+        if (found) apriModificaNotaDiDebito(found);
+      } else if (req.tipoDocumento === 'ricevuta') {
+        const found = listaRicevute.find((r) => r.id === singoloId);
+        if (found) apriModificaRicevuta(found);
+      }
+    }
+
+    const updated = richiesteModificaDoc.map((r) =>
+      r.id === req.id
+        ? {
+            ...r,
+            stato: 'approvata' as const,
+            gestitaDa: operatoreCorrente,
+            dataDecisione: new Date().toLocaleString('it-IT'),
+            noteDecisione: notaDec || (req.azione === 'rimozione' ? 'Rimozione attuata' : 'Modifica approvata')
+          }
+        : r
+    );
+    const saved = saveRichiesteModificaDocumenti(updated);
+    setRichiesteModificaDoc(saved);
+    realtime.syncRichiesteModificaDocumenti(saved);
+    onNotificaRadio?.(
+      `✅ RICHIESTA APPROVATA: ${operatoreCorrente} ha approvato la richiesta di ${req.azione} di ${req.richiestaDa} (${req.elementi.length} doc.).`,
+      'sistema'
+    );
+    mostraAvviso(
+      req.azione === 'rimozione'
+        ? `Richiesta approvata e ${req.elementi.length} documento/i rimosso/i dall'archivio.`
+        : `Richiesta di modifica approvata.`
+    );
+  };
+
+  const handleRifiutaRichiestaDoc = (req: RichiestaModificaDocumento) => {
+    if (!puoGestireAutonomamente) return;
+    const notaDec = (noteDecisioneRichiesta[req.id] || '').trim();
+    const updated = richiesteModificaDoc.map((r) =>
+      r.id === req.id
+        ? {
+            ...r,
+            stato: 'rifiutata' as const,
+            gestitaDa: operatoreCorrente,
+            dataDecisione: new Date().toLocaleString('it-IT'),
+            noteDecisione: notaDec || 'Richiesta respinta da Amministratore / Tesoriere'
+          }
+        : r
+    );
+    const saved = saveRichiesteModificaDocumenti(updated);
+    setRichiesteModificaDoc(saved);
+    realtime.syncRichiesteModificaDocumenti(saved);
+    onNotificaRadio?.(
+      `❌ RICHIESTA RIFIUTATA: ${operatoreCorrente} ha respinto la richiesta di ${req.azione} inviata da ${req.richiestaDa}.`,
+      'sistema'
+    );
+    mostraAvviso(`Richiesta di ${req.richiestaDa} contrassegnata come rifiutata.`);
   };
 
   const handleSegnaSaldata = (nota: NotaDiDebito) => {
@@ -1764,10 +2175,24 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     return `data:application/pdf;base64,${btoa(binary)}`;
   };
 
+  const parseListaEmailOpzionale = (raw: string): { validi: string[]; invalidi: string[] } => {
+    const rx = /^[^\s@<>(),;:"\\[\]\r\n]+@[^\s@<>(),;:"\\[\]\r\n]+\.[^\s@<>(),;:"\\[\]\r\n]{2,}$/;
+    const parti = (raw || '').split(/[,;\n\r]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const validiSet = new Set<string>();
+    const invalidi: string[] = [];
+    for (const p of parti) {
+      if (rx.test(p)) validiSet.add(p);
+      else invalidi.push(p);
+    }
+    return { validi: Array.from(validiSet), invalidi };
+  };
+
   const inviaDocumentoContabileViaEmail = async (
     tipo: 'nota' | 'ricevuta',
     docData: NotaDiDebito | RicevutaContabile,
-    pdfBytesOverride?: Uint8Array
+    pdfBytesOverride?: Uint8Array,
+    extraToRaw?: string,
+    extraBccRaw?: string
   ): Promise<boolean> => {
     const emailOrd = (!docData.emailNonDisponibile ? (docData.emailDestinatario || '') : '').trim();
     const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailOrd);
@@ -1775,6 +2200,17 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       mostraAvviso(
         'Impossibile inviare: manca un indirizzo email ordinario (non PEC) valido per il destinatario.'
       );
+      return false;
+    }
+
+    const parsedExtraTo = parseListaEmailOpzionale(extraToRaw ?? emailAggiuntiviToInput);
+    const parsedExtraBcc = parseListaEmailOpzionale(extraBccRaw ?? emailAggiuntiviBccInput);
+    if (parsedExtraTo.invalidi.length > 0) {
+      mostraAvviso(`Indirizzi aggiuntivi nel campo A: non validi: ${parsedExtraTo.invalidi.join(', ')}`);
+      return false;
+    }
+    if (parsedExtraBcc.invalidi.length > 0) {
+      mostraAvviso(`Indirizzi nel campo CCN: non validi: ${parsedExtraBcc.invalidi.join(', ')}`);
       return false;
     }
 
@@ -1812,6 +2248,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           dataEmissione: docData.dataEmissione,
           destinatarioNome,
           destinatarioEmail: emailOrd,
+          destinatariEmailAggiuntivi: parsedExtraTo.validi,
+          destinatariCcnAggiuntivi: parsedExtraBcc.validi,
           tesoriereEmail: ccEmail,
           tesoriereNome: tesoriereNomeCompleto,
           importoTotale: Number(docData.importoTotale || 0),
@@ -1831,13 +2269,21 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
 
       const etichetta = isNota ? 'Nota di Debito' : 'Ricevuta';
       const ccEffettivo = data.ccTesoriere || ccEmail;
+      const toListEff: string[] = Array.isArray(data.toList) && data.toList.length > 0
+        ? data.toList
+        : Array.from(new Set([emailOrd.toLowerCase(), ...parsedExtraTo.validi]));
+      const bccListEff: string[] = Array.isArray(data.bccList)
+        ? data.bccList
+        : parsedExtraBcc.validi.filter((b) => !toListEff.includes(b) && b !== ccEffettivo.toLowerCase());
+      const toStr = toListEff.join(', ');
+      const bccStr = bccListEff.length > 0 ? ` | CCN: ${bccListEff.join(', ')}` : '';
 
       if (data.speditoViaSmtp) {
         mostraAvviso(
-          `${etichetta} ${numeroProgressivo} inviata via email a ${emailOrd} (in copia CC: ${ccEffettivo}) con allegato PDF!`
+          `${etichetta} ${numeroProgressivo} inviata via email a ${toStr} (CC: ${ccEffettivo}${bccStr}) con allegato PDF!`
         );
       } else {
-        // Fallback operativo se SMTP non è attivo sul server: scarica il PDF e apre la bozza mailto con CC Tesoriere
+        // Fallback operativo se SMTP non è attivo sul server: scarica il PDF e apre la bozza mailto con tutti i destinatari A:, CC Tesoriere e CCN:
         await scaricaBytesPDF(bytes, nomeFile);
         const subject = encodeURIComponent(
           `[${etichetta.toUpperCase()} ${numeroProgressivo}] ${destinatarioNome}`
@@ -1849,22 +2295,26 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           `Il file PDF (${nomeFile}) è stato scaricato sul dispositivo per essere allegato alla presente email.\n\n` +
           `Cordiali saluti,\nUfficio Tesoreria (${tesoriereNomeCompleto})`
         );
-        const ccPart =
-          ccEffettivo && ccEffettivo.toLowerCase() !== emailOrd.toLowerCase()
-            ? `cc=${encodeURIComponent(ccEffettivo)}&`
-            : '';
+        const params: string[] = [];
+        if (ccEffettivo && !toListEff.includes(ccEffettivo.toLowerCase())) {
+          params.push(`cc=${encodeURIComponent(ccEffettivo)}`);
+        }
+        if (bccListEff.length > 0) {
+          params.push(`bcc=${encodeURIComponent(bccListEff.join(','))}`);
+        }
+        params.push(`subject=${subject}`, `body=${body}`);
         const a = document.createElement('a');
-        a.href = `mailto:${encodeURIComponent(emailOrd)}?${ccPart}subject=${subject}&body=${body}`;
+        a.href = `mailto:${toListEff.map(encodeURIComponent).join(',')}?${params.join('&')}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         mostraAvviso(
-          `${etichetta} ${numeroProgressivo} salvata! Email predisposta verso ${emailOrd} (CC Tesoriere: ${ccEffettivo}) e PDF scaricato per l'allegato.`
+          `${etichetta} ${numeroProgressivo} salvata! Email predisposta verso ${toStr} (CC Tesoriere: ${ccEffettivo}${bccStr}) e PDF scaricato per l'allegato.`
         );
       }
 
       onNotificaRadio?.(
-        `📧 ${etichetta.toUpperCase()} ${numeroProgressivo}: inviata via email a ${emailOrd} con CC automatico al Tesoriere (${ccEffettivo})`,
+        `📧 ${etichetta.toUpperCase()} ${numeroProgressivo}: inviata via email a ${toStr} (CC Tesoriere: ${ccEffettivo}${bccStr})`,
         'centrale'
       );
       return true;
@@ -2679,7 +3129,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                       </button>
                     </th>
                     <th className="py-3 px-4">Numero Tessera</th>
-                    <th className="py-3 px-4">Socio & Codice Fiscale</th>
+                    <th className="py-3 px-4">Socio &amp; Codice Fiscale / Partita IVA</th>
                     <th className="py-3 px-4">Qualifica</th>
                     <th className="py-3 px-4 font-mono">Quota Versata</th>
                     <th className="py-3 px-4">Data Scadenza</th>
@@ -2852,6 +3302,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             <button
               type="button"
               onClick={() => {
+                setEditingNotaId(null);
                 setFormNotaDebitore('Azienda USL Toscana Nord Ovest');
                 setFormNotaPiva('02198590503');
                 setFormNotaIndirizzo('Via Monterotondo 49, Livorno (LI)');
@@ -2862,7 +3313,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 setFormNotaCausale('Convenzione Trasporto Sanitario');
                 setFormNotaImporto(300.0);
                 setFormNotaScadenza(addDaysISODate(formatISODateItaly(), 30));
-                setFormNotaMetodo(defaultMetodoNota);
+                setFormNotaMetodo('');
+                setFormNotaMetodiIds([]);
+                setFormNotaMetodoErrore(null);
                 setFormNotaRiferimento('');
                 setFormServizioCollegatoId('');
                 setFormKmPercorsiServizio(0);
@@ -2882,7 +3335,106 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             </button>
           </div>
 
-          {/* Barra Azioni Selezione Multipla (Scarica PDF, Stampa PDF, Rimuovi) */}
+          {/* Pannello Richieste Modifica / Rimozione Note di Debito */}
+          {(() => {
+            const reqNote = richiesteModificaDoc.filter((r) => r.ambito === 'contabilita' && r.tipoDocumento === 'nota_debito');
+            const pendenti = reqNote.filter((r) => r.stato === 'in_attesa');
+            if (reqNote.length === 0) return null;
+            return (
+              <div className="bg-slate-900/90 border border-amber-500/40 rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 text-xs font-black uppercase text-amber-300">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    <span>Richieste Modifica / Rimozione Note di Debito ({pendenti.length} in attesa)</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    {puoGestireAutonomamente
+                      ? 'Amministratore / Tesoriere: approva per attuare o rifiuta'
+                      : 'In attesa di valutazione da Amministratore o Tesoriere'}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {reqNote.slice(0, 8).map((req) => (
+                    <div
+                      key={req.id}
+                      className={`p-3 rounded-xl border text-xs space-y-2 ${
+                        req.stato === 'in_attesa'
+                          ? 'bg-amber-950/30 border-amber-500/50'
+                          : req.stato === 'approvata'
+                            ? 'bg-emerald-950/20 border-emerald-600/40 opacity-85'
+                            : 'bg-rose-950/20 border-rose-600/40 opacity-85'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 flex-wrap">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                              req.azione === 'rimozione' ? 'bg-rose-600 text-white' : 'bg-indigo-600 text-white'
+                            }`}>
+                              {req.azione === 'rimozione' ? 'Rimozione' : 'Modifica'}
+                            </span>
+                            <span className="font-bold text-white">{req.richiestaDa}</span>
+                            <span className="text-[10px] text-slate-400 font-mono">• {req.dataRichiesta}</span>
+                          </div>
+                          <div className="text-[11px] text-amber-200 font-semibold">
+                            Documenti ({req.elementi.length}): {req.elementi.map((el) => el.etichetta).join(' | ')}
+                          </div>
+                          <div className="text-[11px] text-slate-300">
+                            <strong>Motivazione:</strong> {req.motivazione}
+                          </div>
+                          {req.dettagliModifica && (
+                            <div className="text-[11px] text-sky-300">
+                              <strong>Modifiche richieste:</strong> {req.dettagliModifica}
+                            </div>
+                          )}
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border shrink-0 ${
+                          req.stato === 'in_attesa'
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                            : req.stato === 'approvata'
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                              : 'bg-rose-500/20 text-rose-300 border-rose-500/50'
+                        }`}>
+                          {req.stato === 'in_attesa' ? 'In Attesa' : req.stato === 'approvata' ? 'Approvata' : 'Rifiutata'}
+                        </span>
+                      </div>
+                      {req.stato === 'in_attesa' && puoGestireAutonomamente ? (
+                        <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-800/80">
+                          <input
+                            type="text"
+                            value={noteDecisioneRichiesta[req.id] || ''}
+                            onChange={(e) => setNoteDecisioneRichiesta((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                            placeholder="Note decisione (facoltativo)..."
+                            className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleApprovaRichiestaDoc(req)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black uppercase cursor-pointer"
+                          >
+                            {req.azione === 'rimozione' ? 'Approva & Rimuovi' : 'Approva & Modifica'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRifiutaRichiestaDoc(req)}
+                            className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-[11px] font-black uppercase cursor-pointer"
+                          >
+                            Rifiuta
+                          </button>
+                        </div>
+                      ) : req.gestitaDa ? (
+                        <div className="text-[10px] text-slate-400">
+                          Gestita da <strong>{req.gestitaDa}</strong> ({req.dataDecisione}){req.noteDecisione ? ` — ${req.noteDecisione}` : ''}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Barra Azioni Selezione Multipla (Scarica PDF, Stampa PDF, Rimuovi / Richiedi) */}
           {selectedNoteIds.length > 0 && (
             <div className="bg-indigo-950/60 border-2 border-indigo-500/60 p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-lg animate-in fade-in">
               <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-indigo-100">
@@ -2917,14 +3469,30 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   <Printer className="w-3.5 h-3.5" />
                   <span>Stampa PDF ({selectedNoteIds.length})</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={apriEliminaNoteSelezionate}
-                  className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Rimuovi ({selectedNoteIds.length})</span>
-                </button>
+                {puoGestireAutonomamente ? (
+                  <button
+                    type="button"
+                    onClick={apriEliminaNoteSelezionate}
+                    className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Rimuovi ({selectedNoteIds.length})</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      apriRichiestaModificaNote(
+                        noteDiDebito.filter((n) => selectedNoteIds.includes(n.id)),
+                        'rimozione'
+                      )
+                    }
+                    className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Richiedi Modifica / Rimozione ({selectedNoteIds.length})</span>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -3025,7 +3593,31 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                           {n.scadenzaPagamento}
                         </td>
                         <td className="py-3 px-4">
-                          {isCredit ? (
+                          {Array.isArray(n.metodiPagamentoSelezionati) && n.metodiPagamentoSelezionati.length > 0 ? (
+                            <div className="space-y-1 min-w-[200px]">
+                              {n.metodiPagamentoSelezionati.map((m) => (
+                                <div key={m.id} className="space-y-0.5">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                                      m.tipo === 'banca'
+                                        ? 'bg-emerald-950 text-emerald-300 border-emerald-600/70'
+                                        : m.tipo === 'poste'
+                                          ? 'bg-amber-950 text-amber-300 border-amber-600/70'
+                                          : 'bg-slate-800 text-slate-200 border-slate-700'
+                                    }`}
+                                  >
+                                    {m.etichetta}
+                                  </span>
+                                  {m.iban && (
+                                    <div className="text-[10px] font-mono text-slate-300 select-all">{m.iban}</div>
+                                  )}
+                                  {m.ccPostale && (
+                                    <div className="text-[10px] font-mono text-amber-300/80">C/c: {m.ccPostale}</div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          ) : isCredit ? (
                             <div className="space-y-0.5 min-w-[200px]">
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-950 text-emerald-300 border border-emerald-600/70 shadow-sm">
                                 🏦 {bancaCreditAgricole}
@@ -3094,21 +3686,46 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
 
                             <button
                               type="button"
-                              onClick={() => setDocumentoPerStampa({ tipo: 'nota', data: n })}
+                              onClick={() => {
+                                setEmailAggiuntiviToInput('');
+                                setEmailAggiuntiviBccInput('');
+                                setDocumentoPerStampa({ tipo: 'nota', data: n });
+                              }}
                               className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                              title="Stampa / Visualizza Documento"
+                              title="Stampa / Visualizza / Invia Email"
                             >
                               <Printer className="w-3.5 h-3.5" />
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => apriEliminaSingolaNota(n)}
-                              className="p-1 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-400 hover:text-white border border-red-800/60 cursor-pointer"
-                              title="Rimuovi nota dall'archivio (notifica automatica a presidenza e tesoreria)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {puoGestireAutonomamente ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => apriModificaNotaDiDebito(n)}
+                                  className="p-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-800 text-indigo-300 hover:text-white border border-indigo-700/60 cursor-pointer"
+                                  title="Modifica Nota di Debito (Autonomo Admin / Tesoriere)"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => apriEliminaSingolaNota(n)}
+                                  className="p-1 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-400 hover:text-white border border-red-800/60 cursor-pointer"
+                                  title="Rimuovi nota dall'archivio (Autonomo Admin / Tesoriere)"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => apriRichiestaModificaNote([n], 'modifica')}
+                                className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-500/50 text-[10px] font-black uppercase cursor-pointer"
+                                title="Invia richiesta di modifica o rimozione ad Amministratore o Tesoriere"
+                              >
+                                Chiedi Mod./Rim.
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -5096,7 +5713,106 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
               </div>
             </div>
 
-            {/* Barra Selezione Multipla PDF Ricevute */}
+            {/* Pannello Richieste Modifica / Rimozione Ricevute */}
+            {(() => {
+              const reqRic = richiesteModificaDoc.filter((r) => r.ambito === 'contabilita' && r.tipoDocumento === 'ricevuta');
+              const pendenti = reqRic.filter((r) => r.stato === 'in_attesa');
+              if (reqRic.length === 0) return null;
+              return (
+                <div className="bg-slate-900/90 border border-amber-500/40 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-xs font-black uppercase text-amber-300">
+                      <AlertTriangle className="w-4 h-4 text-amber-400" />
+                      <span>Richieste Modifica / Rimozione Ricevute ({pendenti.length} in attesa)</span>
+                    </div>
+                    <span className="text-[10px] text-slate-400">
+                      {puoGestireAutonomamente
+                        ? 'Amministratore / Tesoriere: approva per attuare o rifiuta'
+                        : 'In attesa di valutazione da Amministratore o Tesoriere'}
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {reqRic.slice(0, 8).map((req) => (
+                      <div
+                        key={req.id}
+                        className={`p-3 rounded-xl border text-xs space-y-2 ${
+                          req.stato === 'in_attesa'
+                            ? 'bg-amber-950/30 border-amber-500/50'
+                            : req.stato === 'approvata'
+                              ? 'bg-emerald-950/20 border-emerald-600/40 opacity-85'
+                              : 'bg-rose-950/20 border-rose-600/40 opacity-85'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2 flex-wrap">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                                req.azione === 'rimozione' ? 'bg-rose-600 text-white' : 'bg-indigo-600 text-white'
+                              }`}>
+                                {req.azione === 'rimozione' ? 'Rimozione' : 'Modifica'}
+                              </span>
+                              <span className="font-bold text-white">{req.richiestaDa}</span>
+                              <span className="text-[10px] text-slate-400 font-mono">• {req.dataRichiesta}</span>
+                            </div>
+                            <div className="text-[11px] text-amber-200 font-semibold">
+                              Ricevute ({req.elementi.length}): {req.elementi.map((el) => el.etichetta).join(' | ')}
+                            </div>
+                            <div className="text-[11px] text-slate-300">
+                              <strong>Motivazione:</strong> {req.motivazione}
+                            </div>
+                            {req.dettagliModifica && (
+                              <div className="text-[11px] text-sky-300">
+                                <strong>Modifiche richieste:</strong> {req.dettagliModifica}
+                              </div>
+                            )}
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border shrink-0 ${
+                            req.stato === 'in_attesa'
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                              : req.stato === 'approvata'
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                                : 'bg-rose-500/20 text-rose-300 border-rose-500/50'
+                          }`}>
+                            {req.stato === 'in_attesa' ? 'In Attesa' : req.stato === 'approvata' ? 'Approvata' : 'Rifiutata'}
+                          </span>
+                        </div>
+                        {req.stato === 'in_attesa' && puoGestireAutonomamente ? (
+                          <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-800/80">
+                            <input
+                              type="text"
+                              value={noteDecisioneRichiesta[req.id] || ''}
+                              onChange={(e) => setNoteDecisioneRichiesta((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                              placeholder="Note decisione (facoltativo)..."
+                              className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleApprovaRichiestaDoc(req)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black uppercase cursor-pointer"
+                            >
+                              {req.azione === 'rimozione' ? 'Approva & Rimuovi' : 'Approva & Modifica'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRifiutaRichiestaDoc(req)}
+                              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-[11px] font-black uppercase cursor-pointer"
+                            >
+                              Rifiuta
+                            </button>
+                          </div>
+                        ) : req.gestitaDa ? (
+                          <div className="text-[10px] text-slate-400">
+                            Gestita da <strong>{req.gestitaDa}</strong> ({req.dataDecisione}){req.noteDecisione ? ` — ${req.noteDecisione}` : ''}
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Barra Selezione Multipla PDF / Azioni Ricevute */}
             {selectedRicevuteIds.length > 0 && (
               <div className="bg-indigo-950/60 border-2 border-indigo-500/60 p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-lg animate-in fade-in">
                 <div className="flex items-center gap-2 text-xs font-bold text-indigo-200">
@@ -5131,6 +5847,30 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     <Printer className="w-3.5 h-3.5" />
                     <span>Stampa PDF ({selectedRicevuteIds.length})</span>
                   </button>
+                  {puoGestireAutonomamente ? (
+                    <button
+                      type="button"
+                      onClick={handleEliminaRicevuteSelezionateAutonomo}
+                      className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Rimuovi ({selectedRicevuteIds.length})</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        apriRichiestaModificaRicevute(
+                          listaRicevute.filter((r) => selectedRicevuteIds.includes(r.id)),
+                          'rimozione'
+                        )
+                      }
+                      className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Richiedi Modifica / Rimozione ({selectedRicevuteIds.length})</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -5260,9 +6000,13 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => setDocumentoPerStampa({ tipo: 'ricevuta', data: r })}
+                                  onClick={() => {
+                                    setEmailAggiuntiviToInput('');
+                                    setEmailAggiuntiviBccInput('');
+                                    setDocumentoPerStampa({ tipo: 'ricevuta', data: r });
+                                  }}
                                   className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-purple-700 text-slate-200 hover:text-white font-bold text-[10px] uppercase flex items-center gap-1 cursor-pointer transition-colors"
-                                  title="Anteprima e Stampa Ricevuta PDF"
+                                  title="Anteprima, Stampa e Invio Email Ricevuta PDF"
                                 >
                                   <Printer className="w-3.5 h-3.5" />
                                   <span>Stampa</span>
@@ -5278,44 +6022,65 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                                 >
                                   <Download className="w-3.5 h-3.5" />
                                 </button>
-                                {!isAnnullata && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setRicevutaDaAnnullare(r);
-                                      setMotivoAnnullamentoRicevuta('Errore di compilazione / emissione duplicata');
-                                    }}
-                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-700 text-amber-400 hover:text-white cursor-pointer transition-colors"
-                                    title="Annulla Ricevuta"
-                                  >
-                                    <Ban className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                                {confermaEliminaRicevutaId === r.id ? (
-                                  <div className="flex items-center gap-1">
+                                {puoGestireAutonomamente ? (
+                                  <>
                                     <button
                                       type="button"
-                                      onClick={() => handleEliminaRicevuta(r.id)}
-                                      className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black uppercase cursor-pointer"
+                                      onClick={() => apriModificaRicevuta(r)}
+                                      className="p-1.5 rounded-lg bg-indigo-950/80 hover:bg-indigo-800 text-indigo-300 hover:text-white border border-indigo-700/60 cursor-pointer transition-colors"
+                                      title="Modifica Ricevuta (Autonomo Admin / Tesoriere)"
                                     >
-                                      Conferma
+                                      <Edit3 className="w-3.5 h-3.5" />
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfermaEliminaRicevutaId(null)}
-                                      className="px-1.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[10px] font-bold cursor-pointer"
-                                    >
-                                      No
-                                    </button>
-                                  </div>
+                                    {!isAnnullata && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRicevutaDaAnnullare(r);
+                                          setMotivoAnnullamentoRicevuta('Errore di compilazione / emissione duplicata');
+                                        }}
+                                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-700 text-amber-400 hover:text-white cursor-pointer transition-colors"
+                                        title="Annulla Ricevuta"
+                                      >
+                                        <Ban className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {confermaEliminaRicevutaId === r.id ? (
+                                      <div className="flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleEliminaRicevuta(r.id)}
+                                          className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black uppercase cursor-pointer"
+                                        >
+                                          Conferma
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfermaEliminaRicevutaId(null)}
+                                          className="px-1.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[10px] font-bold cursor-pointer"
+                                        >
+                                          No
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfermaEliminaRicevutaId(r.id)}
+                                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-rose-400 cursor-pointer transition-colors"
+                                        title="Elimina ricevuta dall'archivio (Autonomo Admin / Tesoriere)"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </>
                                 ) : (
                                   <button
                                     type="button"
-                                    onClick={() => setConfermaEliminaRicevutaId(r.id)}
-                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-rose-400 cursor-pointer transition-colors"
-                                    title="Elimina ricevuta dall'archivio"
+                                    onClick={() => apriRichiestaModificaRicevute([r], 'modifica')}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-500/50 text-[10px] font-black uppercase cursor-pointer"
+                                    title="Invia richiesta di modifica o rimozione ad Amministratore o Tesoriere"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    Chiedi Mod./Rim.
                                   </button>
                                 )}
                               </div>
@@ -5365,7 +6130,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 </div>
                 <div>
                   <h3 className="text-sm sm:text-base font-black text-white uppercase tracking-tight">
-                    Emetti Nuova Ricevuta Ufficiale
+                    {editingRicevutaId ? 'Modifica Ricevuta Ufficiale' : 'Emetti Nuova Ricevuta Ufficiale'}
                   </h3>
                   <p className="text-[11px] text-slate-400">
                     Compila i dati dell'intestatario inclusi Email e PEC (o dichiara il non possesso)
@@ -5657,7 +6422,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase flex items-center gap-2 shadow-lg active:scale-95 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Emetti & Registra Ricevuta</span>
+                  <span>{editingRicevutaId ? 'Salva Modifiche Ricevuta' : 'Emetti & Registra Ricevuta'}</span>
                 </button>
               </div>
             </form>
@@ -6098,7 +6863,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">Codice Fiscale Socio *</label>
+                  <label className="block text-slate-400 font-bold mb-1">Codice Fiscale / Partita IVA Socio *</label>
                   <input
                     type="text"
                     required
@@ -6254,7 +7019,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-purple-400" />
                 <h3 className="text-base font-black text-white uppercase tracking-wide">
-                  Emetti Nuova Nota di Debito
+                  {editingNotaId ? 'Modifica Nota di Debito' : 'Emetti Nuova Nota di Debito'}
                 </h3>
               </div>
               <button
@@ -6353,7 +7118,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                         />
                         <input
                           type="text"
-                          placeholder="Codice Fiscale Proprietario"
+                          placeholder="Codice Fiscale / Partita IVA Proprietario"
                           value={formProprietarioImmobile.codiceFiscale}
                           onChange={(e) => setFormProprietarioImmobile((p) => ({ ...p, codiceFiscale: e.target.value.toUpperCase() }))}
                           className="w-full p-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono uppercase"
@@ -6706,254 +7471,115 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-400 font-bold mb-1">Scadenza Pagamento *</label>
-                    <input
-                      type="date"
-                      required
-                      value={formNotaScadenza}
-                      onChange={(e) => setFormNotaScadenza(e.target.value)}
-                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono focus:outline-none focus:border-purple-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-400 font-bold mb-1">Conto di Riferimento Rapido</label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setFormNotaMetodo(`Bonifico Bancario - ${bancaCreditAgricole} (IBAN: ${ibanCreditAgricole})`)}
-                        className={`p-2 rounded-xl text-[11px] font-bold border flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
-                          formNotaMetodo.includes('Credit Agricole') || formNotaMetodo.includes('Agricole') || (formNotaMetodo.includes('Bonifico') && !formNotaMetodo.includes('Poste'))
-                            ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300 ring-2 ring-emerald-500/40 shadow-sm'
-                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1 font-black">
-                          <span>🏦</span> {bancaCreditAgricole}
-                        </span>
-                        <span className="text-[9px] font-mono text-emerald-400/90 truncate max-w-full">
-                          ...{ibanCreditAgricole.slice(-8)}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFormNotaMetodo(`Bonifico Bancario / Postale - ${bancaPoste} (IBAN: ${ibanPoste})`)}
-                        className={`p-2 rounded-xl text-[11px] font-bold border flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
-                          formNotaMetodo.includes('Poste') || formNotaMetodo.includes('00001007035676')
-                            ? 'bg-amber-950/80 border-amber-500 text-amber-300 ring-2 ring-amber-500/40 shadow-sm'
-                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1 font-black">
-                          <span>🟡</span> {bancaPoste}
-                        </span>
-                        <span className="text-[9px] font-mono text-amber-400/90 truncate max-w-full">
-                          ...{ibanPoste.slice(-8)}
-                        </span>
-                      </button>
-                      {metodiPerPagamenti.map((m) => {
-                        const val = formattaEtichettaMetodoPagamento(m);
-                        const active = formNotaMetodo === val;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => setFormNotaMetodo(val)}
-                            className={`p-2 rounded-xl text-[11px] font-bold border flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
-                              active
-                                ? 'bg-purple-950/80 border-purple-500 text-purple-200 ring-2 ring-purple-500/40 shadow-sm'
-                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
-                            }`}
-                          >
-                            <span className="flex items-center gap-1 font-black truncate max-w-full">
-                              <span>💳</span> {m.nome}
-                            </span>
-                            <span className="text-[9px] font-mono text-purple-300/90 truncate max-w-full">
-                              {m.coordinateODettagli || 'Metodo personalizzato'}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Scadenza Pagamento *</label>
+                  <input
+                    type="date"
+                    required
+                    value={formNotaScadenza}
+                    onChange={(e) => setFormNotaScadenza(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono focus:outline-none focus:border-purple-500"
+                  />
                 </div>
 
-                {/* Menù a Tendina Metodo di Pagamento con IBAN Esplicito */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-300 font-bold flex items-center gap-1.5">
-                      <CreditCard className="w-3.5 h-3.5 text-purple-400" />
-                      <span>Metodo di Pagamento & Conto IBAN Destinazione *</span>
+                {/* SELEZIONE OBBLIGATORIA METODI DI PAGAMENTO (MINIMO 1, UNO O PIU) */}
+                <div className={`p-3.5 rounded-2xl border-2 space-y-2.5 ${
+                  formNotaMetodoErrore
+                    ? 'bg-rose-950/30 border-rose-500/80'
+                    : 'bg-slate-950/90 border-purple-500/50'
+                }`}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-slate-100 font-black uppercase text-[11px] flex items-center gap-1.5">
+                      <CreditCard className="w-4 h-4 text-purple-400" />
+                      <span>Metodi di Pagamento / Dove Ricevere il Saldo *</span>
                     </label>
-                    <span className="text-[10px] text-purple-300 font-mono font-semibold">
-                      {2 + metodiPerPagamenti.length} Metodi Attivi
+                    <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-full border ${
+                      formNotaMetodiIds.length > 0
+                        ? 'bg-emerald-950 text-emerald-300 border-emerald-500/60'
+                        : 'bg-rose-950 text-rose-300 border-rose-500/60'
+                    }`}>
+                      {formNotaMetodiIds.length} selezionat{formNotaMetodiIds.length === 1 ? 'o' : 'i'} • Minimo 1 obbligatorio
                     </span>
                   </div>
+                  <p className="text-[11px] text-slate-400">
+                    Seleziona uno o più metodi: sulla Nota di Debito e sul PDF compariranno <strong>esclusivamente</strong> il/i metodo/i selezionato/i.
+                  </p>
 
-                  <select
-                    value={formNotaMetodo}
-                    onChange={(e) => setFormNotaMetodo(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border-2 border-purple-500/50 text-white text-xs font-semibold focus:border-purple-400 focus:outline-none cursor-pointer"
-                  >
-                    <optgroup label="🏦 Conto Bancario — Credit Agricole (Ordinario)">
-                      <option value={`Bonifico Bancario - ${bancaCreditAgricole} (IBAN: ${ibanCreditAgricole})`}>
-                        🏦 Bonifico Bancario su Credit Agricole (IBAN: {ibanCreditAgricole})
-                      </option>
-                      <option value={`RiBa 30gg - ${bancaCreditAgricole} (IBAN: ${ibanCreditAgricole})`}>
-                        📄 RiBa 30gg Ricevuta Bancaria su Credit Agricole (IBAN: {ibanCreditAgricole})
-                      </option>
-                    </optgroup>
-
-                    <optgroup label="🟡 Conto Postale — Poste Italiane (BancoPosta)">
-                      <option value={`Bonifico Bancario / Postale - ${bancaPoste} (IBAN: ${ibanPoste})`}>
-                        🟡 Bonifico Bancario / Postale su Poste Italiane (IBAN: {ibanPoste})
-                      </option>
-                      <option value={`Bollettino C/C Postale - ${bancaPoste} (C/C: ${ccPostale})`}>
-                        📮 Bollettino C/C Postale su Poste Italiane (C/C: {ccPostale} - IBAN: {ibanPoste})
-                      </option>
-                    </optgroup>
-
-                    <optgroup label="💶 Altre Modalità di Incasso">
-                      <option value={`Assegno Bancario / Circolare (intestato a ${intestatarioUfficiale})`}>
-                        ✉️ Assegno Bancario / Circolare (intestato a {intestatarioUfficiale})
-                      </option>
-                      <option value="Contanti / Cassa (con rilascio quietanza)">
-                        💵 Contanti / Cassa di Sede (con rilascio quietanza numerata)
-                      </option>
-                    </optgroup>
-
-                    {metodiPerPagamenti.length > 0 && (
-                      <optgroup label="✨ Ulteriori Metodi Configurati (Coordinate Bancarie & Postali)">
-                        {metodiPerPagamenti.map((m) => {
-                          const val = formattaEtichettaMetodoPagamento(m);
-                          return (
-                            <option key={m.id} value={val}>
-                              💳 {val}
-                            </option>
-                          );
-                        })}
-                      </optgroup>
-                    )}
-                  </select>
-                </div>
-
-                {/* Riquadro Dettaglio Coordinate e Verifica IBAN Sedi Associative */}
-                {(() => {
-                  const customNotaSel = metodiPerPagamenti.find((m) => formattaEtichettaMetodoPagamento(m) === formNotaMetodo);
-                  if (customNotaSel) {
-                    return (
-                      <div className="p-3 rounded-2xl border-2 bg-purple-950/30 border-purple-500/60 text-purple-200 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-1.5 font-black text-xs uppercase tracking-wide">
-                            <span>💳</span>
-                            <span>Metodo Selezionato: <strong>{customNotaSel.nome}</strong></span>
-                          </div>
-                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-900/80 border border-slate-700">
-                            Personalizzato
-                          </span>
-                        </div>
-
-                        <div className="bg-slate-950/90 p-2.5 rounded-xl border border-slate-800 space-y-1">
-                          {customNotaSel.coordinateODettagli && (
-                            <>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[10px] uppercase font-bold text-slate-400">Coordinate / Riferimento:</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard?.writeText(customNotaSel.coordinateODettagli);
-                                    setIbanCopiatoFeedback(customNotaSel.coordinateODettagli);
-                                    setTimeout(() => setIbanCopiatoFeedback(null), 2500);
-                                  }}
-                                  className="text-[10px] px-2 py-0.5 rounded-md bg-purple-600 hover:bg-purple-500 text-white font-bold cursor-pointer transition-colors"
-                                >
-                                  {ibanCopiatoFeedback === customNotaSel.coordinateODettagli ? '✓ Copiato!' : 'Copia'}
-                                </button>
-                              </div>
-                              <div className="font-mono font-black text-xs tracking-wider text-white select-all break-all">
-                                {customNotaSel.coordinateODettagli}
-                              </div>
-                            </>
-                          )}
-                          <div className="text-[10px] text-slate-400 pt-0.5">
-                            Intestatario: <strong className="text-slate-200">{customNotaSel.intestatario || intestatarioUfficiale}</strong>
-                          </div>
-                          {customNotaSel.note && (
-                            <div className="text-[10px] text-purple-300 italic">{customNotaSel.note}</div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  const isPosteSel = formNotaMetodo.includes('Poste') || formNotaMetodo.includes('00001007035676') || formNotaMetodo.includes('C/C Postale');
-                  const isCreditSel = formNotaMetodo.includes('Credit Agricole') || formNotaMetodo.includes('Agricole') || (!isPosteSel && formNotaMetodo.includes('Bonifico'));
-                  const activeIban = isPosteSel ? ibanPoste : isCreditSel ? ibanCreditAgricole : null;
-                  const activeBanca = isPosteSel ? bancaPoste : isCreditSel ? bancaCreditAgricole : null;
-
-                  if (!activeIban) return null;
-
-                  return (
-                    <div className={`p-3 rounded-2xl border-2 transition-all space-y-2 ${
-                      isPosteSel
-                        ? 'bg-amber-950/30 border-amber-500/60 text-amber-200'
-                        : 'bg-emerald-950/30 border-emerald-500/60 text-emerald-200'
-                    }`}>
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 font-black text-xs uppercase tracking-wide">
-                          {isPosteSel ? <span>🟡</span> : <span>🏦</span>}
-                          <span>Conto Designato per il Pagamento: <strong>{activeBanca}</strong></span>
-                        </div>
-                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-900/80 border border-slate-700">
-                          {isPosteSel ? 'BancoPosta' : 'C/C Bancario'}
-                        </span>
-                      </div>
-
-                      <div className="bg-slate-950/90 p-2.5 rounded-xl border border-slate-800 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] uppercase font-bold text-slate-400">IBAN Ufficiale:</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(activeIban);
-                              setIbanCopiatoFeedback(activeIban);
-                              setTimeout(() => setIbanCopiatoFeedback(null), 2500);
-                            }}
-                            className="text-[10px] px-2 py-0.5 rounded-md bg-purple-600 hover:bg-purple-500 text-white font-bold cursor-pointer transition-colors"
-                          >
-                            {ibanCopiatoFeedback === activeIban ? '✓ Copiato!' : 'Copia IBAN'}
-                          </button>
-                        </div>
-                        <div className="font-mono font-black text-xs tracking-wider text-white select-all break-all">
-                          {activeIban}
-                        </div>
-
-                        {isPosteSel && ccPostale && (
-                          <div className="text-[11px] font-mono text-amber-300 font-semibold pt-0.5 border-t border-slate-800/80 mt-1">
-                            Numero C/C Postale: <strong className="text-white">{ccPostale}</strong>
-                          </div>
-                        )}
-
-                        <div className="text-[10px] text-slate-400 pt-0.5">
-                          Intestatario: <strong className="text-slate-200">{intestatarioUfficiale}</strong>
-                        </div>
-                      </div>
-
-                      <div className="text-[10px] text-slate-400 flex items-center justify-between">
-                        <span>✓ Coordinate ufficiali dal Database Anagrafiche Sedi</span>
-                        <span className="text-[9px] text-emerald-400 font-semibold">Riportato automaticamente sul PDF</span>
-                      </div>
+                  {formNotaMetodoErrore && (
+                    <div className="p-2 rounded-xl bg-rose-950/70 border border-rose-500/60 text-rose-200 text-[11px] font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>{formNotaMetodoErrore}</span>
                     </div>
-                  );
-                })()}
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {opzioniMetodiPagamentoNota.map((opt) => {
+                      const checked = formNotaMetodiIds.includes(opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => toggleMetodoNotaSelezionato(opt.id)}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-2 ${
+                            checked
+                              ? 'bg-emerald-950/45 border-emerald-400 text-white shadow-sm ring-1 ring-emerald-400/50'
+                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="text-[11px] font-black leading-tight">{opt.etichetta}</div>
+                            {opt.iban && (
+                              <div className="text-[10px] font-mono text-emerald-300/90 truncate">
+                                IBAN: {opt.iban}
+                              </div>
+                            )}
+                            {opt.ccPostale && (
+                              <div className="text-[10px] font-mono text-amber-300/90 truncate">
+                                C/c Postale: {opt.ccPostale}
+                              </div>
+                            )}
+                            {opt.dettagli && !opt.iban && (
+                              <div className="text-[10px] text-slate-400 truncate">{opt.dettagli}</div>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {formNotaMetodiIds.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40 text-[11px] text-emerald-200 space-y-1">
+                      <div className="font-black uppercase text-[10px] text-emerald-300">
+                        Metodi che verranno stampati sulla Nota di Debito PDF:
+                      </div>
+                      {opzioniMetodiPagamentoNota
+                        .filter((o) => formNotaMetodiIds.includes(o.id))
+                        .map((m) => (
+                          <div key={m.id} className="font-mono text-[10px] text-slate-100">
+                            • <strong>{m.etichetta}</strong>
+                            {m.iban ? ` — IBAN: ${m.iban}` : ''}
+                            {m.ccPostale ? ` — C/c: ${m.ccPostale}` : ''}
+                            {!m.iban && m.dettagli ? ` — ${m.dettagli}` : ''}
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Footer Fisso in Basso */}
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800 shrink-0 mt-2">
                 <button
                   type="button"
-                  onClick={() => setModaleNuovaNotaAperta(false)}
+                  onClick={() => {
+                    setEditingNotaId(null);
+                    setModaleNuovaNotaAperta(false);
+                  }}
                   className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold transition-colors cursor-pointer text-xs"
                 >
                   Annulla
@@ -6963,7 +7589,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95 transition-all cursor-pointer text-xs"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Emetti Nota di Debito</span>
+                  <span>{editingNotaId ? 'Salva Modifiche Nota' : 'Emetti Nota di Debito'}</span>
                 </button>
               </div>
             </form>
@@ -7135,7 +7761,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                         <span>Data: {documentoPerStampa.data.dataEmissione}</span>
                       </div>
                       <div>Socio Intestatario: <strong>{documentoPerStampa.data.socioNome} {documentoPerStampa.data.socioCognome}</strong></div>
-                      <div>Codice Fiscale: <strong className="font-mono">{documentoPerStampa.data.socioCodiceFiscale}</strong></div>
+                      <div>Codice Fiscale / Partita IVA: <strong className="font-mono">{documentoPerStampa.data.socioCodiceFiscale}</strong></div>
                       <div>Numero Tessera: <strong className="font-mono text-[#bfa353]">{documentoPerStampa.data.numeroTessera}</strong></div>
                       <div>Qualifica: <strong>{documentoPerStampa.data.qualifica}</strong></div>
                       <div className="text-base font-black text-emerald-700 pt-1 flex justify-between items-center border-t border-slate-200 mt-2">
@@ -7208,7 +7834,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                         <div className="font-bold text-[11px] uppercase">Dati Proprietario Immobile (Atto Esecutivo)</div>
                         <div>Nome e Cognome: <strong>{documentoPerStampa.data.proprietarioImmobile.nomeCognome}</strong></div>
                         {documentoPerStampa.data.proprietarioImmobile.codiceFiscale && (
-                          <div>Codice Fiscale: <strong className="font-mono">{documentoPerStampa.data.proprietarioImmobile.codiceFiscale}</strong></div>
+                          <div>Codice Fiscale / Partita IVA: <strong className="font-mono">{documentoPerStampa.data.proprietarioImmobile.codiceFiscale}</strong></div>
                         )}
                         {documentoPerStampa.data.proprietarioImmobile.indirizzoResidenza && (
                           <div>Residenza: {documentoPerStampa.data.proprietarioImmobile.indirizzoResidenza}</div>
@@ -7336,7 +7962,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
               {(documentoPerStampa.tipo === 'nota' || documentoPerStampa.tipo === 'ricevuta') && (() => {
                 const tesoriere = getTesoriereAttivo(volontari);
                 return (
-                  <div className="bg-amber-50/90 border border-amber-300 p-3 rounded-2xl space-y-1 mt-3 text-xs">
+                  <div className="bg-amber-50/90 border border-amber-300 p-3 rounded-2xl space-y-2 mt-3 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 flex items-center gap-1">
                         <CheckCircle2 className="w-3.5 h-3.5 text-amber-700" />
@@ -7354,6 +7980,34 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                       <span>
                         In copia email (CC) automatica: <strong className="font-mono">{tesoriere.email}</strong>
                       </span>
+                    </div>
+
+                    {/* Destinatari Facoltativi Aggiuntivi A: e CCN: */}
+                    <div className="pt-2 border-t border-amber-200/90 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-black uppercase text-slate-700 mb-1">
+                          Altri Destinatari A: (facoltativo)
+                        </label>
+                        <input
+                          type="text"
+                          value={emailAggiuntiviToInput}
+                          onChange={(e) => setEmailAggiuntiviToInput(e.target.value)}
+                          placeholder="es. amministrazione@ente.it, altro@ente.it"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-slate-900 font-mono text-[11px] focus:outline-none focus:border-amber-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-black uppercase text-slate-700 mb-1">
+                          Destinatari in CCN: (facoltativo)
+                        </label>
+                        <input
+                          type="text"
+                          value={emailAggiuntiviBccInput}
+                          onChange={(e) => setEmailAggiuntiviBccInput(e.target.value)}
+                          placeholder="es. archivio@ente.it, copia@ente.it"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-slate-900 font-mono text-[11px] focus:outline-none focus:border-amber-600"
+                        />
+                      </div>
                     </div>
                   </div>
                 );
@@ -7455,7 +8109,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     <span>Data: {bozzaPdfWorkflow.data.dataEmissione}</span>
                   </div>
                   <div>Socio: <strong>{bozzaPdfWorkflow.data.socioNome} {bozzaPdfWorkflow.data.socioCognome}</strong></div>
-                  <div>Codice Fiscale: <strong className="font-mono">{bozzaPdfWorkflow.data.socioCodiceFiscale}</strong></div>
+                  <div>Codice Fiscale / Partita IVA: <strong className="font-mono">{bozzaPdfWorkflow.data.socioCodiceFiscale}</strong></div>
                   <div>Qualifica: <strong>{bozzaPdfWorkflow.data.qualifica}</strong></div>
                   <div className="pt-2 border-t border-slate-200 flex justify-between font-black text-emerald-700 text-sm">
                     <span>Quota Associativa:</span>
@@ -7528,23 +8182,51 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             infoInvioEmail={
               isNotaORicevuta ? (
                 hasValidEmailOrd ? (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-100">
-                    <span className="inline-flex items-center gap-1 font-black uppercase text-amber-300">
-                      <Mail className="w-3.5 h-3.5" />
-                      <span>Salva & Invia:</span>
-                    </span>
-                    <span>
-                      Destinatario: <strong className="font-mono text-white">{emailDestOrd}</strong>
-                    </span>
-                    <span className="text-amber-200/90">
-                      • In copia (CC) Tesoriere: <strong className="font-mono text-amber-300">{tesoriereAttivo.email}</strong> ({tesoriereAttivo.nome} {tesoriereAttivo.cognome})
-                    </span>
+                  <div className="px-3 py-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-100 space-y-2">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center gap-1 font-black uppercase text-amber-300">
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Salva &amp; Invia:</span>
+                      </span>
+                      <span>
+                        A (principale): <strong className="font-mono text-white">{emailDestOrd}</strong>
+                      </span>
+                      <span className="text-amber-200/90">
+                        • CC Tesoriere (automatico): <strong className="font-mono text-amber-300">{tesoriereAttivo.email}</strong> ({tesoriereAttivo.nome} {tesoriereAttivo.cognome})
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-amber-500/25">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-amber-200 mb-1">
+                          Altri destinatari in A: (facoltativo, separati da virgola)
+                        </label>
+                        <input
+                          type="text"
+                          value={emailAggiuntiviToInput}
+                          onChange={(e) => setEmailAggiuntiviToInput(e.target.value)}
+                          placeholder="es. contabilita@ente.it, referente@ente.it"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-amber-500/40 text-white font-mono text-[11px] focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-amber-200 mb-1">
+                          Destinatari in CCN: (facoltativo, oltre alle regole)
+                        </label>
+                        <input
+                          type="text"
+                          value={emailAggiuntiviBccInput}
+                          onChange={(e) => setEmailAggiuntiviBccInput(e.target.value)}
+                          placeholder="es. archivio@ente.it, direzione@ente.it"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-amber-500/40 text-white font-mono text-[11px] focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-[11px] text-slate-300">
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     <span>
-                      Email ordinaria (non PEC) non indicata per il destinatario: il tasto <strong>Salva & Invia</strong> è disabilitato. Puoi comunque usare <strong>Salva in Archivio</strong> o tornare indietro per inserirla.
+                      Email ordinaria (non PEC) non indicata per il destinatario: il tasto <strong>Salva &amp; Invia</strong> è disabilitato. Puoi comunque usare <strong>Salva in Archivio</strong> o tornare indietro per inserirla.
                     </span>
                   </div>
                 )
@@ -7565,7 +8247,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     return await inviaDocumentoContabileViaEmail(
                       bozzaPdfWorkflow.tipo === 'nota' ? 'nota' : 'ricevuta',
                       bozzaPdfWorkflow.data,
-                      pdfBytes
+                      pdfBytes,
+                      emailAggiuntiviToInput,
+                      emailAggiuntiviBccInput
                     );
                   }
                 : undefined
@@ -7592,6 +8276,120 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           />
         );
       })()}
+
+      {/* MODALE RICHIESTA MODIFICA / RIMOZIONE RICEVUTE O NOTE DI DEBITO (PER OPERATORI NON ADMIN/TESORIERE) */}
+      {modaleRichiestaDoc && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3"
+          onClick={() => setModaleRichiestaDoc(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-slate-900 border-2 border-amber-500/60 rounded-2xl shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+              <div className="font-black uppercase text-amber-300 flex items-center gap-2">
+                <Send className="w-4 h-4" />
+                <span>
+                  Richiedi Modifica / Rimozione {modaleRichiestaDoc.tipoDoc === 'nota_debito' ? 'Note di Debito' : 'Ricevute'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModaleRichiestaDoc(null)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleInviaRichiestaModificaDoc} className="p-4 space-y-3">
+              <div className="p-2.5 rounded-xl bg-amber-950/30 border border-amber-500/40 text-amber-200">
+                La richiesta verrà inoltrata ad <strong>Amministratore</strong> e <strong>Tesoriere</strong>, che potranno decidere se approvarla e attuarla oppure rifiutarla.
+              </div>
+              <div>
+                <div className="font-bold text-slate-300 uppercase text-[10px] mb-1">
+                  Documenti coinvolti ({modaleRichiestaDoc.elementi.length}):
+                </div>
+                <div className="max-h-28 overflow-y-auto space-y-1 bg-slate-950 p-2 rounded-xl border border-slate-800">
+                  {modaleRichiestaDoc.elementi.map((el) => (
+                    <div key={el.id} className="flex items-center justify-between text-[11px] text-slate-200">
+                      <span className="truncate font-semibold">{el.etichetta}</span>
+                      {el.importo !== undefined && (
+                        <span className="font-mono text-emerald-400 shrink-0 ml-2">€ {el.importo.toFixed(2)}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-bold uppercase text-[10px] mb-1">Tipo di Richiesta *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModaleRichiestaDoc((prev) => (prev ? { ...prev, azione: 'modifica' } : null))}
+                    className={`p-2 rounded-xl border font-black uppercase text-[11px] cursor-pointer ${
+                      modaleRichiestaDoc.azione === 'modifica'
+                        ? 'bg-indigo-600 text-white border-indigo-400'
+                        : 'bg-slate-950 text-slate-400 border-slate-800'
+                    }`}
+                  >
+                    Richiedi Modifica
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModaleRichiestaDoc((prev) => (prev ? { ...prev, azione: 'rimozione' } : null))}
+                    className={`p-2 rounded-xl border font-black uppercase text-[11px] cursor-pointer ${
+                      modaleRichiestaDoc.azione === 'rimozione'
+                        ? 'bg-rose-600 text-white border-rose-400'
+                        : 'bg-slate-950 text-slate-400 border-slate-800'
+                    }`}
+                  >
+                    Richiedi Rimozione
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-bold uppercase text-[10px] mb-1">Motivazione *</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={modaleRichiestaDoc.motivazione}
+                  onChange={(e) => setModaleRichiestaDoc((prev) => (prev ? { ...prev, motivazione: e.target.value } : null))}
+                  placeholder="Spiega il motivo della modifica o rimozione richiesta..."
+                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                />
+              </div>
+              {modaleRichiestaDoc.azione === 'modifica' && (
+                <div>
+                  <label className="block text-slate-300 font-bold uppercase text-[10px] mb-1">Dettagli della Modifica Richiesta</label>
+                  <textarea
+                    rows={2}
+                    value={modaleRichiestaDoc.dettagliModifica}
+                    onChange={(e) => setModaleRichiestaDoc((prev) => (prev ? { ...prev, dettagliModifica: e.target.value } : null))}
+                    placeholder="Indica i nuovi dati / importi / causali da correggere..."
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                  />
+                </div>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setModaleRichiestaDoc(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase cursor-pointer"
+                >
+                  Invia Richiesta
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

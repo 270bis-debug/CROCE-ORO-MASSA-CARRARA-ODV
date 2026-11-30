@@ -140,6 +140,19 @@ export interface PuntoCronologiaGPS {
   timestamp: number;
 }
 
+export interface VolontarioLoggatoMappa {
+  id: string;
+  nome: string;
+  qualifica?: string;
+  lat: number;
+  lng: number;
+  orario?: string;
+  isDiTurno?: boolean;
+  inServizio?: boolean;
+  mezzo?: string;
+  coordArrivo?: { lat: number; lng: number; tipo: 'obiettivo' | 'destinazione'; orario?: string } | null;
+}
+
 interface MappaOperativaProps {
   posizioneMezzo: PosizioneGPS;
   indirizzoObiettivo?: string;
@@ -154,6 +167,26 @@ interface MappaOperativaProps {
   onCondividiPosizione?: () => void;
   haDichiaratoPartenza?: boolean;
   autoMovimento?: boolean;
+  /** Volontari attualmente loggati con coordinate GPS live (mostrati come sagoma omino se non in servizio, o ambulanza se in servizio) */
+  volontariLoggatiMappa?: VolontarioLoggatoMappa[];
+  /** Coordinate di ancoraggio del mezzo al clic su "Arrivo su obiettivo" o "Arrivo a destinazione" */
+  coordAncoraggioAmbulanza?: { lat: number; lng: number; tipo: 'obiettivo' | 'destinazione'; orario?: string } | null;
+  /** Indica se il mezzo/volontario principale ha effettivamente iniziato un servizio (false => mostra omino, true => mostra ambulanza) */
+  inServizioAttivo?: boolean;
+  /** Nome volontario associato alla posizione principale quando non in servizio */
+  nomeVolontarioAttivo?: string;
+}
+
+function calcolaDistanzaMetriMappa(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
 }
 
 // Coordinate waypoint stradali realistiche attorno a Massa Carrara e Litorale
@@ -185,11 +218,18 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
   onAggiornaCoordinate,
   onCondividiPosizione,
   haDichiaratoPartenza = false,
-  autoMovimento = false
+  autoMovimento = false,
+  volontariLoggatiMappa = [],
+  coordAncoraggioAmbulanza = null,
+  inServizioAttivo = false,
+  nomeVolontarioAttivo = ''
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const mezzoMarkerRef = useRef<L.Marker | null>(null);
+  const ominoSpostatoMarkerRef = useRef<L.Marker | null>(null);
+  const ominoTetherLineRef = useRef<L.Polyline | null>(null);
+  const volontariMarkersRef = useRef<L.Layer[]>([]);
   const accuratezzaCircleRef = useRef<L.Circle | null>(null);
   const obiettivoMarkerRef = useRef<L.Marker | null>(null);
   const destinazioneMarkerRef = useRef<L.Marker | null>(null);
@@ -200,6 +240,7 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
   const replayMarkerRef = useRef<L.Marker | null>(null);
   const replayLineRef = useRef<L.Polyline | null>(null);
   const replayWaypointMarkersRef = useRef<L.Marker[]>([]);
+  const [confermaAzzeraCronologia, setConfermaAzzeraCronologia] = useState(false);
 
   const [currentZoom, setCurrentZoom] = useState<number>(15);
   const [tipoMappa, setTipoMappa] = useState<'streets' | 'satellite'>('streets');
@@ -484,6 +525,36 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
     });
   };
 
+  // Sagoma Omino SVG per volontario loggato (prima dell'inizio servizio o quando si allontana >10m dal mezzo su obiettivo/destinazione)
+  const creaIconaOminoSVG = (nomeLabel: string, isDiTurno?: boolean, extraTag?: string) => {
+    const safeName = (nomeLabel || 'Volontario').replace(/[<>]/g, '');
+    const shortName = safeName.length > 22 ? `${safeName.slice(0, 21)}…` : safeName;
+    const accent = isDiTurno ? '#10b981' : '#38bdf8';
+    const badgeBorder = isDiTurno ? '#34d399' : '#38bdf8';
+    const bgCircle = isDiTurno ? '#064e3b' : '#0c4a6e';
+    return L.divIcon({
+      className: 'custom-person-pin',
+      html: `
+        <div style="position: relative; width: 52px; height: 56px; display: flex; align-items: center; justify-content: center;">
+          <div style="position: absolute; width: 44px; height: 44px; border-radius: 50%; background: radial-gradient(circle, ${accent}55 0%, rgba(0,0,0,0) 70%); animation: ping 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
+          <div style="width: 36px; height: 36px; border-radius: 50%; background: ${bgCircle}; border: 2.5px solid ${accent}; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 10px rgba(0,0,0,0.65);">
+            <svg width="22" height="24" viewBox="0 0 24 26" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <circle cx="12" cy="6.2" r="4" fill="#ffffff"/>
+              <path d="M5 22.5C5 17.4 8.1 13.8 12 13.8C15.9 13.8 19 17.4 19 22.5" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round"/>
+              <path d="M8.5 14.8L12 19L15.5 14.8" stroke="${accent}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div style="position: absolute; bottom: -10px; background: rgba(15,23,42,0.95); border: 1.5px solid ${badgeBorder}; border-radius: 6px; padding: 1px 6px; font-family: sans-serif; font-size: 9px; font-weight: 900; color: #f8fafc; white-space: nowrap; box-shadow: 0 2px 5px rgba(0,0,0,0.65);">
+            ${shortName}${extraTag ? ` • ${extraTag}` : ''}
+          </div>
+        </div>
+      `,
+      iconSize: [52, 56],
+      iconAnchor: [26, 28],
+      popupAnchor: [0, -24]
+    });
+  };
+
   // Inizializzazione Mappa Leaflet
   useEffect(() => {
     if (!mapContainerRef.current) return;
@@ -619,6 +690,9 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
           mapInstanceRef.current = null;
         }
         mezzoMarkerRef.current = null;
+        ominoSpostatoMarkerRef.current = null;
+        ominoTetherLineRef.current = null;
+        volontariMarkersRef.current = [];
         accuratezzaCircleRef.current = null;
         obiettivoMarkerRef.current = null;
         destinazioneMarkerRef.current = null;
@@ -712,9 +786,10 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
       return aggiornata;
     });
 
-    // 1. Aggiorna o crea il marker del veicolo con la grafica specifica (Fuoristrada PC, Doblò Giallo, Furgone Bianco, Pullman Piccolo o Ambulanza)
-    const vehicleIcon = creaIconaMezzoSVG(nomeMezzo, bearing, true);
-
+    // 1. Marker principale:
+    // - Se inServizioAttivo === true => sagoma AMBULANZA (ancorata a coordAncoraggioAmbulanza dopo "Arrivo su obiettivo" / "Arrivo a destinazione")
+    //   + se il volontario si allontana > 10m dal punto di arrivo, mostra ANCHE la sagoma OMINO nella posizione live!
+    // - Se inServizioAttivo === false => NON mostra la sagoma ambulanza, ma la sagoma OMINO (se non già disegnata in volontariLoggatiMappa)
     const isFuoristradaPC = (nomeMezzo || '').toUpperCase().includes('T4607') || (nomeMezzo || '').toUpperCase().includes('T4613');
     const isDobloGiallo = (nomeMezzo || '').toUpperCase().includes('T4608');
     const isFurgoneBianco = (nomeMezzo || '').toUpperCase().includes('T4615');
@@ -722,30 +797,45 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
     const tipoVeicoloNome = isFuoristradaPC ? 'Fuoristrada 4x4 Protezione Civile' : isDobloGiallo ? 'Fiat Doblò Giallo' : isFurgoneBianco ? 'Furgone Bianco' : isPullmanPiccolo ? 'Pullman Piccolo' : 'Ambulanza di Soccorso';
     const iconaVeicoloEmoji = isFuoristradaPC ? '🚙' : isDobloGiallo ? '🚐' : isFurgoneBianco ? '🚐' : isPullmanPiccolo ? '🚌' : '🚑';
 
-    if (mezzoMarkerRef.current && (mezzoMarkerRef.current as any)._map) {
-      // Movimento fluido verso le nuove coordinate
+    const mostraAmbulanzaPrincipale = Boolean(inServizioAttivo || haDichiaratoPartenza);
+    const posAmbulanzaEffettiva: L.LatLngExpression =
+      mostraAmbulanzaPrincipale && coordAncoraggioAmbulanza
+        ? [coordAncoraggioAmbulanza.lat, coordAncoraggioAmbulanza.lng]
+        : posMezzo;
+
+    const primaryIcon = mostraAmbulanzaPrincipale
+      ? creaIconaMezzoSVG(nomeMezzo, bearing, true)
+      : creaIconaOminoSVG(nomeVolontarioAttivo || 'Volontario Live', false);
+
+    // Se non è in servizio attivo e ci sono già marker individuali dei volontari loggati, evita duplicazione del marker principale
+    const hidePrimaryBecauseVolunteersList = !mostraAmbulanzaPrincipale && volontariLoggatiMappa.length > 0;
+
+    if (hidePrimaryBecauseVolunteersList) {
+      if (mezzoMarkerRef.current) {
+        try { map.removeLayer(mezzoMarkerRef.current); } catch {}
+        mezzoMarkerRef.current = null;
+      }
+    } else if (mezzoMarkerRef.current && (mezzoMarkerRef.current as any)._map) {
       try {
-        mezzoMarkerRef.current.setLatLng(posMezzo);
-        mezzoMarkerRef.current.setIcon(vehicleIcon);
+        mezzoMarkerRef.current.setLatLng(posAmbulanzaEffettiva);
+        mezzoMarkerRef.current.setIcon(primaryIcon);
       } catch {}
     } else {
       try {
-        mezzoMarkerRef.current = L.marker(posMezzo, { icon: vehicleIcon, zIndexOffset: 1000 })
+        mezzoMarkerRef.current = L.marker(posAmbulanzaEffettiva, { icon: primaryIcon, zIndexOffset: 1000 })
           .addTo(map)
           .bindPopup(`
-            <div style="font-family: sans-serif; font-size: 12px; line-height: 1.4; color: #0f172a; min-width: 180px;">
+            <div style="font-family: sans-serif; font-size: 12px; line-height: 1.4; color: #0f172a; min-width: 185px;">
               <div style="font-weight: 900; color: #1d1a60; text-transform: uppercase; font-size: 13px;">
-                ${iconaVeicoloEmoji} ${nomeMezzo}
+                ${mostraAmbulanzaPrincipale ? `${iconaVeicoloEmoji} ${nomeMezzo}` : `🧍 ${nomeVolontarioAttivo || 'Volontario Loggato'}`}
               </div>
               <div style="color: #4338ca; font-weight: 700; font-size: 11px;">
-                ${tipoVeicoloNome}
+                ${mostraAmbulanzaPrincipale ? tipoVeicoloNome : 'Posizione Volontario (In attesa inizio servizio)'}
               </div>
               <div style="color: #059669; font-weight: 800; font-size: 11px; margin-top: 2px;">
-                Stato Mezzo: ${statoMissione}
+                ${coordAncoraggioAmbulanza ? `📍 Mezzo fermo su ${coordAncoraggioAmbulanza.tipo === 'destinazione' ? 'Destinazione' : 'Obiettivo'} (${coordAncoraggioAmbulanza.orario || posizioneMezzo.orario})` : `Stato: ${statoMissione}`}
               </div>
               <div style="margin-top: 6px; padding-top: 4px; border-top: 1px solid #e2e8f0; font-size: 10px; color: #475569;">
-                <strong>Velocità:</strong> ${velocitaIstantanea} km/h<br/>
-                <strong>Prua:</strong> ${Math.round(bearing)}°<br/>
                 <strong>Coordinate:</strong> ${posizioneMezzo.lat.toFixed(5)}, ${posizioneMezzo.lng.toFixed(5)}<br/>
                 <strong>Ultimo Fix:</strong> ${posizioneMezzo.orario}
               </div>
@@ -753,6 +843,146 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
           `, { autoPan: false });
       } catch {}
     }
+
+    // 1b. Regola >10 metri dopo clic su "Arrivo su obiettivo" / "Arrivo a destinazione":
+    // Mostra SIA la sagoma ambulanza sul punto di arrivo SIA la sagoma omino del volontario se si allontana oltre 10 metri!
+    const distanzaDaAncoraggio =
+      mostraAmbulanzaPrincipale && coordAncoraggioAmbulanza
+        ? calcolaDistanzaMetriMappa(
+            coordAncoraggioAmbulanza.lat,
+            coordAncoraggioAmbulanza.lng,
+            posizioneMezzo.lat,
+            posizioneMezzo.lng
+          )
+        : 0;
+
+    if (mostraAmbulanzaPrincipale && coordAncoraggioAmbulanza && distanzaDaAncoraggio > 10) {
+      const ominoIcon = creaIconaOminoSVG(
+        nomeVolontarioAttivo || 'Volontario a piedi',
+        true,
+        `${distanzaDaAncoraggio}m dal mezzo`
+      );
+      if (ominoSpostatoMarkerRef.current && (ominoSpostatoMarkerRef.current as any)._map) {
+        try {
+          ominoSpostatoMarkerRef.current.setLatLng(posMezzo);
+          ominoSpostatoMarkerRef.current.setIcon(ominoIcon);
+        } catch {}
+      } else {
+        try {
+          ominoSpostatoMarkerRef.current = L.marker(posMezzo, { icon: ominoIcon, zIndexOffset: 1050 })
+            .addTo(map)
+            .bindPopup(`
+              <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; min-width: 190px;">
+                <div style="font-weight: 900; color: #065f46;">🧍 ${nomeVolontarioAttivo || 'Volontario Operativo'}</div>
+                <div style="font-size: 11px; color: #b45309; font-weight: 700; margin-top: 2px;">
+                  A ${distanzaDaAncoraggio} metri dal mezzo (${coordAncoraggioAmbulanza.tipo === 'destinazione' ? 'Arrivo a destinazione' : 'Arrivo su obiettivo'})
+                </div>
+                <div style="font-size: 10px; color: #475569; margin-top: 4px;">
+                  GPS Live: ${posizioneMezzo.lat.toFixed(5)}, ${posizioneMezzo.lng.toFixed(5)} (${posizioneMezzo.orario})
+                </div>
+              </div>
+            `, { autoPan: false });
+        } catch {}
+      }
+      const tetherCoords: [number, number][] = [
+        [coordAncoraggioAmbulanza.lat, coordAncoraggioAmbulanza.lng],
+        [posizioneMezzo.lat, posizioneMezzo.lng],
+      ];
+      if (ominoTetherLineRef.current) {
+        ominoTetherLineRef.current.setLatLngs(tetherCoords);
+      } else {
+        ominoTetherLineRef.current = L.polyline(tetherCoords, {
+          color: '#f59e0b',
+          weight: 2.5,
+          opacity: 0.9,
+          dashArray: '4, 6',
+        }).addTo(map);
+      }
+    } else {
+      if (ominoSpostatoMarkerRef.current) {
+        try { map.removeLayer(ominoSpostatoMarkerRef.current); } catch {}
+        ominoSpostatoMarkerRef.current = null;
+      }
+      if (ominoTetherLineRef.current) {
+        try { map.removeLayer(ominoTetherLineRef.current); } catch {}
+        ominoTetherLineRef.current = null;
+      }
+    }
+
+    // 1c. Marker per tutti i volontari loggati live:
+    // - Omino se non hanno iniziato un servizio
+    // - Ambulanza se hanno iniziato un servizio (ancorata al punto di arrivo + omino se >10m!)
+    volontariMarkersRef.current.forEach((layer) => {
+      try { map.removeLayer(layer); } catch {}
+    });
+    volontariMarkersRef.current = [];
+
+    volontariLoggatiMappa.forEach((vol) => {
+      if (typeof vol.lat !== 'number' || typeof vol.lng !== 'number') return;
+      if (vol.inServizio) {
+        // Se già rappresentato dal marker ambulanza principale con stessa posizione, evita doppione sovrapposto
+        if (mostraAmbulanzaPrincipale && Math.abs(vol.lat - posizioneMezzo.lat) < 0.00005 && Math.abs(vol.lng - posizioneMezzo.lng) < 0.00005) {
+          return;
+        }
+        const anchor = vol.coordArrivo ? [vol.coordArrivo.lat, vol.coordArrivo.lng] as [number, number] : [vol.lat, vol.lng] as [number, number];
+        const ambMarker = L.marker(anchor, {
+          icon: creaIconaMezzoSVG(vol.mezzo || nomeMezzo, 0, true),
+          zIndexOffset: 980,
+        })
+          .addTo(map)
+          .bindPopup(`
+            <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; min-width: 180px;">
+              <div style="font-weight: 900; color: #1d1a60;">🚑 ${vol.mezzo || 'Mezzo in Servizio'}</div>
+              <div style="font-size: 11px; font-weight: 700; color: #059669;">Equipaggio: ${vol.nome}</div>
+              ${vol.coordArrivo ? `<div style="font-size: 10px; color: #b45309;">Fermo su ${vol.coordArrivo.tipo === 'destinazione' ? 'Destinazione' : 'Obiettivo'}</div>` : ''}
+              <div style="font-size: 10px; color: #475569; margin-top: 3px;">GPS: ${anchor[0].toFixed(5)}, ${anchor[1].toFixed(5)}</div>
+            </div>
+          `, { autoPan: false });
+        volontariMarkersRef.current.push(ambMarker);
+
+        if (vol.coordArrivo) {
+          const dist = calcolaDistanzaMetriMappa(vol.coordArrivo.lat, vol.coordArrivo.lng, vol.lat, vol.lng);
+          if (dist > 10) {
+            const personM = L.marker([vol.lat, vol.lng], {
+              icon: creaIconaOminoSVG(vol.nome, true, `${dist}m dal mezzo`),
+              zIndexOffset: 1040,
+            })
+              .addTo(map)
+              .bindPopup(`
+                <div style="font-family: sans-serif; font-size: 12px; color: #0f172a;">
+                  <div style="font-weight: 900; color: #065f46;">🧍 ${vol.nome}</div>
+                  <div style="font-size: 11px; color: #b45309;">A ${dist}m dal mezzo (${vol.mezzo || 'Ambulanza'})</div>
+                </div>
+              `, { autoPan: false });
+            const tether = L.polyline([anchor, [vol.lat, vol.lng]], {
+              color: '#f59e0b',
+              weight: 2,
+              dashArray: '4, 6',
+            }).addTo(map);
+            volontariMarkersRef.current.push(personM, tether);
+          }
+        }
+      } else {
+        const ominoM = L.marker([vol.lat, vol.lng], {
+          icon: creaIconaOminoSVG(vol.nome, vol.isDiTurno),
+          zIndexOffset: 920,
+        })
+          .addTo(map)
+          .bindPopup(`
+            <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; min-width: 175px;">
+              <div style="font-weight: 900; color: #0c4a6e;">🧍 ${vol.nome}</div>
+              ${vol.qualifica ? `<div style="font-size: 11px; color: #475569;">${vol.qualifica}</div>` : ''}
+              <div style="font-size: 11px; font-weight: 700; color: ${vol.isDiTurno ? '#059669' : '#0284c7'}; margin-top: 2px;">
+                ${vol.isDiTurno ? '✅ Loggato (Di Turno — Non in servizio)' : '🔵 Loggato (Non di turno)'}
+              </div>
+              <div style="font-size: 10px; color: #64748b; margin-top: 3px;">
+                GPS: ${vol.lat.toFixed(5)}, ${vol.lng.toFixed(5)}${vol.orario ? ` • ${vol.orario}` : ''}
+              </div>
+            </div>
+          `, { autoPan: false });
+        volontariMarkersRef.current.push(ominoM);
+      }
+    });
 
     // Cerchio di accuratezza segnale GPS
     if (accuratezzaCircleRef.current) {
@@ -937,7 +1167,12 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
     seguiMezzoContinuo,
     velocitaIstantanea,
     angoloPrua,
-    tracciaPosizioni
+    tracciaPosizioni,
+    volontariLoggatiMappa,
+    coordAncoraggioAmbulanza,
+    inServizioAttivo,
+    haDichiaratoPartenza,
+    nomeVolontarioAttivo
   ]);
 
   useEffect(() => {
@@ -1163,16 +1398,20 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  // Azzeramento cronologia con conferma
+  // Azzeramento cronologia con conferma inline (senza window.confirm)
   const svuotaCronologiaGPS = () => {
-    if (window.confirm('Confermi di voler azzerare la cronologia delle posizioni GPS per questa missione?')) {
-      setCronologiaGPS([]);
-      setIndiceReplay(0);
-      setInRiproduzioneReplay(false);
-      try {
-        localStorage.removeItem(`croceoro_gps_history_${codiceMissione || 'corrente'}`);
-      } catch {}
+    if (!confermaAzzeraCronologia) {
+      setConfermaAzzeraCronologia(true);
+      setTimeout(() => setConfermaAzzeraCronologia(false), 5000);
+      return;
     }
+    setConfermaAzzeraCronologia(false);
+    setCronologiaGPS([]);
+    setIndiceReplay(0);
+    setInRiproduzioneReplay(false);
+    try {
+      localStorage.removeItem(`croceoro_gps_history_${codiceMissione || 'corrente'}`);
+    } catch {}
   };
 
   const puntoSelezionatoReplay = cronologiaGPS[Math.min(indiceReplay, cronologiaGPS.length - 1)];
@@ -1279,10 +1518,14 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
               <button
                 type="button"
                 onClick={svuotaCronologiaGPS}
-                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 border border-slate-700 text-[10px] font-bold"
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
+                  confermaAzzeraCronologia
+                    ? 'bg-red-700 text-white border-red-400 animate-pulse'
+                    : 'bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 border-slate-700'
+                }`}
                 title="Azzera la cronologia salvata per questa missione"
               >
-                Azzera
+                {confermaAzzeraCronologia ? 'Conferma Azzera?' : 'Azzera'}
               </button>
 
               <button
@@ -1602,33 +1845,16 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
             )}
           </button>
 
-          {/* Tasto Condividi Posizione Live Mezzo per 1 Ora */}
+          {/* Tasto Condividi Posizione Live (1 Ora) — Scelta Persona o Mezzo, anche non di turno */}
           {onCondividiPosizione && (
             <button
               type="button"
               onClick={onCondividiPosizione}
-              className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase flex items-center gap-1.5 shadow-xl active:scale-95 transition-all border ${
-                haDichiaratoPartenza
-                  ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white border-emerald-400/30'
-                  : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700 hover:text-slate-200'
-              }`}
-              title={
-                haDichiaratoPartenza
-                  ? "Condividi posizione live (1h) con il chiamante via WhatsApp Business (0585625410)"
-                  : "Condivisione posizione disponibile solo dopo che il volontario ha dichiarato la PARTENZA a bordo"
-              }
+              className="px-3 py-1.5 rounded-xl text-[11px] font-black uppercase flex items-center gap-1.5 shadow-xl active:scale-95 transition-all border bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white border-emerald-400/40 cursor-pointer"
+              title="Scegli quale posizione condividere per 1 ora (persona o mezzo, anche volontari non di turno)"
             >
-              {haDichiaratoPartenza ? (
-                <Share2 className="w-3.5 h-3.5 text-emerald-300 animate-pulse" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-slate-400" />
-              )}
+              <Share2 className="w-3.5 h-3.5 text-emerald-200 animate-pulse" />
               <span>Condividi Posizione (1 Ora)</span>
-              {!haDichiaratoPartenza && (
-                <span className="text-[8px] bg-slate-900/90 text-amber-400/90 px-1 py-0.2 rounded font-mono font-normal">
-                  In attesa Partenza
-                </span>
-              )}
             </button>
           )}
 
@@ -1664,8 +1890,11 @@ export const MappaOperativa: React.FC<MappaOperativaProps> = ({
           <span className="flex items-center gap-1 text-amber-300 font-semibold">
             <span>🏛️</span> Sedi Associazione
           </span>
+          <span className="flex items-center gap-1 text-sky-300 font-semibold">
+            <span>🧍</span> Volontario Loggato
+          </span>
           <span className="flex items-center gap-1 text-emerald-300 font-semibold">
-            <span>🚑</span> Mezzo Live
+            <span>🚑</span> Mezzo in Servizio
           </span>
           <span className="flex items-center gap-1 text-red-400 font-semibold">
             <span>🎯</span> Obiettivo

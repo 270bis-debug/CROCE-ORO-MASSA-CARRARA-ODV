@@ -5510,7 +5510,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
                       <label className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Codice Fiscale</span>
+                        <span>Codice Fiscale / Partita IVA</span>
                         {formCodiceFiscale.length === 16 && (
                           <span className="text-[10px] text-emerald-400 font-bold bg-emerald-950/80 px-1.5 py-0.5 rounded border border-emerald-500/40">✓ 16 car.</span>
                         )}

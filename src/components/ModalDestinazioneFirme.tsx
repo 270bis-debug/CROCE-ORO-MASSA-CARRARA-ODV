@@ -1366,7 +1366,7 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1 flex items-center gap-1">
-                  <FileBadge className="w-3 h-3 text-slate-400" /> Codice Fiscale
+                  <FileBadge className="w-3 h-3 text-slate-400" /> Codice Fiscale / Partita IVA
                 </label>
                 <input
                   type="text"
@@ -2086,7 +2086,7 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                       <div className="grid grid-cols-2 gap-2">
                         <input
                           type="text"
-                          placeholder="Codice Fiscale Donatore"
+                          placeholder="Codice Fiscale / Partita IVA Donatore"
                           value={donatoreAltroCF}
                           onChange={(e) => setDonatoreAltroCF(e.target.value.toUpperCase())}
                           maxLength={16}

@@ -22,6 +22,7 @@ import { TIPOLOGIE_SERVIZIO_ISTITUTO, TIPOLOGIE_PROTEZIONE_CIVILE } from '../dat
 import { isServizioVeterinario } from '../utils/pdfGenerator';
 import { formatTimeItaly, getCurrentYearItaly } from '../utils/italianTime';
 import { useMetodiPagamentoCustom, formattaEtichettaMetodoPagamento } from '../utils/metodiPagamentoStore';
+import { useListaAnimali } from '../utils/animaliStore';
 
 export interface OperativeTimes {
   partenza?: string;
@@ -193,6 +194,7 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
   const [orarioAnnullamento, setOrarioAnnullamento] = useState<string>(item.orarioAnnullamento || '');
 
   // 2. Dati Animale & Intestatario Microchip (Centrale / Volontario)
+  const listaAnimaliSistema = useListaAnimali();
   const [tipoAnimale, setTipoAnimale] = useState(item.tipoAnimale || 'Cane');
   const [tipoAnimaleAltro, setTipoAnimaleAltro] = useState(item.tipoAnimaleAltro || '');
   const [nonDiProprieta, setNonDiProprieta] = useState(Boolean(item.nonDiProprieta));
@@ -928,11 +930,11 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
                     onChange={(e) => setTipoAnimale(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs font-bold focus:ring-2 focus:ring-amber-400 focus:outline-none"
                   >
-                    <option value="Cane">🐕 Cane</option>
-                    <option value="Gatto">🐈 Gatto</option>
-                    <option value="Volatile">🦅 Volatile</option>
-                    <option value="Selvatico">🦌 Selvatico</option>
-                    <option value="Altro">🐾 Altro (Specificare)</option>
+                    {listaAnimaliSistema.map((anim) => (
+                      <option key={anim} value={anim}>
+                        {anim}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 {tipoAnimale === 'Altro' && (
@@ -1126,7 +1128,7 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">
-                      Codice Fiscale
+                      Codice Fiscale / Partita IVA
                     </label>
                     <input
                       type="text"

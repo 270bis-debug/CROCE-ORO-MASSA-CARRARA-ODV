@@ -89,7 +89,7 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   const propImmLines = hasPropImm
     ? doc.splitTextToSize(
         sanitizeWinAnsi(
-          `Proprietario Immobile: ${propImm?.nomeCognome || '-'} | CF: ${propImm?.codiceFiscale || '-'} | Res.: ${propImm?.indirizzoResidenza || '-'}`
+          `Proprietario Immobile: ${propImm?.nomeCognome || '-'} | CF / P.IVA: ${propImm?.codiceFiscale || '-'} | Res.: ${propImm?.indirizzoResidenza || '-'}`
         ),
         boxInnerW
       )
@@ -136,7 +136,7 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   yM += sedeLegLines.length * 3.5 + 0.8;
   doc.text(sedeOpLines, margin + 4, yM);
   yM += sedeOpLines.length * 3.5 + 0.8;
-  doc.text(sanitizeWinAnsi(`Codice Fiscale: ${info.codiceFiscale}`), margin + 4, yM);
+  doc.text(sanitizeWinAnsi(`Codice Fiscale / Partita IVA: ${info.codiceFiscale}`), margin + 4, yM);
   yM += 4.2;
   doc.text(sanitizeWinAnsi(`Telefono: ${info.centraleTel}`), margin + 4, yM);
   yM += 4.2;
@@ -207,7 +207,11 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   currentY += topBoxH + 5;
 
   // 3. Barra Dati Protocollo & Pagamento
-  const metodoLines = doc.splitTextToSize(sanitizeWinAnsi(nota.metodoPagamento || 'Bonifico Bancario'), contentWidth - 118);
+  const metodiRiepilogoHeader =
+    Array.isArray(nota.metodiPagamentoSelezionati) && nota.metodiPagamentoSelezionati.length > 0
+      ? nota.metodiPagamentoSelezionati.map((m) => m.etichetta).filter(Boolean).join(' / ')
+      : nota.metodoPagamento || 'Da concordare';
+  const metodoLines = doc.splitTextToSize(sanitizeWinAnsi(metodiRiepilogoHeader), contentWidth - 112);
   const haDatiServizioCollegato = Boolean(
     nota.servizioCollegatoId || nota.kmPercorsiServizio !== undefined || nota.oreImpiegoServizio !== undefined
   );
@@ -225,7 +229,7 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   doc.text('DOCUMENTO', margin + 4, currentY + 5);
   doc.text('DATA EMISSIONE', margin + 38, currentY + 5);
   doc.text('SCADENZA', margin + 74, currentY + 5);
-  doc.text('MODALITA DI PAGAMENTO / CONTO', margin + 108, currentY + 5);
+  doc.text('MODALITA DI PAGAMENTO SELEZIONATE', margin + 108, currentY + 5);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.2);
@@ -234,7 +238,7 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   doc.text(sanitizeWinAnsi(nota.dataEmissione), margin + 38, currentY + 10.2);
   doc.text(sanitizeWinAnsi(nota.scadenzaPagamento || 'A vista'), margin + 74, currentY + 10.2);
   doc.setFontSize(7.0);
-  doc.text(doc.splitTextToSize(sanitizeWinAnsi(nota.metodoPagamento || 'Bonifico Bancario'), contentWidth - 112), margin + 108, currentY + 10.2);
+  doc.text(metodoLines, margin + 108, currentY + 10.2);
 
   if (haDatiServizioCollegato) {
     const rifY = currentY + 10.2 + Math.max(1, metodoLines.length) * 3.5 + 1.2;
@@ -443,24 +447,112 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
 
   currentY += 18;
 
-  // 6. Box Coordinate di Pagamento Bancario (IBAN)
-  const isPosteDesignato =
-    nota.contoAccredito === 'Poste Italiane' ||
-    Boolean(nota.metodoPagamento && (nota.metodoPagamento.includes('Poste') || nota.metodoPagamento.includes('C/C Postale')));
-  const isCreditAgricoleDesignato =
-    nota.contoAccredito === 'Credit Agricole' ||
-    Boolean(
-      nota.metodoPagamento &&
-        (nota.metodoPagamento.includes('Credit Agricole') ||
-          nota.metodoPagamento.includes('Agricole') ||
-          (!isPosteDesignato && nota.metodoPagamento.includes('Bonifico')))
-    );
+  // 6. Box Metodi e Coordinate di Pagamento Selezionati (stampa ESCLUSIVAMENTE i metodi scelti dall'emittente)
+  const intestatarioDefault = (info.intestatarioConti || info.denominazione || 'CROCE ORO MASSA CARRARA ODV').toUpperCase();
+  type RigaMetodoPDF = {
+    etichetta: string;
+    dettaglioCoord?: string;
+    richiedeCausale: boolean;
+  };
 
-  const causaleBonificoText = sanitizeWinAnsi(`Causale Bonifico: Saldo ${nota.numeroProgressivo} - ${nota.debitoreIntestatario}`);
+  const righeMetodi: RigaMetodoPDF[] = [];
+
+  if (Array.isArray(nota.metodiPagamentoSelezionati) && nota.metodiPagamentoSelezionati.length > 0) {
+    nota.metodiPagamentoSelezionati.forEach((m) => {
+      const partiCoord: string[] = [];
+      if (m.iban && m.iban.trim()) partiCoord.push(`IBAN: ${m.iban.trim()}`);
+      if (m.ccPostale && m.ccPostale.trim()) partiCoord.push(`C/c Postale: ${m.ccPostale.trim()}`);
+      if (m.intestatario && m.intestatario.trim() && m.intestatario.trim().toUpperCase() !== intestatarioDefault) {
+        partiCoord.push(`Intestatario: ${m.intestatario.trim()}`);
+      }
+      if (m.dettagli && m.dettagli.trim()) partiCoord.push(m.dettagli.trim());
+      const labelLower = `${m.etichetta || ''} ${m.tipo || ''}`.toLowerCase();
+      const richiedeCausale = Boolean(
+        m.iban ||
+          m.ccPostale ||
+          labelLower.includes('bonifico') ||
+          labelLower.includes('poste') ||
+          labelLower.includes('bollettino') ||
+          labelLower.includes('riba') ||
+          labelLower.includes('banc')
+      );
+      righeMetodi.push({
+        etichetta: m.etichetta || 'Metodo di pagamento',
+        dettaglioCoord: partiCoord.length > 0 ? partiCoord.join('  |  ') : undefined,
+        richiedeCausale,
+      });
+    });
+  } else {
+    // Fallback compatibilita per Note di Debito storiche: mostra SOLO il metodo effettivamente scelto
+    const metodoRaw = (nota.metodoPagamento || '').trim();
+    const metodoLower = metodoRaw.toLowerCase();
+    const isPoste =
+      nota.contoAccredito === 'Poste Italiane' ||
+      metodoLower.includes('poste') ||
+      metodoLower.includes('c/c postale') ||
+      metodoLower.includes('bollettino');
+    const isCreditAgricole =
+      !isPoste &&
+      (nota.contoAccredito === 'Credit Agricole' ||
+        metodoLower.includes('credit agricole') ||
+        metodoLower.includes('agricole') ||
+        metodoLower.includes('bonifico') ||
+        metodoLower.includes('riba'));
+
+    if (isPoste) {
+      const ibanP = nota.ibanAccredito || info.ibanPoste || 'IT40P0760113600001007035676';
+      const ccP = nota.ccPostaleAccredito || info.ccPostale || '00001007035676';
+      righeMetodi.push({
+        etichetta: metodoRaw || 'Conto Postale Poste Italiane',
+        dettaglioCoord: `IBAN: ${ibanP}  |  C/c Postale: ${ccP}`,
+        richiedeCausale: true,
+      });
+    } else if (isCreditAgricole) {
+      const ibanB = nota.ibanAccredito || info.ibanBanca || 'IT79M0623024500000046980317';
+      righeMetodi.push({
+        etichetta: metodoRaw || 'Bonifico Bancario - Credit Agricole',
+        dettaglioCoord: `IBAN: ${ibanB}`,
+        richiedeCausale: true,
+      });
+    } else if (metodoRaw) {
+      const partiCoord: string[] = [];
+      if (nota.ibanAccredito) partiCoord.push(`IBAN: ${nota.ibanAccredito}`);
+      if (nota.ccPostaleAccredito) partiCoord.push(`C/c Postale: ${nota.ccPostaleAccredito}`);
+      righeMetodi.push({
+        etichetta: metodoRaw,
+        dettaglioCoord: partiCoord.length > 0 ? partiCoord.join('  |  ') : undefined,
+        richiedeCausale: Boolean(nota.ibanAccredito || nota.ccPostaleAccredito),
+      });
+    }
+  }
+
+  const mostraCausaleBonifico = righeMetodi.some((r) => r.richiedeCausale);
+  const causaleBonificoText = sanitizeWinAnsi(`Causale Pagamento: Saldo ${nota.numeroProgressivo} - ${nota.debitoreIntestatario}`);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
-  const causaleBonificoLines = doc.splitTextToSize(causaleBonificoText, contentWidth - 8);
-  const boxCoordH = 24 + causaleBonificoLines.length * 3.8;
+  doc.setFontSize(7.0);
+  const causaleBonificoLines = mostraCausaleBonifico ? doc.splitTextToSize(causaleBonificoText, contentWidth - 8) : [];
+
+  // Pre-calcola righe wrappate per ciascun metodo selezionato
+  const blocchiMetodiRender = righeMetodi.map((r, idx) => {
+    const prefisso = righeMetodi.length > 1 ? `${idx + 1}) ` : '> ';
+    const rigaTitolo = sanitizeWinAnsi(`${prefisso}${r.etichetta}`);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.4);
+    const titoloLines = doc.splitTextToSize(rigaTitolo, contentWidth - 10);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.1);
+    const coordLines = r.dettaglioCoord ? doc.splitTextToSize(sanitizeWinAnsi(r.dettaglioCoord), contentWidth - 14) : [];
+    return { titoloLines, coordLines };
+  });
+
+  const metodiHeight = blocchiMetodiRender.reduce(
+    (sum, b) => sum + b.titoloLines.length * 3.6 + (b.coordLines.length > 0 ? b.coordLines.length * 3.4 + 0.6 : 0) + 1.8,
+    0
+  );
+  const boxCoordH = Math.max(
+    18,
+    13.5 + metodiHeight + (causaleBonificoLines.length > 0 ? causaleBonificoLines.length * 3.6 + 2.5 : 1.5)
+  );
   ensureSpace(boxCoordH + 4);
 
   doc.setFillColor(240, 253, 244);
@@ -471,50 +563,43 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.6);
   doc.setTextColor(21, 128, 61);
-  doc.text('COORDINATE BANCARIE E POSTALI PER IL PAGAMENTO (DATABASE SEDI ASSOCIATIVE)', margin + 4, currentY + 5.2);
+  doc.text(
+    righeMetodi.length > 1
+      ? 'MODALITA E COORDINATE DI PAGAMENTO SELEZIONATE'
+      : 'MODALITA E COORDINATE DI PAGAMENTO SELEZIONATA',
+    margin + 4,
+    currentY + 5.2
+  );
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.0);
   doc.setTextColor(15, 23, 42);
-  doc.text(
-    sanitizeWinAnsi(`Intestatario Ufficiale: ${(info.intestatarioConti || info.denominazione || 'CROCE ORO MASSA CARRARA ODV').toUpperCase()}`),
-    margin + 4,
-    currentY + 10.2
-  );
+  doc.text(sanitizeWinAnsi(`Intestatario Ufficiale: ${intestatarioDefault}`), margin + 4, currentY + 10.0);
 
-  // 1) Credit Agricole
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.4);
-  if (isCreditAgricoleDesignato) {
+  let yMet = currentY + 14.8;
+  blocchiMetodiRender.forEach((b) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.4);
     doc.setTextColor(22, 101, 52);
-    doc.text('> 1) Conto Credit Agricole [CONTO INDICATO]:', margin + 4, currentY + 15.2);
-  } else {
-    doc.setTextColor(29, 26, 96);
-    doc.text('1) Conto Bancario Credit Agricole:', margin + 4, currentY + 15.2);
-  }
-  doc.setFont('helvetica', isCreditAgricoleDesignato ? 'bold' : 'normal');
-  doc.text(sanitizeWinAnsi(`IBAN: ${info.ibanBanca || 'IT79M0623024500000046980317'}`), margin + 72, currentY + 15.2);
+    doc.text(b.titoloLines, margin + 4, yMet);
+    yMet += b.titoloLines.length * 3.6;
 
-  // 2) Poste Italiane
-  doc.setFont('helvetica', 'bold');
-  if (isPosteDesignato) {
+    if (b.coordLines.length > 0) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.1);
+      doc.setTextColor(29, 26, 96);
+      doc.text(b.coordLines, margin + 8, yMet + 0.3);
+      yMet += b.coordLines.length * 3.4 + 0.6;
+    }
+    yMet += 1.8;
+  });
+
+  if (causaleBonificoLines.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.0);
     doc.setTextColor(180, 83, 9);
-    doc.text('> 2) Conto Poste Italiane [CONTO INDICATO]:', margin + 4, currentY + 20.0);
-  } else {
-    doc.setTextColor(29, 26, 96);
-    doc.text('2) Conto Postale Poste Italiane:', margin + 4, currentY + 20.0);
+    doc.text(causaleBonificoLines, margin + 4, yMet + 0.6);
   }
-  doc.setFont('helvetica', isPosteDesignato ? 'bold' : 'normal');
-  doc.text(
-    sanitizeWinAnsi(`IBAN: ${info.ibanPoste || 'IT40P0760113600001007035676'} (C/c: ${info.ccPostale || '00001007035676'})`),
-    margin + 72,
-    currentY + 20.0
-  );
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.0);
-  doc.setTextColor(180, 83, 9);
-  doc.text(causaleBonificoLines, margin + 4, currentY + 24.8);
 
   currentY += boxCoordH + 4;
 

@@ -89,6 +89,14 @@ import {
   salvaSegnalazioniGuastiMezzi
 } from '../../utils/guastiMezziStore';
 import { realtime } from '../../services/realtime';
+import {
+  isUtenteAdminOTesoriere,
+  loadRichiesteModificaDocumenti,
+  saveRichiesteModificaDocumenti,
+  RICHIESTE_MODIFICA_DOC_EVENT,
+  RichiestaModificaDocumento,
+  AzioneRichiestaDocumento
+} from '../../utils/richiesteModificaDocumentiStore';
 
 export const ARTICOLI_MAGAZZINO_MEZZI_DEFAULT: ArticoloMagazzinoMezzi[] = [];
 
@@ -105,6 +113,7 @@ interface SezioneMezziProps {
   onAggiornaSedi?: (sedi: SedeAssociativaCompleta[]) => void;
   operatoreCorrente?: string;
   isAdmin?: boolean;
+  isTesoriere?: boolean;
   puoModificareRegolaScadenze?: boolean;
   caricaConsiglioDirettivo?: string;
   volontari?: Array<{
@@ -142,6 +151,7 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   onAggiornaSedi,
   operatoreCorrente = 'Amministratore',
   isAdmin = true,
+  isTesoriere = false,
   puoModificareRegolaScadenze,
   caricaConsiglioDirettivo,
   volontari = [],
@@ -162,6 +172,8 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   );
   const canEditRegolaNotificaScadenze =
     puoModificareRegolaScadenze !== undefined ? puoModificareRegolaScadenze : (isAdmin || haCaricaDirettivo);
+  const puoGestireFattureAutonomamente =
+    isUtenteAdminOTesoriere(Boolean(isAdmin), undefined, caricaConsiglioDirettivo) || Boolean(isTesoriere);
 
   // Lista sicura di tutte le sezioni associative territoriali (fallback completo se sedi non ancora caricate)
   const listaSedi = (sedi && sedi.length > 0) ? sedi : SEDI_ASSOCIATIVE_INIZIALI;
@@ -734,8 +746,29 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   const [sedeTargetMultipla, setSedeTargetMultipla] = useState<string>(sedi[0]?.nome || 'Massa (Le Jare)');
   const [mezziSelezionatiMultipli, setMezziSelezionatiMultipli] = useState<string[]>([]);
 
-  // Modale Nuovo Intervento Manutenzione
+  // Modale Nuovo / Modifica Intervento Manutenzione & Gestione Fatture Tagliandi
   const [modaleNuovaManutenzioneAperta, setModaleNuovaManutenzioneAperta] = useState(false);
+  const [manutenzioneInModifica, setManutenzioneInModifica] = useState<InterventoManutenzione | null>(null);
+  const [manutenzioneDaEliminare, setManutenzioneDaEliminare] = useState<InterventoManutenzione | null>(null);
+  const [selectedManutIds, setSelectedManutIds] = useState<string[]>([]);
+  const [richiesteFatture, setRichiesteFatture] = useState<RichiestaModificaDocumento[]>(() =>
+    loadRichiesteModificaDocumenti().filter((r) => r.ambito === 'mezzi')
+  );
+  const [modaleRichiestaFatturaAperta, setModaleRichiestaFatturaAperta] = useState(false);
+  const [richiestaFatturaAzione, setRichiestaFatturaAzione] = useState<AzioneRichiestaDocumento>('modifica');
+  const [richiestaFatturaTargetIds, setRichiestaFatturaTargetIds] = useState<string[]>([]);
+  const [richiestaFatturaMotivazione, setRichiestaFatturaMotivazione] = useState('');
+  const [richiestaFatturaDettagli, setRichiestaFatturaDettagli] = useState('');
+  const [noteDecisioneMap, setNoteDecisioneMap] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const syncRichieste = () => {
+      setRichiesteFatture(loadRichiesteModificaDocumenti().filter((r) => r.ambito === 'mezzi'));
+    };
+    window.addEventListener(RICHIESTE_MODIFICA_DOC_EVENT, syncRichieste);
+    return () => window.removeEventListener(RICHIESTE_MODIFICA_DOC_EVENT, syncRichieste);
+  }, []);
+
   const [formManutMezzoSigla, setFormManutMezzoSigla] = useState('T4606');
   const [formManutTipo, setFormManutTipo] = useState<InterventoManutenzione['tipoIntervento']>('Tagliando Ordinario');
   const [formManutData, setFormManutData] = useState(() => formatISODateItaly());
@@ -1027,7 +1060,128 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
     setMezzoInModifica(null);
   };
 
-  // Salva Manutenzione
+  const apriModificaManutenzione = (man: InterventoManutenzione) => {
+    setManutenzioneInModifica(man);
+    setFormManutMezzoSigla(man.mezzoSigla);
+    setFormManutTipo(man.tipoIntervento);
+    setFormManutData(man.dataIntervento);
+    setFormManutKm(man.chilometraggioAlTagliando);
+    setFormManutInSede(Boolean(man.eseguitaInSede));
+    setFormManutSede(man.sedeEsecuzione || sedi[0]?.nome || 'Sede Operativa H24 & Autoparco Massa (Le Jare)');
+    setFormManutOfficina(man.officinaEsecutrice || '');
+    setFormManutCosto(man.costoTotale || 0);
+    setFormManutDescrizione(man.descrizione || '');
+    setFormManutFattura(man.fatturaNumero || '');
+    setFormManutRicambi(man.ricambiUtilizzati ? [...man.ricambiUtilizzati] : []);
+    setParteSelezionataId('');
+    setQuantitaParteDaUsare(1);
+    setModaleNuovaManutenzioneAperta(true);
+  };
+
+  const eliminaManutenzioniAutonomamente = (ids: string[]) => {
+    if (!puoGestireFattureAutonomamente || ids.length === 0) return;
+    const idSet = new Set(ids);
+    const rimosse = manutenzioni.filter((m) => idSet.has(m.id));
+    onAggiornaManutenzioni(manutenzioni.filter((m) => !idSet.has(m.id)));
+    setSelectedManutIds((prev) => prev.filter((id) => !idSet.has(id)));
+    setManutenzioneDaEliminare(null);
+    onNotificaRadio?.(
+      `🗑️ FATTURE TAGLIANDI: ${operatoreCorrente} ha rimosso ${rimosse.length} intervento/fattura (${rimosse.map((r) => `${r.mezzoSigla} ${r.fatturaNumero || r.dataIntervento}`).join(', ')}).`,
+      'sistema'
+    );
+    avvisa(`✓ ${rimosse.length} intervento/fattura tagliando rimosso con successo.`);
+  };
+
+  const apriModaleRichiestaFatture = (azione: AzioneRichiestaDocumento, targetIds: string[]) => {
+    if (targetIds.length === 0) return;
+    setRichiestaFatturaAzione(azione);
+    setRichiestaFatturaTargetIds(targetIds);
+    setRichiestaFatturaMotivazione('');
+    setRichiestaFatturaDettagli('');
+    setModaleRichiestaFatturaAperta(true);
+  };
+
+  const inviaRichiestaModificaFatture = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!richiestaFatturaMotivazione.trim() || richiestaFatturaTargetIds.length === 0) return;
+    const targets = manutenzioni.filter((m) => richiestaFatturaTargetIds.includes(m.id));
+    if (targets.length === 0) return;
+
+    const nuovaRichiesta: RichiestaModificaDocumento = {
+      id: `req-mezzi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ambito: 'mezzi',
+      tipoDocumento: 'fattura_tagliando',
+      azione: richiestaFatturaAzione,
+      elementi: targets.map((m) => ({
+        id: m.id,
+        codice: m.fatturaNumero || `${m.mezzoSigla} (${m.dataIntervento})`,
+        descrizione: `${m.mezzoSigla} • ${m.tipoIntervento} • ${m.officinaEsecutrice}`,
+        importo: m.costoTotale,
+        dettagli: `Data: ${m.dataIntervento} • Km: ${m.chilometraggioAlTagliando} • Fattura: ${m.fatturaNumero || 'N.D.'}`,
+      })),
+      motivazione: richiestaFatturaMotivazione.trim(),
+      dettagliModificaRichiesta: richiestaFatturaDettagli.trim() || undefined,
+      richiedenteNome: operatoreCorrente || 'Operatore Mezzi',
+      dataRichiesta: formatDateTimeItaly(),
+      createdAt: Date.now(),
+      stato: 'in_attesa',
+    };
+
+    const tutte = [nuovaRichiesta, ...loadRichiesteModificaDocumenti()];
+    const salvate = saveRichiesteModificaDocumenti(tutte);
+    realtime.syncRichiesteModificaDocumenti(salvate, Date.now());
+    setRichiesteFatture(salvate.filter((r) => r.ambito === 'mezzi'));
+    setModaleRichiestaFatturaAperta(false);
+    setSelectedManutIds([]);
+
+    const azioneLabel = richiestaFatturaAzione === 'rimozione' ? 'RIMOZIONE' : 'MODIFICA';
+    onNotificaRadio?.(
+      `📩 RICHIESTA ${azioneLabel} FATTURA TAGLIANDO da ${operatoreCorrente} per Amministratore / Tesoriere (${targets.length} voce/i).`,
+      'sistema'
+    );
+    inviaNotificaModificaAdmin(
+      'mezzi',
+      `Richiesta ${azioneLabel} fattura tagliando (da approvare da Admin/Tesoriere)`,
+      `${operatoreCorrente} richiede la ${azioneLabel.toLowerCase()} di ${targets.length} fattura/e tagliando (${targets.map((t) => `${t.mezzoSigla} ${t.fatturaNumero || t.dataIntervento}`).join(', ')}). Motivazione: ${richiestaFatturaMotivazione.trim()}${richiestaFatturaDettagli.trim() ? ` — Dettagli: ${richiestaFatturaDettagli.trim()}` : ''}`,
+      operatoreCorrente
+    );
+    avvisa('✓ Richiesta inviata ad Amministratore e Tesoriere per approvazione.');
+  };
+
+  const gestisciDecisioneRichiestaFattura = (req: RichiestaModificaDocumento, decisione: 'approvata' | 'rifiutata') => {
+    if (!puoGestireFattureAutonomamente) return;
+    const nota = (noteDecisioneMap[req.id] || '').trim();
+    const tutte = loadRichiesteModificaDocumenti().map((r) =>
+      r.id === req.id
+        ? {
+            ...r,
+            stato: decisione,
+            gestitaDa: operatoreCorrente || 'Amministratore / Tesoriere',
+            dataGestione: formatDateTimeItaly(),
+            noteDecisione: nota || undefined,
+          }
+        : r
+    );
+    const salvate = saveRichiesteModificaDocumenti(tutte);
+    realtime.syncRichiesteModificaDocumenti(salvate, Date.now());
+    setRichiesteFatture(salvate.filter((r) => r.ambito === 'mezzi'));
+
+    if (decisione === 'approvata' && req.azione === 'rimozione') {
+      const idSet = new Set(req.elementi.map((e) => e.id));
+      onAggiornaManutenzioni(manutenzioni.filter((m) => !idSet.has(m.id)));
+      avvisa(`✓ Richiesta approvata: rimosse ${req.elementi.length} fatture tagliando.`);
+    } else if (decisione === 'approvata' && req.azione === 'modifica') {
+      const prima = manutenzioni.find((m) => m.id === req.elementi[0]?.id);
+      if (prima) {
+        apriModificaManutenzione(prima);
+      }
+      avvisa('✓ Richiesta approvata: applica le modifiche alla fattura selezionata.');
+    } else {
+      avvisa('Richiesta rifiutata e registrata nello storico.');
+    }
+  };
+
+  // Salva Manutenzione (Nuova o Modifica autonoma Admin/Tesoriere)
   const handleSalvaManutenzione = (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -1041,11 +1195,41 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
       const summaryRicambi = formManutRicambi
         .map((r) => `${r.quantita} ${r.unitaMisura} ${r.articoloNome} (${r.articoloCodice})`)
         .join(', ');
-      if (!descCompleta.includes('[Ricambi usati:')) {
+      if (!descCompleta.includes('[Ricambi usati:') && !descCompleta.includes('[Ricambi magazzino usati:')) {
         descCompleta = descCompleta
           ? `${descCompleta}\n[Ricambi magazzino usati: ${summaryRicambi}]`
           : `Ricambi magazzino usati: ${summaryRicambi}`;
       }
+    }
+
+    if (manutenzioneInModifica) {
+      if (!puoGestireFattureAutonomamente) {
+        avvisa('⛔ Solo Amministratore o Tesoriere possono modificare direttamente una fattura di tagliando.');
+        return;
+      }
+      const aggiornata: InterventoManutenzione = {
+        ...manutenzioneInModifica,
+        mezzoSigla: formManutMezzoSigla,
+        dataIntervento: formManutData,
+        tipoIntervento: formManutTipo,
+        chilometraggioAlTagliando: Number(formManutKm),
+        officinaEsecutrice: esecutoreEffettivo,
+        costoTotale: Number(formManutCosto),
+        descrizione: descCompleta,
+        fatturaNumero: formManutInSede ? (formManutFattura || 'INTERNO-ODV') : formManutFattura,
+        eseguitaInSede: formManutInSede,
+        sedeEsecuzione: formManutInSede ? formManutSede : undefined,
+        ricambiUtilizzati: formManutRicambi.length > 0 ? formManutRicambi : undefined,
+      };
+      onAggiornaManutenzioni(manutenzioni.map((m) => (m.id === manutenzioneInModifica.id ? aggiornata : m)));
+      setModaleNuovaManutenzioneAperta(false);
+      setManutenzioneInModifica(null);
+      onNotificaRadio?.(
+        `✏️ FATTURA TAGLIANDO MODIFICATA: ${operatoreCorrente} ha aggiornato ${aggiornata.mezzoSigla} (${aggiornata.fatturaNumero || aggiornata.dataIntervento} • € ${aggiornata.costoTotale.toFixed(2)}).`,
+        'sistema'
+      );
+      avvisa(`✓ Intervento/fattura tagliando per ${aggiornata.mezzoSigla} modificato con successo.`);
+      return;
     }
 
     const nuova: InterventoManutenzione = {
@@ -1640,6 +1824,7 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setManutenzioneInModifica(null);
                   setFormManutMezzoSigla(mezzi[0]?.sigla || 'T4606');
                   setFormManutTipo('Tagliando Ordinario');
                   setFormManutData(formatISODateItaly());
@@ -2012,24 +2197,207 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
             })()}
           </div>
 
+          {/* Richieste di Modifica / Rimozione Fatture Tagliandi (Admin / Tesoriere vs Operatori Mezzi) */}
+          {(() => {
+            const pendenti = richiesteFatture.filter((r) => r.stato === 'in_attesa');
+            const recenti = richiesteFatture.filter((r) => r.stato !== 'in_attesa').slice(0, 4);
+            if (pendenti.length === 0 && recenti.length === 0) return null;
+            return (
+              <div className="bg-slate-900/90 p-4 rounded-2xl border border-amber-500/40 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-400" />
+                    <h4 className="text-xs font-black text-white uppercase tracking-wide">
+                      Richieste Modifica / Rimozione Fatture Tagliandi ({pendenti.length} in attesa)
+                    </h4>
+                  </div>
+                  <span className="text-[10px] font-bold text-slate-400">
+                    {puoGestireFattureAutonomamente
+                      ? 'Amministratore / Tesoriere: puoi approvare, attuare o rifiutare le richieste'
+                      : 'Esito valutato da Amministratore o Tesoriere'}
+                  </span>
+                </div>
+
+                {pendenti.length > 0 && (
+                  <div className="space-y-2">
+                    {pendenti.map((req) => (
+                      <div key={req.id} className="p-3 rounded-xl bg-slate-950 border border-amber-500/30 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
+                              req.azione === 'rimozione'
+                                ? 'bg-rose-950/70 text-rose-300 border-rose-700'
+                                : 'bg-blue-950/70 text-blue-300 border-blue-700'
+                            }`}>
+                              Richiesta {req.azione === 'rimozione' ? 'Rimozione' : 'Modifica'}
+                            </span>
+                            <span className="font-bold text-white">{req.richiedenteNome}</span>
+                            <span className="text-[10px] text-slate-400">{req.dataRichiesta}</span>
+                          </div>
+                          <span className="text-[10px] font-mono text-amber-300 font-bold">
+                            {req.elementi.length} fattura/e coinvolte
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {req.elementi.map((el) => (
+                            <span key={el.id} className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200 font-mono">
+                              {el.codice || el.id} — {el.descrizione}{typeof el.importo === 'number' ? ` (€ ${el.importo.toFixed(2)})` : ''}
+                            </span>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-slate-300">
+                          <strong className="text-slate-400">Motivazione:</strong> {req.motivazione}
+                          {req.dettagliModificaRichiesta && (
+                            <>
+                              {' • '}
+                              <strong className="text-slate-400">Dettagli modifica:</strong> {req.dettagliModificaRichiesta}
+                            </>
+                          )}
+                        </p>
+                        {puoGestireFattureAutonomamente && (
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                            <input
+                              type="text"
+                              value={noteDecisioneMap[req.id] || ''}
+                              onChange={(e) => setNoteDecisioneMap((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                              placeholder="Note decisione (opzionale)..."
+                              className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => gestisciDecisioneRichiestaFattura(req, 'approvata')}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] uppercase cursor-pointer"
+                            >
+                              ✓ Approva e Attua
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => gestisciDecisioneRichiestaFattura(req, 'rifiutata')}
+                              className="px-3 py-1.5 rounded-lg bg-rose-700/80 hover:bg-rose-600 text-white font-bold text-[11px] uppercase cursor-pointer"
+                            >
+                              ✕ Rifiuta
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {recenti.length > 0 && (
+                  <div className="pt-2 border-t border-slate-800 space-y-1">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Ultime richieste gestite</div>
+                    {recenti.map((req) => (
+                      <div key={req.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 bg-slate-950/60 px-2.5 py-1.5 rounded-lg">
+                        <span>
+                          <strong className={req.stato === 'approvata' ? 'text-emerald-400' : 'text-rose-400'}>
+                            {req.stato === 'approvata' ? 'APPROVATA' : 'RIFIUTATA'}
+                          </strong>
+                          {' • '}{req.azione.toUpperCase()} ({req.elementi.length} fatt.) • {req.richiedenteNome}
+                        </span>
+                        <span className="text-[10px]">
+                          Gestita da {req.gestitaDa || 'Admin/Tesoriere'} ({req.dataGestione || req.dataRichiesta})
+                          {req.noteDecisione ? ` — ${req.noteDecisione}` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Barra selezione multipla fatture tagliandi */}
+          {selectedManutIds.length > 0 && (
+            <div className="bg-slate-900 border border-amber-500/40 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-amber-300">
+                {selectedManutIds.length} fattura/e tagliandi selezionata/e
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {puoGestireFattureAutonomamente ? (
+                  <button
+                    type="button"
+                    onClick={() => eliminaManutenzioniAutonomamente(selectedManutIds)}
+                    className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] uppercase flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Rimuovi Selezionate</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => apriModaleRichiestaFatture('modifica', selectedManutIds)}
+                      className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] uppercase flex items-center gap-1 cursor-pointer"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                      <span>Chiedi Modifica ({selectedManutIds.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => apriModaleRichiestaFatture('rimozione', selectedManutIds)}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] uppercase flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Chiedi Rimozione ({selectedManutIds.length})</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedManutIds([])}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[11px] cursor-pointer"
+                >
+                  Deseleziona
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Tabella Manutenzioni */}
           <div className="bg-slate-950 rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-900/90 text-slate-400 uppercase text-[10px] font-black border-b border-slate-800">
+                    <th className="py-3 px-3 w-8 text-center">
+                      <input
+                        type="checkbox"
+                        checked={manutenzioni.length > 0 && selectedManutIds.length === manutenzioni.length}
+                        onChange={(e) => {
+                          if (e.target.checked) setSelectedManutIds(manutenzioni.map((m) => m.id));
+                          else setSelectedManutIds([]);
+                        }}
+                        className="rounded border-slate-600 bg-slate-950 text-amber-500 cursor-pointer"
+                        title="Seleziona tutte le fatture tagliandi"
+                      />
+                    </th>
                     <th className="py-3 px-4">Mezzo</th>
                     <th className="py-3 px-4">Data & Km</th>
                     <th className="py-3 px-4">Tipologia Intervento</th>
                     <th className="py-3 px-4">Officina Esecutrice</th>
                     <th className="py-3 px-4">Descrizione Lavori</th>
                     <th className="py-3 px-4 font-mono">Costo (€)</th>
-                    <th className="py-3 px-4 text-right">Fattura</th>
+                    <th className="py-3 px-4">Fattura</th>
+                    <th className="py-3 px-4 text-right">Azioni</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {manutenzioni.map((man) => (
-                    <tr key={man.id} className="hover:bg-slate-900/50 transition-colors">
+                  {manutenzioni.map((man) => {
+                    const checked = selectedManutIds.includes(man.id);
+                    return (
+                    <tr key={man.id} className={`hover:bg-slate-900/50 transition-colors ${checked ? 'bg-amber-950/20' : ''}`}>
+                      <td className="py-3 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) setSelectedManutIds((prev) => Array.from(new Set([...prev, man.id])));
+                            else setSelectedManutIds((prev) => prev.filter((id) => id !== man.id));
+                          }}
+                          className="rounded border-slate-600 bg-slate-950 text-amber-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3 px-4">
                         <span className="font-mono font-black text-amber-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-700">
                           {man.mezzoSigla}
@@ -2072,11 +2440,55 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                       <td className="py-3 px-4 font-mono font-black text-amber-400 text-sm">
                         € {man.costoTotale.toFixed(2)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-slate-400">
+                      <td className="py-3 px-4 font-mono text-slate-400">
                         {man.fatturaNumero || 'Ricevuta'}
                       </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {puoGestireFattureAutonomamente ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => apriModificaManutenzione(man)}
+                                className="p-1.5 rounded-lg bg-blue-950/70 hover:bg-blue-900 text-blue-300 border border-blue-800/60 cursor-pointer"
+                                title="Modifica fattura / intervento tagliando (Admin / Tesoriere)"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setManutenzioneDaEliminare(man)}
+                                className="p-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/60 cursor-pointer"
+                                title="Rimuovi fattura / intervento tagliando (Admin / Tesoriere)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => apriModaleRichiestaFatture('modifica', [man.id])}
+                                className="px-2 py-1 rounded-lg bg-blue-950/70 hover:bg-blue-900 text-blue-300 border border-blue-800/60 text-[10px] font-bold cursor-pointer"
+                                title="Richiedi modifica ad Amministratore o Tesoriere"
+                              >
+                                Chiedi Modifica
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => apriModaleRichiestaFatture('rimozione', [man.id])}
+                                className="px-2 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/60 text-[10px] font-bold cursor-pointer"
+                                title="Richiedi rimozione ad Amministratore o Tesoriere"
+                              >
+                                Chiedi Rimozione
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
                     </tr>
-                  ))}
+                  );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -3222,12 +3634,15 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
               <div className="flex items-center gap-2">
                 <Wrench className="w-5 h-5 text-amber-400" />
                 <h3 className="text-base font-black text-white uppercase tracking-wide">
-                  Registra Intervento Manutenzione
+                  {manutenzioneInModifica ? 'Modifica Fattura / Intervento Manutenzione' : 'Registra Intervento Manutenzione'}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setModaleNuovaManutenzioneAperta(false)}
+                onClick={() => {
+                  setModaleNuovaManutenzioneAperta(false);
+                  setManutenzioneInModifica(null);
+                }}
                 className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -3677,7 +4092,10 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setModaleNuovaManutenzioneAperta(false)}
+                  onClick={() => {
+                    setModaleNuovaManutenzioneAperta(false);
+                    setManutenzioneInModifica(null);
+                  }}
                   className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
                 >
                   Annulla
@@ -3687,7 +4105,99 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                   className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Salva Manutenzione</span>
+                  <span>{manutenzioneInModifica ? 'Salva Modifiche' : 'Salva Manutenzione'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE CONFERMA ELIMINAZIONE FATTURA TAGLIANDO (ADMIN / TESORIERE) */}
+      {manutenzioneDaEliminare && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-slate-900 border-2 border-rose-500/60 rounded-3xl max-w-md w-full p-5 shadow-2xl space-y-4 text-xs text-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-black text-white uppercase">Conferma Rimozione Fattura Tagliando</h3>
+              <button type="button" onClick={() => setManutenzioneDaEliminare(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-slate-300">
+              Vuoi rimuovere definitivamente l&apos;intervento/fattura <strong className="text-amber-300">{manutenzioneDaEliminare.mezzoSigla}</strong> ({manutenzioneDaEliminare.fatturaNumero || manutenzioneDaEliminare.dataIntervento} • € {manutenzioneDaEliminare.costoTotale.toFixed(2)})?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setManutenzioneDaEliminare(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={() => eliminaManutenzioniAutonomamente([manutenzioneDaEliminare.id])}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black uppercase cursor-pointer"
+              >
+                Rimuovi Fattura
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE RICHIESTA MODIFICA / RIMOZIONE FATTURA TAGLIANDO (OPERATORI MEZZI -> ADMIN / TESORIERE) */}
+      {modaleRichiestaFatturaAperta && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-slate-900 border-2 border-amber-500/60 rounded-3xl max-w-lg w-full p-5 shadow-2xl space-y-4 text-xs text-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-black text-white uppercase">
+                Richiedi {richiestaFatturaAzione === 'rimozione' ? 'Rimozione' : 'Modifica'} Fattura Tagliando ({richiestaFatturaTargetIds.length})
+              </h3>
+              <button type="button" onClick={() => setModaleRichiestaFatturaAperta(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              La richiesta verrà inoltrata all&apos;<strong className="text-white">Amministratore</strong> e al <strong className="text-white">Tesoriere</strong>, che decideranno se attuare o meno la {richiestaFatturaAzione === 'rimozione' ? 'rimozione' : 'modifica'}.
+            </p>
+            <form onSubmit={inviaRichiestaModificaFatture} className="space-y-3">
+              <div>
+                <label className="block text-slate-300 font-bold mb-1">Motivazione richiesta *</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={richiestaFatturaMotivazione}
+                  onChange={(e) => setRichiestaFatturaMotivazione(e.target.value)}
+                  placeholder="Spiega il motivo della richiesta..."
+                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                />
+              </div>
+              {richiestaFatturaAzione === 'modifica' && (
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">Dettagli modifiche desiderate</label>
+                  <textarea
+                    rows={2}
+                    value={richiestaFatturaDettagli}
+                    onChange={(e) => setRichiestaFatturaDettagli(e.target.value)}
+                    placeholder="Indica importo corretto, numero fattura, data o descrizione..."
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                  />
+                </div>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModaleRichiestaFatturaAperta(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase cursor-pointer"
+                >
+                  Invia Richiesta ad Admin / Tesoriere
                 </button>
               </div>
             </form>

@@ -32,6 +32,12 @@ import {
   isVolontarioAdminOPresidente,
   utenteHaAccessoAMacroCategoria,
 } from '../../utils/impostazioniMacroCategorieStore';
+import {
+  DEFAULT_LISTA_ANIMALI,
+  saveListaAnimali,
+  useListaAnimali,
+} from '../../utils/animaliStore';
+import { realtime } from '../../services/realtime';
 
 interface SezioneImpostazioniMacroCategoriaProps {
   macroId: MacroCategoriaId;
@@ -65,11 +71,23 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
   onChiudi,
   onApriBackupCategoria,
 }) => {
-  const [tabAttiva, setTabAttiva] = useState<'tutte' | TipoVoceImpostazioneMacro | 'deleghe'>('tutte');
+  const [tabAttiva, setTabAttiva] = useState<'tutte' | TipoVoceImpostazioneMacro | 'deleghe' | 'animali'>('tutte');
   const [ricerca, setRicerca] = useState('');
   const [ricercaDelegati, setRicercaDelegati] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confermaEliminaId, setConfermaEliminaId] = useState<string | null>(null);
+
+  // Gestione Lista Animali di Sistema (solo macrocategoria Centrale Operativa)
+  const listaAnimali = useListaAnimali();
+  const [nuovoAnimaleInput, setNuovoAnimaleInput] = useState('');
+  const [animaleEditIndex, setAnimaleEditIndex] = useState<number | null>(null);
+  const [animaleEditValore, setAnimaleEditValore] = useState('');
+
+  const salvaListaAnimaliAggiornata = (prossimaLista: string[], msg: string) => {
+    const saved = saveListaAnimali(prossimaLista);
+    realtime.syncListaAnimali(saved.lista, saved.updatedAt);
+    mostraFeedback(msg);
+  };
 
   // Stato modale Creazione / Modifica Voce
   const [editorAperto, setEditorAperto] = useState(false);
@@ -81,6 +99,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
   const [formAttiva, setFormAttiva] = useState(true);
   const [formCanali, setFormCanali] = useState<CanaleNotificaMacro[]>(['in_app']);
   const [formDestinatari, setFormDestinatari] = useState('');
+  const [formSoloAdminOPresidente, setFormSoloAdminOPresidente] = useState(false);
   const [formErrore, setFormErrore] = useState<string | null>(null);
 
   const vociMacro = useMemo<VoceImpostazioneMacro[]>(
@@ -135,7 +154,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
   const vociFiltrate = useMemo(() => {
     const q = ricerca.trim().toLowerCase();
     return vociMacro.filter((v) => {
-      if (tabAttiva !== 'tutte' && tabAttiva !== 'deleghe' && v.tipo !== tabAttiva) return false;
+      if (tabAttiva !== 'tutte' && tabAttiva !== 'deleghe' && tabAttiva !== 'animali' && v.tipo !== tabAttiva) return false;
       if (!q) return true;
       return (
         v.titolo.toLowerCase().includes(q) ||
@@ -167,11 +186,16 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
     setFormAttiva(true);
     setFormCanali(['in_app', 'push']);
     setFormDestinatari('');
+    setFormSoloAdminOPresidente(false);
     setFormErrore(null);
     setEditorAperto(true);
   };
 
   const apriModificaVoce = (voce: VoceImpostazioneMacro) => {
+    if (voce.soloAdminOPresidente && !canManageDelegations) {
+      mostraFeedback('Questa regola/notifica è modificabile esclusivamente da Amministratore o Presidente.');
+      return;
+    }
     setEditingId(voce.id);
     setFormTipo(voce.tipo);
     setFormTitolo(voce.titolo);
@@ -180,6 +204,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
     setFormAttiva(voce.attiva);
     setFormCanali(voce.canaliNotifica && voce.canaliNotifica.length > 0 ? voce.canaliNotifica : ['in_app']);
     setFormDestinatari(voce.destinatari || '');
+    setFormSoloAdminOPresidente(Boolean(voce.soloAdminOPresidente));
     setFormErrore(null);
     setEditorAperto(true);
   };
@@ -202,6 +227,10 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
     }
 
     const existing = editingId ? vociMacro.find((v) => v.id === editingId) : undefined;
+    if (existing?.soloAdminOPresidente && !canManageDelegations) {
+      setFormErrore('Questa voce è riservata e modificabile solo da Amministratore o Presidente.');
+      return;
+    }
     const now = Date.now();
     const voceSalvata: VoceImpostazioneMacro = {
       id: existing?.id || `imp-${macroId}-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -219,6 +248,13 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
         : {}),
       ...(existing?.chiaveSistema ? { chiaveSistema: existing.chiaveSistema } : {}),
       ...(existing?.predefinita ? { predefinita: true } : {}),
+      ...(canManageDelegations
+        ? formSoloAdminOPresidente
+          ? { soloAdminOPresidente: true }
+          : {}
+        : existing?.soloAdminOPresidente
+        ? { soloAdminOPresidente: true }
+        : {}),
       creataDa: existing?.creataDa || operatoreNome,
       modificataDa: operatoreNome,
       updatedAt: now,
@@ -249,6 +285,10 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
   };
 
   const handleToggleAttiva = (voce: VoceImpostazioneMacro) => {
+    if (voce.soloAdminOPresidente && !canManageDelegations) {
+      mostraFeedback('Questa regola/notifica è modificabile esclusivamente da Amministratore o Presidente.');
+      return;
+    }
     const now = Date.now();
     const aggiornata: VoceImpostazioneMacro = {
       ...voce,
@@ -274,8 +314,17 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
   };
 
   const handleEliminaVoce = (voce: VoceImpostazioneMacro) => {
+    if (voce.soloAdminOPresidente && !canManageDelegations) {
+      mostraFeedback('Questa regola/notifica è modificabile/eliminabile esclusivamente da Amministratore o Presidente.');
+      setConfermaEliminaId(null);
+      return;
+    }
     const now = Date.now();
     const nextList = vociMacro.filter((v) => v.id !== voce.id);
+    const prevEliminate = Array.isArray(store.vociSistemaEliminate) ? store.vociSistemaEliminate : [];
+    const nextEliminate = voce.predefinita
+      ? Array.from(new Set([...prevEliminate, voce.id]))
+      : prevEliminate;
     onSaveStore(
       {
         ...store,
@@ -283,6 +332,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
           ...store.vociPerMacro,
           [macroId]: nextList,
         },
+        vociSistemaEliminate: nextEliminate,
         updatedAt: now,
       },
       `Eliminata voce "${voce.titolo}" da Impostazioni ${macroTitolo}`
@@ -299,6 +349,8 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
       mostraFeedback('Tutte le impostazioni, regole e notifiche predefinite di questa categoria sono già presenti.');
       return;
     }
+    const restoredIds = new Set(mancanti.map((m) => m.id));
+    const nextEliminate = (store.vociSistemaEliminate || []).filter((id) => !restoredIds.has(id));
     const now = Date.now();
     onSaveStore(
       {
@@ -307,6 +359,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
           ...store.vociPerMacro,
           [macroId]: [...vociMacro, ...mancanti],
         },
+        vociSistemaEliminate: nextEliminate,
         updatedAt: now,
       },
       `Ripristinate ${mancanti.length} voci predefinite in Impostazioni ${macroTitolo}`
@@ -485,6 +538,21 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
               <span>Notifiche ({conteggi.notifiche})</span>
             </button>
 
+            {macroId === 'centrale' && (
+              <button
+                type="button"
+                onClick={() => setTabAttiva('animali')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase inline-flex items-center gap-1.5 transition-all cursor-pointer border ${
+                  tabAttiva === 'animali'
+                    ? 'bg-amber-400 text-slate-950 border-amber-300 shadow'
+                    : 'bg-slate-950 text-amber-300 border-amber-500/40 hover:border-amber-400'
+                }`}
+              >
+                <span>🐾</span>
+                <span>Lista Animali ({listaAnimali.length})</span>
+              </button>
+            )}
+
             {canManageDelegations && (
               <button
                 type="button"
@@ -501,7 +569,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
             )}
           </div>
 
-          {tabAttiva !== 'deleghe' && (
+          {tabAttiva !== 'deleghe' && tabAttiva !== 'animali' && (
             <div className="relative w-full sm:w-64">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -524,8 +592,145 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
         </div>
       )}
 
-      {/* CONTENUTO TAB: DELEGHE ACCESSO (SOLO AMMINISTRATORE E PRESIDENTE) */}
-      {tabAttiva === 'deleghe' && canManageDelegations ? (
+      {/* CONTENUTO TAB: LISTA ANIMALI DI SISTEMA (SOLO CENTRALE OPERATIVA) */}
+      {tabAttiva === 'animali' && macroId === 'centrale' ? (
+        <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div>
+              <h3 className="text-sm font-black uppercase text-amber-300 flex items-center gap-2">
+                <span>🐾</span>
+                <span>Lista Animali Presenti a Sistema ({listaAnimali.length})</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Gestisci il catalogo degli animali selezionabili nei menù a tendina della Centrale Operativa (anche per servizi multi-animale). Le modifiche vengono sincronizzate in cloud su tutti i dispositivi.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => salvaListaAnimaliAggiornata([...DEFAULT_LISTA_ANIMALI], 'Lista animali predefinita ripristinata.')}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Ripristina Lista Predefinita</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = nuovoAnimaleInput.trim();
+              if (!clean) return;
+              if (listaAnimali.some((a) => a.toLowerCase() === clean.toLowerCase())) {
+                mostraFeedback(`"${clean}" è già presente nella lista animali.`);
+                return;
+              }
+              const senzaAltro = listaAnimali.filter((a) => a.toLowerCase() !== 'altro');
+              const haAltro = listaAnimali.some((a) => a.toLowerCase() === 'altro');
+              const prossima = haAltro ? [...senzaAltro, clean, 'Altro'] : [...listaAnimali, clean];
+              salvaListaAnimaliAggiornata(prossima, `Animale "${clean}" aggiunto alla lista di sistema.`);
+              setNuovoAnimaleInput('');
+            }}
+            className="flex flex-col sm:flex-row gap-2"
+          >
+            <input
+              type="text"
+              value={nuovoAnimaleInput}
+              onChange={(e) => setNuovoAnimaleInput(e.target.value)}
+              placeholder="Aggiungi nuovo animale (es. Capriolo, Cinghiale, Volpe, Riccio, Rapace...)"
+              className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:ring-2 focus:ring-amber-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Aggiungi Animale</span>
+            </button>
+          </form>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {listaAnimali.map((animale, idx) => {
+              const isEditing = animaleEditIndex === idx;
+              return (
+                <div
+                  key={`${animale}-${idx}`}
+                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                >
+                  {isEditing ? (
+                    <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={animaleEditValore}
+                        onChange={(e) => setAnimaleEditValore(e.target.value)}
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-900 border border-amber-500/60 text-xs text-white"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = animaleEditValore.trim();
+                          if (!clean) return;
+                          const next = listaAnimali.map((a, i) => (i === idx ? clean : a));
+                          salvaListaAnimaliAggiornata(next, `Voce aggiornata in "${clean}".`);
+                          setAnimaleEditIndex(null);
+                          setAnimaleEditValore('');
+                        }}
+                        className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                        title="Salva modifica"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAnimaleEditIndex(null);
+                          setAnimaleEditValore('');
+                        }}
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        title="Annulla"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="text-xs font-bold text-white truncate">🐾 {animale}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAnimaleEditIndex(idx);
+                            setAnimaleEditValore(animale);
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-blue-950 text-blue-300 border border-slate-700 cursor-pointer"
+                          title="Modifica nome animale"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (listaAnimali.length <= 1) {
+                              mostraFeedback('Deve rimanere almeno un animale nella lista di sistema.');
+                              return;
+                            }
+                            const next = listaAnimali.filter((_, i) => i !== idx);
+                            salvaListaAnimaliAggiornata(next, `"${animale}" rimosso dalla lista animali.`);
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950 text-rose-300 border border-slate-700 cursor-pointer"
+                          title="Rimuovi animale dalla lista"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : tabAttiva === 'deleghe' && canManageDelegations ? (
         <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
           <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 space-y-1.5">
             <div className="flex items-center gap-2 text-emerald-300 font-black text-xs uppercase">
@@ -642,6 +847,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
                 const meta = badgeTipo(voce.tipo);
                 const IconTipo = meta.icon;
                 const inConfermaElimina = confermaEliminaId === voce.id;
+                const bloccataSoloAdminPres = Boolean(voce.soloAdminOPresidente && !canManageDelegations);
                 return (
                   <div
                     key={voce.id}
@@ -666,6 +872,15 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
                               <span>Live Sistema</span>
                             </span>
                           )}
+                          {voce.soloAdminOPresidente && (
+                            <span
+                              className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-black uppercase inline-flex items-center gap-1"
+                              title="Modificabile esclusivamente da Amministratore e Presidente"
+                            >
+                              <Lock className="w-3 h-3" />
+                              <span>Solo Admin / Presidente</span>
+                            </span>
+                          )}
                           {!voce.attiva && (
                             <span className="px-2 py-0.5 rounded-lg bg-slate-800 text-slate-400 border border-slate-700 text-[10px] font-bold uppercase">
                               Disattivata
@@ -675,13 +890,22 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
 
                         <button
                           type="button"
+                          disabled={bloccataSoloAdminPres}
                           onClick={() => handleToggleAttiva(voce)}
-                          className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border cursor-pointer transition-colors shrink-0 ${
-                            voce.attiva
-                              ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-400 border-slate-700'
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border transition-colors shrink-0 ${
+                            bloccataSoloAdminPres
+                              ? 'cursor-not-allowed opacity-70 bg-slate-800 text-slate-400 border-slate-700'
+                              : voce.attiva
+                              ? 'cursor-pointer bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
+                              : 'cursor-pointer bg-slate-800 hover:bg-slate-700 text-slate-400 border-slate-700'
                           }`}
-                          title={voce.attiva ? 'Clicca per disattivare' : 'Clicca per attivare'}
+                          title={
+                            bloccataSoloAdminPres
+                              ? 'Modificabile solo da Amministratore o Presidente'
+                              : voce.attiva
+                              ? 'Clicca per disattivare'
+                              : 'Clicca per attivare'
+                          }
                         >
                           {voce.attiva ? 'Attiva' : 'Spenta'}
                         </button>
@@ -736,44 +960,51 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
                           : 'Configurazione personalizzata'}
                       </span>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => apriModificaVoce(voce)}
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
-                        >
-                          <Pencil className="w-3 h-3 text-amber-400" />
-                          <span>Modifica</span>
-                        </button>
-
-                        {inConfermaElimina ? (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleEliminaVoce(voce)}
-                              className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black uppercase cursor-pointer"
-                            >
-                              Conferma
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfermaEliminaId(null)}
-                              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold cursor-pointer"
-                            >
-                              No
-                            </button>
-                          </div>
-                        ) : (
+                      {bloccataSoloAdminPres ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-950/50 border border-amber-500/30 text-amber-300 text-[10px] font-bold inline-flex items-center gap-1 shrink-0">
+                          <Lock className="w-3 h-3" />
+                          <span>Sola lettura (Admin/Presidente)</span>
+                        </span>
+                      ) : (
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => setConfermaEliminaId(voce.id)}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-500/40 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                            onClick={() => apriModificaVoce(voce)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
                           >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Elimina</span>
+                            <Pencil className="w-3 h-3 text-amber-400" />
+                            <span>Modifica</span>
                           </button>
-                        )}
-                      </div>
+
+                          {inConfermaElimina ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleEliminaVoce(voce)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black uppercase cursor-pointer"
+                              >
+                                Conferma
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfermaEliminaId(null)}
+                                className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfermaEliminaId(voce.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-500/40 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Elimina</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -947,6 +1178,31 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
                   {formAttiva ? 'Attiva' : 'Disattivata'}
                 </button>
               </div>
+
+              {canManageDelegations && (
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-950/25 border border-amber-500/35">
+                  <div className="min-w-0">
+                    <div className="font-bold text-amber-200 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>Modificabile solo da Amministratore e Presidente</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Se attivo, gli utenti delegati possono visualizzare questa voce ma non modificarla o eliminarla.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFormSoloAdminOPresidente((prev) => !prev)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-black uppercase border cursor-pointer shrink-0 ${
+                      formSoloAdminOPresidente
+                        ? 'bg-amber-500/25 text-amber-200 border-amber-400'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {formSoloAdminOPresidente ? 'Protetta' : 'Standard'}
+                  </button>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
                 <button

@@ -31,6 +31,7 @@ export interface VoceImpostazioneMacro {
   destinatari?: string;
   chiaveSistema?: string;
   predefinita?: boolean;
+  soloAdminOPresidente?: boolean;
   creataDa?: string;
   modificataDa?: string;
   updatedAt: number;
@@ -39,6 +40,7 @@ export interface VoceImpostazioneMacro {
 export interface ImpostazioniMacroCategorieStore {
   vociPerMacro: Record<MacroCategoriaId, VoceImpostazioneMacro[]>;
   delegatiPerMacro: Record<MacroCategoriaId, string[]>;
+  vociSistemaEliminate?: string[];
   updatedAt: number;
 }
 
@@ -150,6 +152,63 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         predefinita: true,
         updatedAt: BASE_SEED_TS,
       },
+      {
+        id: 'sys-centrale-regola-vet-convenzione-privato',
+        macroId: 'centrale',
+        tipo: 'regola',
+        titolo: 'Servizio Veterinario: Scelta Obbligatoria Convenzione o Privato',
+        descrizione: 'Quando in Centrale Operativa viene selezionato Ambito "Servizio Veterinario" con Sottocategoria "Soccorso veterinario", "Trasporto animale" o "Recupero animale", è obbligatorio spuntare una delle due caselle esclusive: "Servizio in convenzione" oppure "Servizio da privato".',
+        valore: 'Obbligatorio (1 su 2)',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-regola-animali-multipli',
+        macroId: 'centrale',
+        tipo: 'regola',
+        titolo: 'Inserimento Opzionale Multipli Tipi di Animale & Dettagli',
+        descrizione: 'In sede di inserimento servizio la Centrale Operativa può aggiungere opzionalmente più tipi di animale selezionandoli dal catalogo di sistema (personalizzabile in questa sezione Impostazioni) indicando per ciascuno Razza / Taglia / Condizioni eventuali.',
+        valore: 'Multi-animale opzionale',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-notif-servizio-indirizzato',
+        macroId: 'centrale',
+        tipo: 'notifica',
+        titolo: 'Notifica Servizio Programmato a Volontario Specifico + Promemoria 10 Minuti',
+        descrizione: 'Quando la Centrale invia un servizio indirizzato a una o più persone specifiche (anche non di turno), invia subito una notifica in-app sincronizzata in cloud con tutti i dati della scheda e conferma "Letta". Invia una seconda notifica promemoria 10 minuti prima dell\'orario di inizio solo se il servizio non è ancora iniziato e mancano almeno 10 minuti all\'avvio. Il servizio compare subito evidenziato in viola nell\'Archivio Fogli di Viaggio fino all\'avvio da parte del volontario.',
+        valore: 'Immediata + 10 min prima • Viola in Archivio',
+        attiva: true,
+        canaliNotifica: ['in_app', 'push'],
+        destinatari: 'Volontario/i destinatario/i del servizio',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-regola-timbratura-servizio',
+        macroId: 'centrale',
+        tipo: 'regola',
+        titolo: 'Autocompilazione "Cosa stai facendo?" alla Timbratura Ingresso',
+        descrizione: 'Se il servizio ricade in un turno in cui il volontario è segnato e non ha ancora timbrato l\'ingresso, il campo "Cosa stai facendo?" si autocompila con il nome del turno; in caso contrario si autocompila con Ambito d\'Intervento seguito da Sottocategoria Veterinaria.',
+        valore: 'Nome turno o Ambito + Sottocategoria',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-centrale-mappa-omino-ambulanza',
+        macroId: 'centrale',
+        tipo: 'impostazione',
+        titolo: 'Mappa Real-Time: Sagoma Omino / Ambulanza (>10m) & Condivisione Posizione 1h',
+        descrizione: 'I volontari loggati appaiono sulla mappa con la sagoma omino; all\'avvio del servizio la sagoma passa ad ambulanza. Al click su Arrivo su Obiettivo o Arrivo a Destinazione l\'ambulanza resta ancorata sul punto di arrivo e la sagoma omino compare se il volontario si allontana oltre 10 metri. "Condividi Posizione (1 ora)" permette di scegliere una persona (anche non di turno) o un mezzo.',
+        valore: 'Soglia distacco >10m • Share 1h Persona/Mezzo',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
     ],
     volontari: [
       {
@@ -192,6 +251,17 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         titolo: 'Blocco Sicurezza Tentativi PIN & Scadenza Sessione 18h',
         descrizione: 'Blocca temporaneamente l\'account dopo tentativi errati consecutivi e chiude automaticamente le sessioni inattive oltre 18 ore.',
         valore: 'Max 3 tentativi / 18 ore',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-volontari-regola-sync-luoghi-sedi',
+        macroId: 'volontari',
+        tipo: 'regola',
+        titolo: 'Sincronizzazione Automatica Luoghi Timbratura GPS -> Macrocategoria Sedi',
+        descrizione: 'Ogni modifica effettuata su un Luogo di Timbratura GPS relativo ad una sede di sezione (incluso spostamento PIN / coordinate GPS, nome, indirizzo, descrizione o stato) aggiorna automaticamente e istantaneamente anche i dati della corrispondente sede nella macrocategoria Sedi.',
+        valore: 'Sincronizzazione bidirezionale attiva',
         attiva: true,
         predefinita: true,
         updatedAt: BASE_SEED_TS,
@@ -271,6 +341,17 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         updatedAt: BASE_SEED_TS,
       },
       {
+        id: 'sys-mezzi-regola-modifica-rimozione-fatture-tagliandi',
+        macroId: 'mezzi',
+        tipo: 'regola',
+        titolo: 'Modifica / Rimozione Fatture Tagliandi (Richiesta ad Admin o Tesoriere)',
+        descrizione: 'Chi ha accesso alla macro categoria Mezzi & Flotta può inviare una richiesta di modifica o rimozione di una o più fatture relative ai tagliandi all\'Amministratore o al Tesoriere, che decide se attuare o rifiutare la richiesta. Amministratore e Tesoriere possono modificare o rimuovere le fatture dei tagliandi autonomamente.',
+        valore: 'Autonomo: Admin & Tesoriere | Altri: Richiesta approvazione',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
         id: 'sys-mezzi-notif-scadenze',
         macroId: 'mezzi',
         tipo: 'notifica',
@@ -325,11 +406,72 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         id: 'sys-contabilita-regola-donazione-pdf',
         macroId: 'contabilita',
         tipo: 'regola',
-        titolo: 'Invio Automatico Foglio di Viaggio PDF con Donazione a Tesoreria',
-        descrizione: 'Quando un servizio chiuso registra una donazione economica, il Foglio di Viaggio PDF completo viene trasmesso automaticamente via email a tesoreria@croceoro.org.',
+        titolo: 'Donazioni da Servizio: Invio Automatico Foglio di Viaggio PDF a Tesoreria',
+        descrizione: 'Quando un servizio chiuso registra una donazione economica (Contanti o POS), il Foglio di Viaggio PDF ufficiale completo di attestazione donazione viene trasmesso automaticamente via email a tesoreria@croceoro.org.',
         valore: 'tesoreria@croceoro.org',
         attiva: true,
         predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-donazioni-limiti-tracciabilita',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Donazioni Manuali: Limiti Importo (€ 0,01 - € 10.000) & Tracciabilità Fiscale',
+        descrizione: 'Le donazioni registrate manualmente in contabilità richiedono un importo valido superiore a € 0 e non superiore a € 10.000, con distinzione del metodo (Contanti vs tracciabile POS/Bonifico/Poste) e collegamento opzionale al servizio operativo.',
+        valore: '€ 0,01 – € 10.000,00',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-nd-email-pec-obbligo',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Note di Debito & Ricevute: Obbligo Email / PEC o Dichiarazione "Non in Possesso"',
+        descrizione: 'All\'emissione di ogni Nota di Debito o Ricevuta Contabile è obbligatorio inserire Email ordinaria e PEC del destinatario, oppure spuntare esplicitamente la dichiarazione "Non in possesso", che viene riportata sul documento PDF.',
+        valore: 'Email + PEC obbligatori salvo dichiarazione',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-nd-numerazione-esente-iva',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Note di Debito: Numerazione Progressiva, Regime Fuori Campo IVA & Firma Tesoriere',
+        descrizione: 'Le Note di Debito seguono numerazione progressiva annuale (ND-ANNO/NNN), recano dicitura di operazione fuori campo IVA OdV RUNTS (artt. 2 e 4 D.P.R. 633/1972; bollo art. 82 c. 5 D.Lgs. 117/2017) e firma ufficiale automatica del solo Tesoriere.',
+        valore: 'ND-ANNO/NNN • Fuori Campo IVA • Firma Tesoriere',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-nd-servizio-atto-esecutivo',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Note di Debito: Collegamento Servizio (KM/Ore), Tariffario & Proprietario Immobile',
+        descrizione: 'Supporta il collegamento diretto a un servizio chiuso con calcolo automatico KM/Ore, voci tariffarie/editabili, scontistiche percentuali o fisse e sezione Proprietario Immobile per servizi di Assistenza Atto Esecutivo.',
+        valore: 'Collegamento automatico scheda servizio',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-metodi-nota-debito',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Note di Debito: Metodi di Pagamento Selezionati (Minimo 1 Obbligatorio)',
+        descrizione: 'All\'emissione di ogni Nota di Debito è obbligatorio selezionare almeno 1 metodo di pagamento (uno o più) che indichi dove ricevere il saldo. Sul documento PDF e nell\'anteprima compaiono esclusivamente il/i metodo/i selezionato/i dall\'emittente.',
+        valore: 'Minimo 1 metodo obbligatorio • Stampa selettiva',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
         updatedAt: BASE_SEED_TS,
       },
       {
@@ -337,10 +479,59 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         macroId: 'contabilita',
         tipo: 'regola',
         titolo: 'Tracciamento Obbligatorio Rimozione Note di Debito',
-        descrizione: 'La cancellazione di una Nota di Debito richiede obbligatoriamente una motivazione scritta registrata nei log di audit.',
+        descrizione: 'La cancellazione di una o più Note di Debito richiede obbligatoriamente una motivazione scritta registrata nei log di audit e trasmette notifica certificata a Presidenza e Tesoreria.',
         valore: 'Motivazione obbligatoria',
         attiva: true,
         predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-ricevute-numerazione-firma',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Ricevute Contabili & Tesseramento: Numerazione Progressiva, Firma Tesoriere & Esenzione Bollo',
+        descrizione: 'Le Ricevute Contabili (RIC-ANNO/NNN) e di Tesseramento Soci applicano numerazione progressiva annuale, esenzione imposta di bollo OdV, firma automatica del Tesoriere e stampa del solo metodo di pagamento selezionato.',
+        valore: 'RIC-ANNO/NNN • Firma Tesoriere • Esente Bollo OdV',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-workflow-anteprima-pdf',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Workflow Obbligatorio Anteprima PDF prima del Salvataggio/Invio (Note, Ricevute & Tessere)',
+        descrizione: 'Prima dell\'archiviazione definitiva e della trasmissione via email, Note di Debito, Ricevute Contabili e Ricevute Tesseramento passano attraverso la verifica in anteprima PDF con possibilità di tornare alla modifica.',
+        valore: 'Anteprima obbligatoria prima di Salva/Invia',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-modifica-rimozione-doc',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Modifica / Rimozione Ricevute & Note di Debito (Richiesta ad Admin o Tesoriere)',
+        descrizione: 'Chi ha accesso alla macro categoria Contabilità può richiedere all\'Amministratore o al Tesoriere la modifica o rimozione di una o più Ricevute o Note di Debito, lasciando ad Admin/Tesoriere la decisione se attuare o rifiutare la richiesta. Amministratore e Tesoriere possono operare autonomamente.',
+        valore: 'Autonomo: Admin & Tesoriere | Altri: Richiesta approvazione',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-regola-email-multi-destinatari',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Invio Email Ricevute & Note di Debito: Destinatari Multipli in A: e CCN:',
+        descrizione: 'Durante l\'invio email di una Ricevuta o di una Nota di Debito è possibile inserire facoltativamente più destinatari nel campo A: e uno o più destinatari in copia nascosta (CCN:), in aggiunta ai destinatari già previsti dalle regole vigenti (destinatario principale e Tesoriere in CC).',
+        valore: 'A: multipli + CCN: facoltativi (+ CC Tesoriere automatico)',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
         updatedAt: BASE_SEED_TS,
       },
       {
@@ -361,12 +552,83 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         macroId: 'contabilita',
         tipo: 'notifica',
         titolo: 'Email Certificata Rimozione Nota di Debito',
-        descrizione: 'Invia immediatamente notifica email con motivazione e dettagli completi a presidenza@croceoro.org e tesoreria@croceoro.org.',
+        descrizione: 'Invia immediatamente notifica email con motivazione e dettagli completi a presidenza@croceoro.org e tesoreria@croceoro.org, oltre a notifica di sistema.',
         valore: 'Automatica',
         attiva: true,
-        canaliNotifica: ['email', 'in_app'],
+        canaliNotifica: ['email', 'in_app', 'radio'],
         destinatari: 'presidenza@croceoro.org, tesoreria@croceoro.org',
         predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-notif-invio-doc-cc-tesoriere',
+        macroId: 'contabilita',
+        tipo: 'notifica',
+        titolo: 'Invio Email Ricevute & Note di Debito con Copia Conoscenza (CC) Automatica al Tesoriere',
+        descrizione: 'Ogni invio email di una Nota di Debito o Ricevuta Contabile allega il PDF firmato e inserisce automaticamente in copia conoscenza (CC) l\'email del Tesoriere di sistema (fallback tesoreria@croceoro.org), supportando inoltre destinatari multipli facoltativi in A: e CCN:.',
+        valore: 'CC Tesoriere sempre attivo + Allegato PDF',
+        attiva: true,
+        canaliNotifica: ['email', 'in_app'],
+        destinatari: 'Destinatario/i (A:), Tesoriere (CC automatico), eventuali CCN:',
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-notif-stampa-ricevuta-tesseramento',
+        macroId: 'contabilita',
+        tipo: 'notifica',
+        titolo: 'Email Automatica al Tesoriere & Presidenza su Stampa Ricevuta Tesseramento',
+        descrizione: 'Alla stampa di ogni Ricevuta ufficiale di Quota Associativa recante la firma automatica del Tesoriere, il sistema trasmette automaticamente una copia email al Tesoriere con presidenza@croceoro.org in CC.',
+        valore: 'Automatica su stampa ricevuta tesseramento',
+        attiva: true,
+        canaliNotifica: ['email', 'in_app'],
+        destinatari: 'Tesoriere (A:) e presidenza@croceoro.org (CC)',
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-notif-donazione-servizio',
+        macroId: 'contabilita',
+        tipo: 'notifica',
+        titolo: 'Notifica Email & Radio Donazione Economica su Servizio Chiuso',
+        descrizione: 'Invia automaticamente il Foglio di Viaggio PDF con l\'importo e il metodo della donazione (Contanti o POS) a tesoreria@croceoro.org e pubblica un avviso di sistema in Centrale.',
+        valore: 'Immediata alla chiusura servizio con donazione',
+        attiva: true,
+        canaliNotifica: ['email', 'in_app', 'radio'],
+        destinatari: 'tesoreria@croceoro.org e Centrale Operativa',
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-notif-emissione-incasso-admin',
+        macroId: 'contabilita',
+        tipo: 'notifica',
+        titolo: 'Notifica Admin su Emissione/Incasso Note di Debito, Ricevute & Donazioni da Operatori',
+        descrizione: 'Quando un operatore non amministratore emette una Nota di Debito o una Ricevuta, registra un incasso (Saldata) o inserisce una Donazione, viene trasmessa una notifica di audit all\'Amministratore e nel log di sistema.',
+        valore: 'Automatica su evento',
+        attiva: true,
+        canaliNotifica: ['in_app', 'radio'],
+        destinatari: 'Amministratore & Tesoreria',
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-contabilita-notif-richieste-modifica-doc',
+        macroId: 'contabilita',
+        tipo: 'notifica',
+        titolo: 'Notifica Richieste Modifica / Rimozione Ricevute & Note di Debito',
+        descrizione: 'Avvisa immediatamente Amministratore e Tesoriere quando un operatore di Contabilità richiede la modifica o rimozione di una o più Ricevute o Note di Debito, e registra l\'esito di approvazione o rifiuto.',
+        valore: 'Immediata su richiesta ed esito',
+        attiva: true,
+        canaliNotifica: ['in_app', 'radio'],
+        destinatari: 'Amministratore, Tesoriere e Operatore richiedente',
+        predefinita: true,
+        soloAdminOPresidente: true,
         updatedAt: BASE_SEED_TS,
       },
     ],
@@ -485,6 +747,17 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         titolo: 'Geolocalizzazione Sedi & Assegnazione Autoparco Locale',
         descrizione: 'Ogni sede operativa/territoriale mantiene coordinate GPS verificate, referenti H24 e mezzi assegnati allo stazionamento.',
         valore: 'Attiva',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-sedi-regola-sync-luoghi-gps',
+        macroId: 'sedi',
+        tipo: 'regola',
+        titolo: 'Aggiornamento Automatico Dati & PIN Sede da Luoghi di Timbratura GPS',
+        descrizione: 'Qualsiasi modifica apportata ad una sede di sezione nella finestra Luoghi di Timbratura GPS (incluso il PIN/coordinate GPS, denominazione, indirizzo, note o stato) si riflette automaticamente nella scheda della singola sede in questa macrocategoria.',
+        valore: 'Sincronizzazione automatica attiva',
         attiva: true,
         predefinita: true,
         updatedAt: BASE_SEED_TS,
@@ -641,6 +914,7 @@ function buildDefaultStore(): ImpostazioniMacroCategorieStore {
   return {
     vociPerMacro,
     delegatiPerMacro,
+    vociSistemaEliminate: [],
     updatedAt: 0,
   };
 }
@@ -670,6 +944,7 @@ function sanitizeVoce(raw: any, fallbackMacroId: MacroCategoriaId): VoceImpostaz
       : {}),
     ...(raw.chiaveSistema ? { chiaveSistema: String(raw.chiaveSistema).slice(0, 80) } : {}),
     ...(raw.predefinita ? { predefinita: true } : {}),
+    ...(raw.soloAdminOPresidente ? { soloAdminOPresidente: true } : {}),
     ...(raw.creataDa ? { creataDa: String(raw.creataDa).slice(0, 100) } : {}),
     ...(raw.modificataDa ? { modificataDa: String(raw.modificataDa).slice(0, 100) } : {}),
     updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
@@ -685,12 +960,32 @@ export function normalizeImpostazioniMacroCategorieStore(raw: any): Impostazioni
 
   const rawVociMap = raw.vociPerMacro && typeof raw.vociPerMacro === 'object' ? raw.vociPerMacro : {};
   const rawDelegMap = raw.delegatiPerMacro && typeof raw.delegatiPerMacro === 'object' ? raw.delegatiPerMacro : {};
+  const vociSistemaEliminate: string[] = Array.isArray(raw.vociSistemaEliminate)
+    ? Array.from(new Set(raw.vociSistemaEliminate.map((id: any) => String(id || '').trim()).filter(Boolean)))
+    : [];
+  const eliminateSet = new Set(vociSistemaEliminate);
 
   TUTTE_LE_MACRO_CATEGORIE.forEach((macroId) => {
     if (Array.isArray(rawVociMap[macroId])) {
-      vociPerMacro[macroId] = rawVociMap[macroId]
+      const defaultMapById = new Map((defaults.vociPerMacro[macroId] || []).map((d) => [d.id, d]));
+      const parsed = (rawVociMap[macroId] as any[])
         .map((item: any) => sanitizeVoce(item, macroId))
-        .filter(Boolean) as VoceImpostazioneMacro[];
+        .filter((v): v is VoceImpostazioneMacro => Boolean(v))
+        .map((v: VoceImpostazioneMacro) => {
+          const defMatch = defaultMapById.get(v.id);
+          // Applica sempre il vincolo soloAdminOPresidente definito dal sistema sulle voci predefinite protette
+          if (defMatch?.soloAdminOPresidente && !v.soloAdminOPresidente) {
+            return { ...v, soloAdminOPresidente: true };
+          }
+          return v;
+        });
+      // Integra automaticamente eventuali nuove regole/impostazioni predefinite di sistema introdotte dagli aggiornamenti
+      // (rispettando le voci esplicitamente eliminate dall'utente)
+      const existingIds = new Set(parsed.map((v) => v.id));
+      const nuovePredefinite = (defaults.vociPerMacro[macroId] || []).filter(
+        (d) => d.predefinita && !existingIds.has(d.id) && !eliminateSet.has(d.id)
+      );
+      vociPerMacro[macroId] = nuovePredefinite.length > 0 ? [...parsed, ...nuovePredefinite] : parsed;
     } else {
       vociPerMacro[macroId] = defaults.vociPerMacro[macroId];
     }
@@ -744,6 +1039,7 @@ export function normalizeImpostazioniMacroCategorieStore(raw: any): Impostazioni
   return {
     vociPerMacro,
     delegatiPerMacro,
+    vociSistemaEliminate,
     updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
   };
 }

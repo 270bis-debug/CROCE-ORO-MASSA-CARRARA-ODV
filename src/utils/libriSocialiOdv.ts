@@ -385,7 +385,7 @@ export function generaPdfRegistroVolontariRunts(volontari: Volontario[]): void {
     doc.text('N.', margin + 2, y + 5);
     doc.text('MATRICOLA', margin + 11, y + 5);
     doc.text('COGNOME E NOME', margin + 35, y + 5);
-    doc.text('CODICE FISCALE', margin + 88, y + 5);
+    doc.text('CODICE FISCALE / P.IVA', margin + 88, y + 5);
     doc.text('DATA NASCITA', margin + 126, y + 5);
     doc.text('QUALIFICA / RUOLO', margin + 154, y + 5);
     doc.text('SEDE / SEZIONE', margin + 202, y + 5);
@@ -443,7 +443,7 @@ export function esportaRegistroVolontariRuntsCsv(volontari: Volontario[]): void 
     'Matricola',
     'Cognome',
     'Nome',
-    'Codice Fiscale',
+    'Codice Fiscale / Partita IVA',
     'Data Nascita',
     'Luogo Nascita',
     'Residenza',

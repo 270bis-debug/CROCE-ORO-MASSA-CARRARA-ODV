@@ -146,11 +146,11 @@ export function generaRicevutaTesseramentoPDF(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(29, 26, 96);
-  doc.text('Codice Fiscale:', testoInizioX, currentY + 19);
+  doc.text('Codice Fiscale / Partita IVA:', testoInizioX, currentY + 19);
   doc.setFont('courier', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(pulisciTesto(volontario.codiceFiscale || 'NON SPECIFICATO'), testoInizioX + 28, currentY + 19);
+  doc.text(pulisciTesto(volontario.codiceFiscale || 'NON SPECIFICATO'), testoInizioX + 43, currentY + 19);
 
   // Indirizzo di Residenza
   doc.setFont('helvetica', 'bold');

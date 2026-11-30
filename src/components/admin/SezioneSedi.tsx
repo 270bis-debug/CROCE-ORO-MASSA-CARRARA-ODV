@@ -1468,7 +1468,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
                 <Building className="w-4 h-4 text-rose-400" />
                 <h4 className="text-sm font-black text-white uppercase">
-                  1. Denominazione Istituzionale & Codice Fiscale
+                  1. Denominazione Istituzionale & Codice Fiscale / Partita IVA
                 </h4>
               </div>
 
@@ -1492,7 +1492,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold text-slate-300 mb-1">
-                    Codice Fiscale Ufficiale dell'Ente (CF)
+                    Codice Fiscale / Partita IVA Ufficiale dell'Ente
                   </label>
                   <input
                     type="text"
@@ -1503,7 +1503,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                     className="w-full p-2.5 rounded-xl bg-slate-900 border border-slate-700 text-amber-300 font-mono font-bold text-xs focus:ring-2 focus:ring-rose-500"
                   />
                   <span className="text-[10px] text-slate-500 mt-0.5 block">
-                    Codice fiscale fiscale registrato all'Agenzia delle Entrate e RUNTS.
+                    Codice Fiscale / Partita IVA registrato all'Agenzia delle Entrate e RUNTS.
                   </span>
                 </div>
               </div>
@@ -1873,7 +1873,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                 type="button"
                 onClick={() => {
                   const testoCompleto = `CROCE ORO MASSA CARRARA ODV - COORDINATE BANCARIE E POSTALI UFFICIALI\n` +
-                    `Codice Fiscale: 92035360459 (RUNTS OdV)\n\n` +
+                    `Codice Fiscale / Partita IVA: 92035360459 (RUNTS OdV)\n\n` +
                     `1) CONTO CORRENTE POSTALE (BancoPosta):\n` +
                     `• Banca: POSTE ITALIANE\n` +
                     `• C/C Postale: 00001007035676\n` +
@@ -2008,7 +2008,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               </div>
 
               <div className="pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
-                <span>Codice Fiscale Ente: <strong className="text-white font-mono">92035360459</strong></span>
+                <span>Codice Fiscale / Partita IVA Ente: <strong className="text-white font-mono">92035360459</strong></span>
                 <span className="text-yellow-400 font-bold">BancoPosta Impresa</span>
               </div>
             </div>
@@ -2104,7 +2104,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               </div>
 
               <div className="pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
-                <span>Codice Fiscale Ente: <strong className="text-white font-mono">92035360459</strong></span>
+                <span>Codice Fiscale / Partita IVA Ente: <strong className="text-white font-mono">92035360459</strong></span>
                 <span className="text-emerald-400 font-bold">Conto Corrente Enti Terzo Settore</span>
               </div>
             </div>
@@ -2138,7 +2138,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
 
             <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 font-mono text-xs text-slate-300 space-y-1.5 select-all leading-relaxed">
               <div className="text-amber-400 font-bold">🏢 CROCE ORO MASSA CARRARA ODV — Coordinate Bancarie e Postali</div>
-              <div><strong>Codice Fiscale:</strong> 92035360459 (RUNTS)</div>
+              <div><strong>Codice Fiscale / Partita IVA:</strong> 92035360459 (RUNTS)</div>
               <div className="pt-1 text-slate-200"><strong>1) Conto BancoPosta:</strong> Banca POSTE ITALIANE • C/C 00001007035676 • IBAN: <span className="text-yellow-400 font-bold">IT40P0760113600001007035676</span></div>
               <div className="text-slate-200"><strong>2) Conto Bancario:</strong> Credit Agricole • IBAN: <span className="text-emerald-400 font-bold">IT79M0623024500000046980317</span></div>
               <div className="text-slate-400 pt-1 text-[11px]">Intestatario di entrambi i conti: CROCE ORO MASSA CARRARA ODV</div>
