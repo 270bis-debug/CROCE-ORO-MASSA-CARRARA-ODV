@@ -234,7 +234,7 @@ const ModalAnteprimaMultipla = lazy(() =>
 import { attivaServiceWorkerEPush, getPushSubscriptionStatus, inviaTestPushRadioLocale, isIosDevice, isRunningInEmbeddedIframe, isStandalonePwaMode, mostraNotificaNativa } from './services/pushManager';
 import { soundEngine } from './services/soundEngine';
 import { vhfRadioEngine } from './services/vhfRadioEngine';
-import { realtime, ConnectionInfo, mergeOperativeTimesImmutable, mergeTurniSediSafe } from './services/realtime';
+import { realtime, ConnectionInfo, mergeOperativeTimesImmutable, mergeTurniSediSafe, mergeServiziArchivioSafe } from './services/realtime';
 import {
   cacheActiveVolunteerPinHash,
   completaResetPinProfiloFirestore,
@@ -3857,8 +3857,140 @@ export default function App() {
   })();
 
   // Archivio PDF / Fogli di viaggio & Database Servizi Permanente
-  const [archivioPDF, setArchivioPDF] = useState<PdfArchiveItem[]>([]);
+  const [archivioPDF, setArchivioPDF] = useState<PdfArchiveItem[]>(() => {
+    try {
+      const readArr = (k: string): PdfArchiveItem[] => {
+        const raw = localStorage.getItem(k);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      };
+      return mergeServiziArchivioSafe(
+        readArr('CROCE_ORO_SERVIZI_ARCHIVIO'),
+        readArr('CROCE_ORO_ARCHIVIO_PDF'),
+        []
+      ) as PdfArchiveItem[];
+    } catch {
+      return [];
+    }
+  });
+  const archivioPDFRef = useRef<PdfArchiveItem[]>(archivioPDF);
+  useEffect(() => {
+    archivioPDFRef.current = archivioPDF;
+    try {
+      localStorage.setItem('CROCE_ORO_SERVIZI_ARCHIVIO', JSON.stringify(archivioPDF));
+    } catch {
+      try {
+        const compact = archivioPDF.map((s) => {
+          const copy: any = { ...s };
+          if (typeof copy.pdfBase64 === 'string' && copy.pdfBase64.length > 50_000) delete copy.pdfBase64;
+          return copy;
+        });
+        localStorage.setItem('CROCE_ORO_SERVIZI_ARCHIVIO', JSON.stringify(compact));
+      } catch {}
+    }
+  }, [archivioPDF]);
   const [pdfSelezionato, setPdfSelezionato] = useState<PdfArchiveItem | null>(null);
+  const [syncArchivioInCorso, setSyncArchivioInCorso] = useState(false);
+  const [syncArchivioEsito, setSyncArchivioEsito] = useState<string | null>(null);
+
+  // Converte eventuali servizi presenti nelle notifiche programmate (cloud/localStorage) in schede archivio se mancanti
+  const costruisciSchedeDaNotificheProgrammate = useCallback((): PdfArchiveItem[] => {
+    const notifs = loadNotificheServiziProgrammati();
+    if (!Array.isArray(notifs) || notifs.length === 0) return [];
+    const currentYear = getCurrentYearItaly();
+    const out: PdfArchiveItem[] = [];
+    for (const n of notifs) {
+      const m: any = n?.missione || {};
+      const codice = String(n?.codice || m.codice || '').trim();
+      if (!codice) continue;
+      const annoMatch = codice.match(/\b(20\d{2})\b/);
+      const anno = annoMatch ? Number(annoMatch[1]) : currentYear;
+      const dataCreazione = formatDateTimeItaly(new Date(n.createdAt || Date.now()));
+      const ambitoDesc = m.ambito || m.tipologiaServizio || 'Servizio Operativo';
+      out.push({
+        id: `DOC-${codice}`,
+        codice,
+        anno,
+        mezzo: m.mezzoAssegnato || 'Da assegnare',
+        data: dataCreazione,
+        dataInizioServizioSpecifico: n.dataInizioServizioSpecifico || m.dataInizioServizioSpecifico,
+        oraInizioServizioSpecifico: n.oraInizioServizioSpecifico || m.oraInizioServizioSpecifico,
+        dataArrivoRichiestaServizio: m.dataArrivoRichiestaServizio,
+        oraArrivoRichiestaServizio: m.oraArrivoRichiestaServizio,
+        kmInizio: 0,
+        kmFine: 0,
+        kmTotali: 0,
+        inAttesaKm: false,
+        inAttesaInizio: !n.servizioIniziato,
+        servizioProgrammato: true,
+        tempi: {},
+        testoCompleto: `SERVIZIO INSERITO DA CENTRALE OPERATIVA (${codice})${!n.servizioIniziato ? ' - IN ATTESA AVVIO VOLONTARIO' : ''}\nAmbito: ${ambitoDesc}\nIndirizzo: ${m.indirizzo || 'Non specificato'}\nDestinazione: ${m.destinazione || 'Da definire'}\nSegnalante: ${m.chiamante || 'Non specificato'} (${m.telefono || ''})\nSintesi: ${m.sintesi || ''}`,
+        indirizzoIntervento: m.indirizzo || '',
+        destinazione: m.destinazione || '',
+        chiamante: m.chiamante || '',
+        telefono: m.telefono || '',
+        enteIstituzionale: m.enteIstituzionale,
+        urgenza: m.urgenza || 'VERDE',
+        ambito: ambitoDesc,
+        sottoAmbitoVet: m.sottoAmbitoVet,
+        tipologiaServizio: m.tipologiaServizio,
+        noteCritiche: m.noteCritiche,
+        volontarioNome:
+          Array.isArray(n.destinatariVolontariNomi) && n.destinatariVolontariNomi.length > 0
+            ? n.destinatariVolontariNomi.join(', ')
+            : undefined,
+        volontarioId:
+          Array.isArray(n.destinatariVolontariIds) && n.destinatariVolontariIds.length === 1
+            ? n.destinatariVolontariIds[0]
+            : undefined,
+        tipoAnimale: m.tipoAnimale,
+        tipoAnimaleAltro: m.tipoAnimaleAltro,
+        regimeServizioVeterinario: m.regimeServizioVeterinario,
+        animaliCoinvolti: m.animaliCoinvolti,
+        nonDiProprieta: m.nonDiProprieta,
+        datiProprietarioCentrale: m.datiProprietarioCentrale,
+        proprietarioImmobile: m.proprietarioImmobile,
+        operatoreMittenteId: m.operatoreMittenteId,
+        operatoreMittenteNome: m.operatoreMittenteNome || n.inviataDa,
+        numeroSegreteriaSoupRt: m.numeroSegreteriaSoupRt,
+        allertaMeteo: m.allertaMeteo,
+      });
+    }
+    return out;
+  }, []);
+
+  const handleRicaricaArchivioDaCloud = useCallback(async () => {
+    setSyncArchivioInCorso(true);
+    setSyncArchivioEsito(null);
+    try {
+      const res = await realtime.refreshServiziFromCloud();
+      const fromNotifs = costruisciSchedeDaNotificheProgrammate();
+      const candidatiLocali = mergeServiziArchivioSafe(
+        archivioPDFRef.current,
+        fromNotifs,
+        res.codiciEliminati
+      );
+      const merged = (await realtime.reconcileLocalServiziWithCloud(candidatiLocali)) as PdfArchiveItem[];
+      const finalList =
+        merged.length > 0
+          ? merged
+          : (mergeServiziArchivioSafe(res.servizi, candidatiLocali, res.codiciEliminati) as PdfArchiveItem[]);
+      setArchivioPDF(finalList);
+      setContatoreMissioni(calcolaProssimoNumeroMissione(finalList, missioneRef.current, getCurrentYearItaly()));
+      setSyncArchivioEsito(
+        res.fromCloud
+          ? `Sincronizzato dal Cloud: ${finalList.length} servizi presenti`
+          : `Cloud Google non connesso (trovati ${finalList.length} servizi locali)`
+      );
+      setTimeout(() => setSyncArchivioEsito(null), 6000);
+    } catch {
+      setSyncArchivioEsito('Errore durante la sincronizzazione dal Cloud');
+      setTimeout(() => setSyncArchivioEsito(null), 5000);
+    } finally {
+      setSyncArchivioInCorso(false);
+    }
+  }, [costruisciSchedeDaNotificheProgrammate]);
 
   // Recupera i KM finali dell'ultimo servizio svolto con lo stesso mezzo (ordine cronologico più recente); se il mezzo non ha servizi precedenti usa i KM iniziali caricati dall'amministratore nel Database Mezzi
   const getUltimiKmMezzo = useCallback((nomeMezzo?: string): number | null => {
@@ -4737,25 +4869,26 @@ export default function App() {
   const serviziFiltrati = useMemo(() => {
     const currentYear = getCurrentYearItaly();
     return (archivioPDF || []).filter((item) => {
+      const itemAnno = Number(item.anno) || currentYear;
       // 1. Filtro cartella anno
       if (tabCartellaArchivio === 'CORRENTE') {
-        if (item.anno !== currentYear) return false;
+        if (itemAnno !== currentYear) return false;
       } else if (tabCartellaArchivio === 'STORICO') {
-        if (item.anno >= currentYear) return false;
-        if (filtroAnnoArchivio !== 'ALL' && String(item.anno) !== filtroAnnoArchivio) {
+        if (itemAnno >= currentYear) return false;
+        if (filtroAnnoArchivio !== 'ALL' && String(itemAnno) !== filtroAnnoArchivio) {
           return false;
         }
       }
 
       // 2. Filtro Mezzo Impiegato
       if (filtroMezzoArchivio !== 'ALL') {
-        if (!item.mezzo.toUpperCase().includes(filtroMezzoArchivio.toUpperCase())) {
+        if (!String(item.mezzo || '').toUpperCase().includes(filtroMezzoArchivio.toUpperCase())) {
           return false;
         }
       }
 
       // 3. Filtro Anno esplicito
-      if (tabCartellaArchivio !== 'STORICO' && filtroAnnoArchivio !== 'ALL' && String(item.anno) !== filtroAnnoArchivio) {
+      if (tabCartellaArchivio !== 'STORICO' && filtroAnnoArchivio !== 'ALL' && String(itemAnno) !== filtroAnnoArchivio) {
         return false;
       }
 
@@ -6738,8 +6871,10 @@ export default function App() {
       if (Array.isArray(data.serviziArchivio)) {
         setArchivioPDF(data.serviziArchivio);
         try {
+          localStorage.setItem('CROCE_ORO_SERVIZI_ARCHIVIO', JSON.stringify(data.serviziArchivio));
           localStorage.setItem('CROCE_ORO_ARCHIVIO_PDF', JSON.stringify(data.serviziArchivio));
         } catch {}
+        realtime.reconcileLocalServiziWithCloud(data.serviziArchivio).catch(() => {});
       }
       if (Array.isArray(data.libriSocialiVerbali) || Array.isArray(data.libriSocialiDelibere)) {
         const saved = salvaLibriSocialiOdv(
@@ -7139,7 +7274,11 @@ export default function App() {
         if (macroId === 'centrale') {
           if (Array.isArray(rawData.serviziArchivio)) {
             setArchivioPDF(rawData.serviziArchivio);
-            try { localStorage.setItem('CROCE_ORO_ARCHIVIO_PDF', JSON.stringify(rawData.serviziArchivio)); } catch {}
+            try {
+              localStorage.setItem('CROCE_ORO_SERVIZI_ARCHIVIO', JSON.stringify(rawData.serviziArchivio));
+              localStorage.setItem('CROCE_ORO_ARCHIVIO_PDF', JSON.stringify(rawData.serviziArchivio));
+            } catch {}
+            realtime.reconcileLocalServiziWithCloud(rawData.serviziArchivio).catch(() => {});
             restoredKeysCount++;
           }
           if (Array.isArray(rawData.giornaleBordo)) {
@@ -14540,7 +14679,13 @@ KM TOTALI: ${kmTot} KM`;
           } catch {}
         }
         if (s.serviziArchivio && Array.isArray(s.serviziArchivio) && s.serviziArchivio.length > 0) {
-          setArchivioPDF(s.serviziArchivio);
+          setArchivioPDF((prev) =>
+            mergeServiziArchivioSafe(
+              s.serviziArchivio,
+              prev,
+              Array.isArray(s.codiciEliminati) ? s.codiciEliminati : realtime.getCodiciEliminatiCached()
+            ) as PdfArchiveItem[]
+          );
         }
         if (s.checklistsTemplates && Array.isArray(s.checklistsTemplates) && s.checklistsTemplates.length > 0) {
           setChecklistsTemplates(s.checklistsTemplates);
@@ -16368,6 +16513,16 @@ KM TOTALI: ${kmTot} KM`;
         }
       }),
 
+      // 11b. Sincronizzazione Cloud Firestore in tempo reale dello shard `servizi` (archivio fogli di viaggio)
+      realtime.on('SERVIZI_ARCHIVIO_UPDATED', (payload: any) => {
+        if (payload && Array.isArray(payload.serviziArchivio)) {
+          const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : [];
+          const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, [], codiciElim) as PdfArchiveItem[];
+          setArchivioPDF(puliti);
+          setContatoreMissioni(calcolaProssimoNumeroMissione(puliti, missioneRef.current, getCurrentYearItaly()));
+        }
+      }),
+
       // 12. KM aggiornati da Centrale
       realtime.on('SERVICE_KM_UPDATED', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
@@ -17171,11 +17326,20 @@ KM TOTALI: ${kmTot} KM`;
           return fallback;
         };
         const sediLocali = normalizzaListaSediAssociative(readLS('CROCE_ORO_SEDI_COMPLETE', SEDI_ASSOCIATIVE_INIZIALI));
+        const serviziLocaliUniti = mergeServiziArchivioSafe(
+          readLS('CROCE_ORO_SERVIZI_ARCHIVIO', []),
+          mergeServiziArchivioSafe(
+            readLS('CROCE_ORO_ARCHIVIO_PDF', []),
+            costruisciSchedeDaNotificheProgrammate(),
+            realtime.getCodiciEliminatiCached()
+          ),
+          realtime.getCodiciEliminatiCached()
+        );
         realtime.seedMissingShardsFromLocal({
           volontari: readLS('CROCE_ORO_VOLONTARI_DB', []),
           volontariEliminatiIds: readLS('CROCE_ORO_VOLONTARI_ELIMINATI', []),
           turni: normalizzaTurniSedi(readLS('CROCE_ORO_TURNI_SEDI', TURNI_SEDI_INIZIALI)),
-          serviziArchivio: readLS('CROCE_ORO_SERVIZI_ARCHIVIO', []),
+          serviziArchivio: serviziLocaliUniti,
           bacheca: normalizzaComunicazioniBacheca(readLS('CROCE_ORO_BACHECA_COMUNICAZIONI', COMUNICAZIONI_BACHECA_INIZIALI)),
           bachecaEliminatiIds: readLS('CROCE_ORO_BACHECA_ELIMINATI', []),
           giornaleBordo: readLS('CROCE_ORO_GIORNALE_BORDO', []),
@@ -17207,11 +17371,18 @@ KM TOTALI: ${kmTot} KM`;
           checklistsTemplates: readLS('CROCE_ORO_CHECKLISTS_TEMPLATES', CHECKLIST_TEMPLATES_INIZIALI),
           checklistsCompilate: readLS('CROCE_ORO_CHECKLISTS_COMPILATE', []),
           sedi: sediLocali,
-        }).then(() => {
-          return realtime.reconcileLocalVolontariWithCloud(
+        }).then(async () => {
+          await realtime.reconcileLocalVolontariWithCloud(
             volontariRef.current,
             volontariEliminatiRef.current
           );
+          const recoveredServizi = (await realtime.reconcileLocalServiziWithCloud(
+            mergeServiziArchivioSafe(archivioPDFRef.current, serviziLocaliUniti, realtime.getCodiciEliminatiCached())
+          )) as PdfArchiveItem[];
+          if (Array.isArray(recoveredServizi) && recoveredServizi.length > 0) {
+            setArchivioPDF(recoveredServizi);
+            setContatoreMissioni(calcolaProssimoNumeroMissione(recoveredServizi, missioneRef.current, getCurrentYearItaly()));
+          }
         }).catch(() => {});
       })
     ];
@@ -17776,13 +17947,19 @@ KM TOTALI: ${kmTot} KM`;
     fetch(`${realtime.getApiBaseUrl()}/api/servizi`)
       .then(r => r.json())
       .then(res => {
-        if (res.success && Array.isArray(res.servizi)) {
-          setArchivioPDF(res.servizi);
-          if (res.prossimoProgressivo) {
-            setContatoreMissioni(res.prossimoProgressivo);
-          } else {
-            setContatoreMissioni(calcolaProssimoNumeroMissione(res.servizi, missioneRef.current, getCurrentYearItaly()));
-          }
+        // Non sovrascrivere MAI l'archivio Cloud/locale con una risposta vuota del container Express
+        if (res.success && Array.isArray(res.servizi) && res.servizi.length > 0) {
+          setArchivioPDF((prev) => {
+            const merged = mergeServiziArchivioSafe(
+              prev,
+              res.servizi,
+              realtime.getCodiciEliminatiCached()
+            ) as PdfArchiveItem[];
+            setContatoreMissioni(
+              calcolaProssimoNumeroMissione(merged, missioneRef.current, getCurrentYearItaly())
+            );
+            return merged;
+          });
         }
       })
       .catch(() => {});
@@ -26061,11 +26238,33 @@ KM TOTALI: ${kmTot} KM`;
                       ⚠️ {serviziInAttesaKmCount} IN ATTESA KM
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={handleRicaricaArchivioDaCloud}
+                    disabled={syncArchivioInCorso}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sky-300 font-bold text-[10.5px] flex items-center gap-1.5 border border-sky-500/40 cursor-pointer transition-all active:scale-95"
+                    title="Forza la rilettura dell'Archivio Servizi da Firebase Cloud Firestore e recupera eventuali servizi programmati"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${syncArchivioInCorso ? 'animate-spin' : ''}`} />
+                    <span>{syncArchivioInCorso ? 'Sincronizzo...' : 'Ricarica da Cloud'}</span>
+                  </button>
                   <span className="text-[11px] text-slate-300 font-mono bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
                     {archivioPDF.length} Totali
                   </span>
                 </div>
               </div>
+              {syncArchivioEsito && (
+                <div className="bg-sky-500/10 border border-sky-500/40 rounded-xl px-3 py-2 text-[11px] text-sky-200 font-semibold flex items-center justify-between gap-2">
+                  <span>☁️ {syncArchivioEsito}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSyncArchivioEsito(null)}
+                    className="text-sky-300 hover:text-white text-xs cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
 
               {/* Banner di Allerta se ci sono servizi conclusi senza KM */}
               {serviziInAttesaKmCount > 0 && (

@@ -133,6 +133,120 @@ import { applicaNomiDatabaseDaSync, getNomiDatabaseUpdatedAt } from '../constant
 import { applicaTipologieMezzoDaSync, getTipologieMezzoUpdatedAt } from '../utils/tipologieMezzo';
 import { applicaTipiTurnoDaSync, getTipiTurnoUpdatedAt } from '../utils/tipiTurno';
 import { applicaMetodiPagamentoDaSync } from '../utils/metodiPagamentoStore';
+
+const GHOST_DEMO_SERVICE_CODES = new Set(['CO-VET-ROSSO-2026-001']);
+
+function getServizioKey(item: any): string {
+  if (!item || typeof item !== 'object') return '';
+  return String(item.codice || item.id || '').trim();
+}
+
+function scoreServizioRecord(item: any): number {
+  if (!item || typeof item !== 'object') return 0;
+  let score = 0;
+  if (item.inAttesaInizio === false) score += 100;
+  if (item.firmaOperatoreCentrale) score += 40;
+  if (item.tempi && typeof item.tempi === 'object') {
+    score += Object.values(item.tempi).filter(Boolean).length * 10;
+  }
+  if (Number(item.kmTotali) > 0 || Number(item.kmFine) > 0) score += 20;
+  if (item.testoCompleto && String(item.testoCompleto).length > 80) score += 5;
+  if (Array.isArray(item.animaliCoinvolti) && item.animaliCoinvolti.length > 0) score += 5;
+  return score;
+}
+
+/**
+ * Unisce in modo non distruttivo due elenchi di servizi archiviati (Cloud + Locale),
+ * rimuovendo i codici eliminati e il vecchio record demo fantasma, e conservando
+ * sempre la versione più completa in caso di duplicati sullo stesso codice.
+ */
+export function mergeServiziArchivioSafe(
+  cloudList: any[],
+  localList: any[],
+  codiciEliminati: string[] = []
+): any[] {
+  const deletedSet = new Set(
+    (Array.isArray(codiciEliminati) ? codiciEliminati : [])
+      .map((c) => String(c || '').trim())
+      .filter(Boolean)
+  );
+  const byKey = new Map<string, any>();
+  const orderedKeys: string[] = [];
+
+  const upsert = (item: any) => {
+    const key = getServizioKey(item);
+    if (!key) return;
+    const codice = String(item.codice || '').trim();
+    if (GHOST_DEMO_SERVICE_CODES.has(codice) || GHOST_DEMO_SERVICE_CODES.has(key)) return;
+    if ((codice && deletedSet.has(codice)) || deletedSet.has(key)) return;
+
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, item);
+      orderedKeys.push(key);
+      return;
+    }
+    const existingScore = scoreServizioRecord(existing);
+    const incomingScore = scoreServizioRecord(item);
+    if (incomingScore > existingScore) {
+      byKey.set(key, {
+        ...existing,
+        ...item,
+        tempi: { ...(existing.tempi || {}), ...(item.tempi || {}) },
+      });
+    } else {
+      byKey.set(key, {
+        ...item,
+        ...existing,
+        tempi: { ...(item.tempi || {}), ...(existing.tempi || {}) },
+      });
+    }
+  };
+
+  if (Array.isArray(cloudList)) cloudList.forEach(upsert);
+  if (Array.isArray(localList)) localList.forEach(upsert);
+
+  return orderedKeys.map((k) => byKey.get(k)).filter(Boolean);
+}
+
+function readServiziArchivioFromLocalStorage(): any[] {
+  if (typeof window === 'undefined') return [];
+  const readKey = (key: string): any[] => {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+  return mergeServiziArchivioSafe(
+    readKey('CROCE_ORO_SERVIZI_ARCHIVIO'),
+    readKey('CROCE_ORO_ARCHIVIO_PDF'),
+    []
+  );
+}
+
+function saveServiziArchivioToLocalStorage(list: any[]): void {
+  if (typeof window === 'undefined' || !Array.isArray(list)) return;
+  try {
+    localStorage.setItem('CROCE_ORO_SERVIZI_ARCHIVIO', JSON.stringify(list));
+  } catch {
+    try {
+      // Fallback compatto se localStorage è vicino al limite di quota: conserva tutti i metadati testuali
+      const compact = list.map((s: any) => {
+        if (!s || typeof s !== 'object') return s;
+        const copy = { ...s };
+        if (typeof copy.pdfBase64 === 'string' && copy.pdfBase64.length > 50_000) {
+          delete copy.pdfBase64;
+        }
+        return copy;
+      });
+      localStorage.setItem('CROCE_ORO_SERVIZI_ARCHIVIO', JSON.stringify(compact));
+    } catch {}
+  }
+}
 import { applicaCategorieCostiServizioDaSync } from '../utils/categorieCostiServizioStore';
 import { applicaRegolaNotificaScadenzeDaSync } from '../utils/avvisiManutenzioneMezzi';
 import { applicaRubricaNumeriUtiliDaSync, getRubricaNumeriUtiliUpdatedAt } from '../utils/rubricaNumeriUtiliStore';
@@ -3679,9 +3793,48 @@ class RealtimeService {
                 const merged = mergeComunicazioniBachecaSafe(payload.bacheca, localBacheca, deletedIds);
                 this.cloudState.bachecaEliminatiIds = deletedIds;
                 this.applyCloudShardPayload('bacheca', { ...payload, bacheca: merged, bachecaEliminatiIds: deletedIds }, false);
+              } else if (shardId === 'servizi') {
+                const mergedCodiciElim = Array.from(
+                  new Set([
+                    ...(Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : []),
+                    ...(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []),
+                  ].filter(Boolean))
+                );
+                const cloudServizi = Array.isArray(payload.serviziArchivio) ? payload.serviziArchivio : [];
+                const localServizi = Array.isArray(this.cloudState.serviziArchivio)
+                  ? this.cloudState.serviziArchivio
+                  : [];
+                const mergedServizi = mergeServiziArchivioSafe(cloudServizi, localServizi, mergedCodiciElim);
+                const pickNonEmptyArray = (key: string) => {
+                  const localArr = Array.isArray(this.cloudState[key]) ? this.cloudState[key] : null;
+                  const cloudArr = Array.isArray(payload[key]) ? payload[key] : null;
+                  if (localArr && localArr.length > 0) return localArr;
+                  if (cloudArr && cloudArr.length > 0) return cloudArr;
+                  return localArr ?? cloudArr ?? [];
+                };
+                const mergedPayload = {
+                  ...payload,
+                  serviziArchivio: mergedServizi,
+                  codiciEliminati: mergedCodiciElim,
+                  corsiFormazione: pickNonEmptyArray('corsiFormazione'),
+                  noteDiDebito: pickNonEmptyArray('noteDiDebito'),
+                  ricevuteContabilita: pickNonEmptyArray('ricevuteContabilita'),
+                  tessereAssociative: pickNonEmptyArray('tessereAssociative'),
+                  altreEntrateUscite: pickNonEmptyArray('altreEntrateUscite'),
+                  costiGestione: pickNonEmptyArray('costiGestione'),
+                };
+                this.applyCloudShardPayload('servizi', mergedPayload, false);
               } else {
-                const localBefore = { ...this.cloudState };
-                this.applyCloudShardPayload(shardId, { ...payload, ...localBefore }, false);
+                // Non sovrascrivere mai array cloud popolati con array locali vuoti (es. da boot Express vuoto)
+                const mergedGeneric: Record<string, any> = { ...payload };
+                for (const [k, v] of Object.entries(this.cloudState)) {
+                  if (v === undefined) continue;
+                  if (Array.isArray(v) && v.length === 0 && Array.isArray(payload[k]) && payload[k].length > 0) {
+                    continue;
+                  }
+                  mergedGeneric[k] = v;
+                }
+                this.applyCloudShardPayload(shardId, mergedGeneric, false);
               }
               this.flushShardToFirestore(shardId).catch((err) => {
                 this.lastError = err?.message || `Errore sync ${shardId}`;
@@ -4457,9 +4610,14 @@ class RealtimeService {
     }
     if (shardId === 'servizi') {
       if (Array.isArray(payload.serviziArchivio)) {
+        const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : [];
+        const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, [], codiciElim);
+        this.cloudState.serviziArchivio = puliti;
+        this.cloudState.codiciEliminati = codiciElim;
+        saveServiziArchivioToLocalStorage(puliti);
         this.emit('SERVIZI_ARCHIVIO_UPDATED', {
-          serviziArchivio: payload.serviziArchivio,
-          codiciEliminati: payload.codiciEliminati || [],
+          serviziArchivio: puliti,
+          codiciEliminati: codiciElim,
         });
       }
       if (Array.isArray(payload.corsiFormazione)) {
@@ -5110,6 +5268,60 @@ class RealtimeService {
     this.pushVolontariToExpressIfNeeded(merged, deletedIds);
     this.emit('VOLONTARI_UPDATED', { volontari: merged, volontariEliminatiIds: deletedIds });
     return true;
+  }
+
+  public getServiziArchivioCached(): any[] {
+    return Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
+  }
+
+  public getCodiciEliminatiCached(): string[] {
+    return Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
+  }
+
+  /**
+   * Riconcilia in modo non distruttivo eventuali servizi presenti in locale o ricostruiti dalle notifiche
+   * con lo shard `servizi` su Cloud Firestore, senza mai riesumare servizi eliminati manualmente.
+   */
+  public async reconcileLocalServiziWithCloud(localServizi: any[]): Promise<any[]> {
+    const codiciElim = this.getCodiciEliminatiCached();
+    const cloudList = this.getServiziArchivioCached();
+    const merged = mergeServiziArchivioSafe(cloudList, Array.isArray(localServizi) ? localServizi : [], codiciElim);
+    const cloudKeys = new Set(cloudList.map((s: any) => getServizioKey(s)).filter(Boolean));
+    const addedCount = merged.filter((s: any) => !cloudKeys.has(getServizioKey(s))).length;
+
+    if (addedCount > 0 || merged.length !== cloudList.length) {
+      this.cloudState.serviziArchivio = merged;
+      saveServiziArchivioToLocalStorage(merged);
+      if (this.firebaseSession.isAuthorized && addedCount > 0) {
+        await this.flushShardToFirestore('servizi');
+      }
+      this.emit('SERVIZI_ARCHIVIO_UPDATED', {
+        serviziArchivio: merged,
+        codiciEliminati: codiciElim,
+      });
+    }
+    return merged;
+  }
+
+  /**
+   * Forza una lettura diretta dello shard `servizi` dal server Cloud Firestore (bypass cache)
+   * per recuperare immediatamente tutti i fogli di viaggio salvati in cloud.
+   */
+  public async refreshServiziFromCloud(): Promise<{
+    servizi: any[];
+    codiciEliminati: string[];
+    fromCloud: boolean;
+  }> {
+    let fromCloud = false;
+    if (this.firebaseSession.isAuthorized) {
+      await this.refreshShardFromServer('servizi');
+      fromCloud = true;
+    }
+    return {
+      servizi: this.getServiziArchivioCached(),
+      codiciEliminati: this.getCodiciEliminatiCached(),
+      fromCloud,
+    };
   }
 
   // Metodi pubblici gestione Firebase Cloud Sync
@@ -6810,9 +7022,11 @@ class RealtimeService {
         break;
       }
       case 'ARCHIVE_SERVICE': {
-        const current = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
-        const filtered = current.filter((x: any) => x.codice !== data?.codice && x.id !== data?.id);
+        const baseCloud = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
+        const baseList = baseCloud.length > 0 ? baseCloud : readServiziArchivioFromLocalStorage();
+        const filtered = baseList.filter((x: any) => x.codice !== data?.codice && x.id !== data?.id);
         filtered.unshift(data);
+        saveServiziArchivioToLocalStorage(filtered);
         this.scheduleShardWrite('servizi', { serviziArchivio: filtered });
         break;
       }
@@ -6829,6 +7043,7 @@ class RealtimeService {
               }
             : s
         );
+        saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', { serviziArchivio: updated });
         break;
       }
@@ -6846,6 +7061,7 @@ class RealtimeService {
               }
             : s
         );
+        saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', { serviziArchivio: updated });
         break;
       }
@@ -6854,6 +7070,7 @@ class RealtimeService {
         const updated = current.map((s: any) =>
           s.id === data?.id || s.codice === data?.codice ? data : s
         );
+        saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', { serviziArchivio: updated });
         break;
       }
@@ -6865,6 +7082,7 @@ class RealtimeService {
         const clearActive =
           this.cloudState.activeMission &&
           (this.cloudState.activeMission.codice === data?.codice || this.cloudState.activeMission.id === data?.id);
+        saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', {
           serviziArchivio: updated,
           codiciEliminati: Array.from(codiciElim),
@@ -6881,6 +7099,7 @@ class RealtimeService {
         const codiciElim = new Set(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []);
         codSet.forEach((c: any) => codiciElim.add(c));
         const updated = current.filter((s: any) => !idSet.has(s.id) && !codSet.has(s.codice));
+        saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', {
           serviziArchivio: updated,
           codiciEliminati: Array.from(codiciElim),
