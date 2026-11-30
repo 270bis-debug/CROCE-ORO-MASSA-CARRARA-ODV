@@ -382,19 +382,29 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
         }
       } else {
         const dataOra = formatDateTimeItaly(undefined, false);
-        setErrore(`🚨 ACCOUNT BLOCCATO! Hai inserito 3 volte il PIN errato. È stata inviata una notifica immediata all'Amministratore per decidere se azzerare gli sbagli o inviarti l'invito per il reset della password/PIN.`);
+        const bloccoTs = Date.now();
+        setErrore(`🚨 ACCOUNT BLOCCATO! Hai inserito 3 volte il PIN errato. È stata inviata una notifica immediata all'Amministratore e al Presidente per decidere se azzerare gli sbagli o inviarti l'invito per il reset della password/PIN.`);
         if (onAggiornaVolontari) {
           const aggiornati = volontari.map(v => v.id === vol.id ? {
             ...v,
             tentativiErrati: 3,
             bloccatoPerTentativi: true,
-            dataBlocco: dataOra
+            dataBlocco: dataOra,
+            bloccoUpdatedAt: bloccoTs
           } : v);
           onAggiornaVolontari(aggiornati);
         }
+        realtime.notifyVolunteerAccountLocked({
+          volontarioId: vol.id,
+          volontarioNome: `${vol.nome} ${vol.cognome}`.trim(),
+          qualifica: vol.qualifica,
+          dataBlocco: dataOra,
+          bloccoUpdatedAt: bloccoTs,
+          pinHash: vol.pinHash,
+        }).catch(() => {});
         if (onNotificaRadio) {
           onNotificaRadio(
-            `🚨 ALLARME SICUREZZA: Il volontario ${vol.nome} ${vol.cognome} (${vol.qualifica}) ha inserito per 3 volte il PIN errato! Account BLOCCATO. Inviata notifica all'Amministratore per sblocco o invito al reset password/PIN.`,
+            `🚨 ALLARME SICUREZZA: Il volontario ${vol.nome} ${vol.cognome} (${vol.qualifica}) ha inserito per 3 volte il PIN errato! Account BLOCCATO. Inviata notifica all'Amministratore e al Presidente per sblocco o invito al reset password/PIN.`,
             'allarme'
           );
         }

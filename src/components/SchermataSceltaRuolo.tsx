@@ -264,19 +264,29 @@ export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
         }
       } else {
         const dataOra = formatDateTimeItaly(undefined, false);
-        setErrorePin(`🚨 ACCOUNT OPERATORE BLOCCATO! Hai inserito 3 volte il PIN errato. È stata inviata una notifica immediata all'Amministratore della Centrale per decidere se azzerare gli sbagli o inviarti l'invito per il reset della password/PIN.`);
+        const bloccoTs = Date.now();
+        setErrorePin(`🚨 ACCOUNT OPERATORE BLOCCATO! Hai inserito 3 volte il PIN errato. È stata inviata una notifica immediata all'Amministratore e al Presidente per decidere se azzerare gli sbagli o inviarti l'invito per il reset della password/PIN.`);
         if (onAggiornaVolontari) {
           const aggiornati = volontari.map(v => v.id === op.id ? {
             ...v,
             tentativiErrati: 3,
             bloccatoPerTentativi: true,
-            dataBlocco: dataOra
+            dataBlocco: dataOra,
+            bloccoUpdatedAt: bloccoTs
           } : v);
           onAggiornaVolontari(aggiornati);
         }
+        realtime.notifyVolunteerAccountLocked({
+          volontarioId: op.id,
+          volontarioNome: `${op.nome} ${op.cognome}`.trim(),
+          qualifica: op.qualifica,
+          dataBlocco: dataOra,
+          bloccoUpdatedAt: bloccoTs,
+          pinHash: op.pinHash,
+        }).catch(() => {});
         if (onNotificaRadio) {
           onNotificaRadio(
-            `🚨 ALLARME SICUREZZA: L'Operatore Centrale ${op.nome} ${op.cognome} ha inserito 3 volte il PIN errato! Account BLOCCATO. Inviata notifica all'Amministratore per sblocco o invito al reset password/PIN.`,
+            `🚨 ALLARME SICUREZZA: L'Operatore Centrale ${op.nome} ${op.cognome} ha inserito 3 volte il PIN errato! Account BLOCCATO. Inviata notifica all'Amministratore e al Presidente per sblocco o invito al reset password/PIN.`,
             'allarme'
           );
         }

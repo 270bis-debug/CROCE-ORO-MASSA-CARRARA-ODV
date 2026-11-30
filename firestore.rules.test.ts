@@ -401,6 +401,40 @@ export const DIRTY_DOZEN_PAYLOADS = [
       status: 'pending'
     },
     expected: 'PERMISSION_DENIED'
+  },
+  {
+    name: '38_volunteer_ops_account_bloccato_status_applied_spoof',
+    path: '/volunteer_ops/op-accountbloccato-123456',
+    operation: 'create',
+    auth: null,
+    payload: {
+      opId: 'op-accountbloccato-123456',
+      scope: 'croce_oro_vol_op',
+      actionType: 'account_bloccato',
+      volontarioId: 'vol-ricci',
+      volontarioNome: 'Noemi Ricci',
+      payloadJson: '{"tentativiErrati":3,"dataBlocco":"30/11/2026 06:00"}',
+      verifyingPinHash: '0'.repeat(64),
+      status: 'applied'
+    },
+    expected: 'PERMISSION_DENIED'
+  },
+  {
+    name: '39_volunteer_ops_account_bloccato_wrong_pin_hash',
+    path: '/volunteer_ops/op-accountbloccato-123457',
+    operation: 'create',
+    auth: null,
+    payload: {
+      opId: 'op-accountbloccato-123457',
+      scope: 'croce_oro_vol_op',
+      actionType: 'account_bloccato',
+      volontarioId: 'vol-ricci',
+      volontarioNome: 'Noemi Ricci',
+      payloadJson: '{"tentativiErrati":3,"dataBlocco":"30/11/2026 06:00"}',
+      verifyingPinHash: '0'.repeat(64),
+      status: 'pending'
+    },
+    expected: 'PERMISSION_DENIED'
   }
 ];
 

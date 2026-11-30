@@ -8272,18 +8272,19 @@ export default function App() {
   // Calcolo account bloccati per 3 tentativi PIN errati
   const accountBloccati = volontari.filter(v => v.bloccatoPerTentativi || (v.tentativiErrati && v.tentativiErrati >= 3));
 
-  // Quando l'amministratore è loggato e ci sono account bloccati, apre la notifica/modale decisionale
+  // Quando l'Amministratore o il Presidente è loggato e ci sono account bloccati, apre la notifica/modale decisionale
   useEffect(() => {
-    if (ruolo === 'admin' && utenteCentrale?.isAdmin && accountBloccati.length > 0 && accountBloccati.length > ultimoNumeroBloccatiRef.current) {
+    if (ruolo === 'admin' && isCentraleAdmin && accountBloccati.length > 0 && accountBloccati.length > ultimoNumeroBloccatiRef.current) {
       setModalDecisioneSbloccoAperta(true);
     }
     ultimoNumeroBloccatiRef.current = accountBloccati.length;
-  }, [accountBloccati.length, ruolo, utenteCentrale?.isAdmin]);
+  }, [accountBloccati.length, ruolo, isCentraleAdmin]);
 
   const handleAzzeraSbagliESblocca = (v: Volontario) => {
+    const nowTs = Date.now();
     const aggiornati = volontari.map(item =>
       item.id === v.id
-        ? { ...item, tentativiErrati: 0, bloccatoPerTentativi: false, dataBlocco: undefined }
+        ? { ...item, tentativiErrati: 0, bloccatoPerTentativi: false, dataBlocco: undefined, bloccoUpdatedAt: undefined, sbloccoUpdatedAt: nowTs }
         : item
     );
     aggiornaVolontari(aggiornati);
@@ -8298,6 +8299,7 @@ export default function App() {
 
   const handleAzzeraESpedisciInvitoReset = (v: Volontario) => {
     const dataOra = formatDateTimeItaly(undefined, false);
+    const nowTs = Date.now();
     const pinProvv = String(Math.floor(1000 + Math.random() * 9000));
     const token = generaTokenResetPinSicuro();
 
@@ -8308,6 +8310,8 @@ export default function App() {
       tentativiErrati: 0,
       bloccatoPerTentativi: false,
       dataBlocco: undefined,
+      bloccoUpdatedAt: undefined,
+      sbloccoUpdatedAt: nowTs,
       richiedeResetPassword: true,
       resetToken: token,
       dataRichiestaResetPassword: dataOra,

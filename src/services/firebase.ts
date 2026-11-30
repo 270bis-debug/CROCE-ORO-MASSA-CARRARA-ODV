@@ -1131,6 +1131,100 @@ export function syncPinResetProfilesFirestore(
   return profileSyncChain;
 }
 
+async function withTimeoutPromise<T>(promise: Promise<T>, ms: number, timeoutCode = 'timeout'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err: any = new Error(`Operazione scaduta dopo ${ms}ms`);
+          err.code = timeoutCode;
+          reject(err);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function completaResetPinProfiloViaRest(
+  volId: string,
+  proof: string,
+  pinNuovo: string,
+  timeoutMs = 10000
+): Promise<{ ok: boolean; code?: string; message?: string; retryWithSdk?: boolean }> {
+  if (typeof fetch !== 'function') {
+    return { ok: false, code: 'no-fetch', retryWithSdk: true };
+  }
+  const projectId = String(firebaseConfig.projectId || '').trim();
+  const dbId = String(firebaseConfig.firestoreDatabaseId || '(default)').trim();
+  const apiKey = String(firebaseConfig.apiKey || '').trim();
+  if (!projectId || !apiKey) {
+    return { ok: false, code: 'missing-config', retryWithSdk: true };
+  }
+
+  const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents`;
+  const docName = `projects/${projectId}/databases/${dbId}/documents/pin_reset_profiles/${volId}`;
+  const commitBody = {
+    writes: [
+      {
+        update: {
+          name: docName,
+          fields: {
+            status: { stringValue: 'completed' },
+            nuovoPin: { stringValue: pinNuovo },
+            verifyingProofHash: { stringValue: proof },
+          },
+        },
+        updateMask: {
+          fieldPaths: ['status', 'nuovoPin', 'verifyingProofHash'],
+        },
+        updateTransforms: [
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'completedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+        currentDocument: { exists: true },
+      },
+    ],
+  };
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => controller?.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseFs}:commit?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(commitBody),
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (res.ok) {
+      return { ok: true };
+    }
+    const body = await res.json().catch(() => null);
+    const errMsg = String(body?.error?.message || `HTTP ${res.status}`);
+    if (res.status === 403 || errMsg.includes('PERMISSION_DENIED')) {
+      return { ok: false, code: 'permission-denied', message: errMsg, retryWithSdk: false };
+    }
+    if (res.status === 404 || errMsg.includes('NOT_FOUND')) {
+      return { ok: false, code: 'not-found', message: errMsg, retryWithSdk: false };
+    }
+    return { ok: false, code: `http-${res.status}`, message: errMsg, retryWithSdk: true };
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError';
+    return {
+      ok: false,
+      code: isAbort ? 'timeout' : 'network-error',
+      message: isAbort ? 'Connessione al server troppo lenta (timeout).' : (err?.message || 'Errore di rete'),
+      retryWithSdk: !isAbort,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function completaResetPinProfiloFirestore(
   volunteerId: string,
   verifyingProofHash: string,
@@ -1147,14 +1241,25 @@ export async function completaResetPinProfiloFirestore(
     return { ok: false, code: 'invalid-pin', message: 'Il nuovo PIN deve essere di 4 cifre numeriche e non riservato.' };
   }
 
+  // 1. Percorso diretto HTTPS REST (immune ai blocchi WebChannel su Apple iOS Safari / PWA / Private Relay)
+  const restRes = await completaResetPinProfiloViaRest(volId, proof, pinNuovo, 10000);
+  if (restRes.ok || !restRes.retryWithSdk) {
+    return { ok: restRes.ok, code: restRes.code, message: restRes.message };
+  }
+
+  // 2. Fallback SDK Firestore con timeout rigido (8s) per non congelare mai il pulsante "Verifica..."
   try {
-    await updateDoc(doc(db, 'pin_reset_profiles', volId), {
-      status: 'completed',
-      nuovoPin: pinNuovo,
-      verifyingProofHash: proof,
-      updatedAt: serverTimestamp(),
-      completedAt: serverTimestamp(),
-    });
+    await withTimeoutPromise(
+      updateDoc(doc(db, 'pin_reset_profiles', volId), {
+        status: 'completed',
+        nuovoPin: pinNuovo,
+        verifyingProofHash: proof,
+        updatedAt: serverTimestamp(),
+        completedAt: serverTimestamp(),
+      }),
+      8000,
+      'timeout'
+    );
     return { ok: true };
   } catch (err: any) {
     const code = String(err?.code || '');
@@ -1758,6 +1863,7 @@ export interface PublicVolunteerRosterEntry {
   sezioneAppartenenzaNome?: string;
   bloccatoPerTentativi?: boolean;
   tentativiErrati?: number;
+  sbloccoUpdatedAt?: number;
   richiedeResetPassword?: boolean;
 }
 
@@ -1873,11 +1979,12 @@ export function buildPublicVolunteerRosterEntries(volontari: any[]): PublicVolun
     if (typeof v.sezioneAppartenenzaNome === 'string' && v.sezioneAppartenenzaNome.trim()) {
       entry.sezioneAppartenenzaNome = v.sezioneAppartenenzaNome.trim().slice(0, 120);
     }
-    if (v.bloccatoPerTentativi) {
-      entry.bloccatoPerTentativi = true;
-    }
-    if (typeof v.tentativiErrati === 'number' && v.tentativiErrati > 0) {
-      entry.tentativiErrati = Math.min(3, Math.floor(v.tentativiErrati));
+    entry.bloccatoPerTentativi = Boolean(v.bloccatoPerTentativi);
+    entry.tentativiErrati = typeof v.tentativiErrati === 'number' && v.tentativiErrati > 0
+      ? Math.min(3, Math.floor(v.tentativiErrati))
+      : 0;
+    if (typeof v.sbloccoUpdatedAt === 'number' && Number.isFinite(v.sbloccoUpdatedAt) && v.sbloccoUpdatedAt > 0) {
+      entry.sbloccoUpdatedAt = Math.floor(v.sbloccoUpdatedAt);
     }
     if (v.richiedeResetPassword) {
       entry.richiedeResetPassword = true;
@@ -1924,9 +2031,10 @@ export function convertPublicRosterEntriesToVolontari(entries: PublicVolunteerRo
       ...(Array.isArray(e.sediTurniAbilitate) ? { sediTurniAbilitate: e.sediTurniAbilitate } : {}),
       ...(e.sezioneAppartenenzaId ? { sezioneAppartenenzaId: e.sezioneAppartenenzaId } : {}),
       ...(e.sezioneAppartenenzaNome ? { sezioneAppartenenzaNome: e.sezioneAppartenenzaNome } : {}),
-      ...(e.bloccatoPerTentativi ? { bloccatoPerTentativi: true } : {}),
-      ...(typeof e.tentativiErrati === 'number' ? { tentativiErrati: e.tentativiErrati } : {}),
-      ...(e.richiedeResetPassword ? { richiedeResetPassword: true } : {}),
+      bloccatoPerTentativi: Boolean(e.bloccatoPerTentativi),
+      tentativiErrati: typeof e.tentativiErrati === 'number' ? e.tentativiErrati : 0,
+      ...(typeof e.sbloccoUpdatedAt === 'number' && e.sbloccoUpdatedAt > 0 ? { sbloccoUpdatedAt: e.sbloccoUpdatedAt } : {}),
+      richiedeResetPassword: Boolean(e.richiedeResetPassword),
     }));
 }
 
@@ -4007,6 +4115,7 @@ export type VolunteerOpActionType =
   | 'mission_draft'
   | 'mission_autonomous'
   | 'notifica_servizio_letta'
+  | 'account_bloccato'
   | 'rifornimento'
   | 'guasto'
   | 'assemblea_voto';
@@ -4022,6 +4131,63 @@ export interface VolunteerOpRecord {
   status: 'pending' | 'applied';
   createdAt?: any;
   updatedAt?: any;
+}
+
+async function submitVolunteerOpViaRest(docFields: {
+  opId: string;
+  actionType: VolunteerOpActionType;
+  volontarioId: string;
+  volontarioNome: string;
+  payloadJson: string;
+  verifyingPinHash: string;
+}): Promise<boolean> {
+  if (typeof fetch !== 'function') return false;
+  const projectId = String(firebaseConfig.projectId || '').trim();
+  const dbId = String(firebaseConfig.firestoreDatabaseId || '(default)').trim();
+  const apiKey = String(firebaseConfig.apiKey || '').trim();
+  if (!projectId || !apiKey) return false;
+  const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents`;
+  const docName = `projects/${projectId}/databases/${dbId}/documents/volunteer_ops/${docFields.opId}`;
+  const commitBody = {
+    writes: [
+      {
+        update: {
+          name: docName,
+          fields: {
+            opId: { stringValue: docFields.opId },
+            scope: { stringValue: VOLUNTEER_OP_SCOPE },
+            actionType: { stringValue: docFields.actionType },
+            volontarioId: { stringValue: docFields.volontarioId },
+            volontarioNome: { stringValue: docFields.volontarioNome },
+            payloadJson: { stringValue: docFields.payloadJson },
+            verifyingPinHash: { stringValue: docFields.verifyingPinHash },
+            status: { stringValue: 'pending' },
+          },
+        },
+        updateTransforms: [
+          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+        currentDocument: { exists: false },
+      },
+    ],
+  };
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => controller?.abort(), 9000);
+  try {
+    const res = await fetch(`${baseFs}:commit?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(commitBody),
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function submitVolunteerOpFirestore(input: {
@@ -4060,19 +4226,35 @@ export async function submitVolunteerOpFirestore(input: {
   const ref = doc(db, 'volunteer_ops', opId);
 
   for (const hash of hashes) {
+    // Su iOS Safari / WebKit il commit REST diretto evita blocchi silenziosi WebChannel
+    const restOk = await submitVolunteerOpViaRest({
+      opId,
+      actionType: input.actionType,
+      volontarioId: volId,
+      volontarioNome: nome,
+      payloadJson,
+      verifyingPinHash: hash,
+    });
+    if (restOk) {
+      return { ok: true, opId };
+    }
     try {
-      await setDoc(ref, {
-        opId,
-        scope: VOLUNTEER_OP_SCOPE,
-        actionType: input.actionType,
-        volontarioId: volId,
-        volontarioNome: nome,
-        payloadJson,
-        verifyingPinHash: hash,
-        status: 'pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withTimeoutPromise(
+        setDoc(ref, {
+          opId,
+          scope: VOLUNTEER_OP_SCOPE,
+          actionType: input.actionType,
+          volontarioId: volId,
+          volontarioNome: nome,
+          payloadJson,
+          verifyingPinHash: hash,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        8000,
+        'timeout'
+      );
       return { ok: true, opId };
     } catch {
       // Ritenta con eventuale hash successivo

@@ -3382,6 +3382,60 @@ class RealtimeService {
             }
             break;
           }
+          case 'account_bloccato': {
+            const volId = String(parsed.volontarioId || op.volontarioId || '').trim();
+            const dataBlocco = String(parsed.dataBlocco || formatDateTimeItaly(undefined, false));
+            const bloccoTs = typeof parsed.bloccoUpdatedAt === 'number' && parsed.bloccoUpdatedAt > 0
+              ? parsed.bloccoUpdatedAt
+              : Date.now();
+            const currentVols = Array.isArray(this.cloudState.volontari) ? [...this.cloudState.volontari] : [];
+            const idx = currentVols.findIndex((v: any) => v && v.id === volId);
+            if (idx >= 0) {
+              const targetVol = currentVols[idx];
+              const lastUnlockTs = Number(targetVol.sbloccoUpdatedAt || 0);
+              // Applica il blocco solo se non è già stato sbloccato successivamente dall'Amministratore/Presidente
+              if (bloccoTs >= lastUnlockTs) {
+                const updatedVols = currentVols.map((v: any, i: number) =>
+                  i === idx
+                    ? {
+                        ...v,
+                        tentativiErrati: 3,
+                        bloccatoPerTentativi: true,
+                        dataBlocco,
+                        bloccoUpdatedAt: bloccoTs,
+                      }
+                    : v
+                );
+                const deletedIds = normalizeDeletedIds(this.cloudState.volontariEliminatiIds);
+                this.cloudState.volontari = updatedVols;
+                this.scheduleShardWrite('volontari', {
+                  volontari: updatedVols,
+                  volontariEliminatiIds: deletedIds,
+                });
+                syncPublicVolunteerRosterFirestore(updatedVols, deletedIds).catch(() => {});
+                this.emit('VOLONTARI_UPDATED', {
+                  volontari: updatedVols,
+                  volontariEliminatiIds: deletedIds,
+                });
+
+                const nomeCompleto = `${targetVol.nome || ''} ${targetVol.cognome || ''}`.trim() || op.volontarioNome || 'Volontario';
+                const qual = String(parsed.qualifica || targetVol.qualifica || 'Volontario');
+                const notif = {
+                  id: `blocco-${volId}-${bloccoTs}`,
+                  orario: formatTimeItaly(),
+                  messaggio: `🚨 ALLARME SICUREZZA: Il profilo ${nomeCompleto} (${qual}) ha inserito per 3 volte il PIN errato da smartphone (${dataBlocco})! Account BLOCCATO. Amministratore e Presidente possono decidere lo sblocco o il reset PIN.`,
+                  tipo: 'allarme',
+                };
+                const existingNotifs = Array.isArray(this.cloudState.notifications) ? [...this.cloudState.notifications] : [];
+                const nextNotifs = [...existingNotifs.slice(-199), notif];
+                this.cloudState.notifications = nextNotifs;
+                this.scheduleShardWrite('mission', { notifications: nextNotifs });
+                this.emit('RADIO_NOTIFICATION', { notification: notif });
+                appliedCount++;
+              }
+            }
+            break;
+          }
           case 'assemblea_voto': {
             const conv = Array.isArray(parsed.convocazioni) ? parsed.convocazioni : [];
             const sond = Array.isArray(parsed.sondaggi) ? parsed.sondaggi : [];
@@ -7926,6 +7980,42 @@ class RealtimeService {
    * Pubblica la firma digitale di un volontario sul canale sicuro /volunteer_activity/{volunteerId}
    * così raggiunge immediatamente la Centrale anche se lo smartphone non è autenticato con Google.
    */
+  /**
+   * Notifica immediatamente via Cloud Firestore (canale zero-PII volunteer_ops) il blocco di un profilo
+   * dopo 3 tentativi PIN errati anche da smartphone volontari non autenticati Google, così Amministratore
+   * e Presidente ricevono subito l'allarme e la modale di sblocco/reset.
+   */
+  public async notifyVolunteerAccountLocked(input: {
+    volontarioId: string;
+    volontarioNome: string;
+    qualifica?: string;
+    dataBlocco: string;
+    bloccoUpdatedAt?: number;
+    pinHash?: string;
+  }): Promise<boolean> {
+    const volId = String(input?.volontarioId || '').trim();
+    if (!volId || volId === 'vol-admin' || volId === 'admin-centrale-root') return false;
+    if (this.firebaseSession.isAuthorized) {
+      // Terminale già autenticato su Firestore: aggiornaVolontari sincronizza direttamente sync_shards/volontari
+      return true;
+    }
+    const res = await submitVolunteerOpFirestore({
+      actionType: 'account_bloccato',
+      volontarioId: volId,
+      volontarioNome: input.volontarioNome || 'Volontario',
+      payload: {
+        volontarioId: volId,
+        volontarioNome: input.volontarioNome || 'Volontario',
+        qualifica: input.qualifica || 'Volontario',
+        tentativiErrati: 3,
+        dataBlocco: input.dataBlocco,
+        bloccoUpdatedAt: input.bloccoUpdatedAt || Date.now(),
+      },
+      verifyingPinHashes: [input.pinHash],
+    });
+    return res.ok;
+  }
+
   public async publishVolunteerSignature(input: {
     volunteerId: string;
     firmaBase64: string;

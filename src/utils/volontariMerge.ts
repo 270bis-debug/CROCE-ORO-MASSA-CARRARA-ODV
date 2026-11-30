@@ -205,6 +205,34 @@ function mergeSingleVolontario<T extends Record<string, any>>(base: T, incoming:
       }
       continue;
     }
+    if (key === 'bloccatoPerTentativi' || key === 'tentativiErrati') {
+      // Se il profilo locale ha appena subito un blocco più recente dell'ultimo sblocco admin dal roster pubblico,
+      // mantieni lo stato bloccato locale finché la Centrale non registra lo sblocco (sbloccoUpdatedAt > bloccoUpdatedAt)
+      if (incomingIsRosterOnly) {
+        const baseBloccoTs = Number(base.bloccoUpdatedAt || 0);
+        const incSbloccoTs = Number(incoming.sbloccoUpdatedAt || 0);
+        const pinChanged =
+          typeof incoming.pinHash === 'string' &&
+          incoming.pinHash.length === 64 &&
+          typeof base.pinHash === 'string' &&
+          base.pinHash.length === 64 &&
+          incoming.pinHash !== base.pinHash;
+
+        if (incoming.bloccatoPerTentativi === true) {
+          merged[key] = val;
+        } else if (incSbloccoTs > baseBloccoTs || pinChanged || baseBloccoTs === 0) {
+          // L'Amministratore/Presidente ha sbloccato o cambiato il PIN (oppure era un vecchio blocco privo di timestamp): sblocca subito il device!
+          merged[key] = key === 'bloccatoPerTentativi' ? false : 0;
+          if (key === 'bloccatoPerTentativi') {
+            merged.dataBlocco = undefined;
+            merged.bloccoUpdatedAt = undefined;
+          }
+        }
+        continue;
+      }
+      merged[key] = val;
+      continue;
+    }
     merged[key] = val;
   }
 

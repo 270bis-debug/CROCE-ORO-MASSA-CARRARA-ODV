@@ -91,17 +91,27 @@ export const ModalResetPassword: React.FC<ModalResetPasswordProps> = ({
     try {
       const oldToken = volontarioAttuale.resetToken;
       const emailMatch = Boolean(emailRegistrata && emailInput && emailInput === emailRegistrata);
-      const pinProvvMatch = Boolean(
+      const pinProvvMatchPlain = Boolean(
         volontarioAttuale.pin && pinProvvInputPulito && pinProvvInputPulito === String(volontarioAttuale.pin).trim()
       );
-      const localMatch = emailMatch || pinProvvMatch;
+      const pinProvvMatchHash = Boolean(
+        /^\d{4}$/.test(pinProvvInputPulito) &&
+        typeof volontarioAttuale.pinHash === 'string' &&
+        volontarioAttuale.pinHash.length === 64 &&
+        buildPinResetHash(volontarioAttuale.id, pinProvvInputPulito) === volontarioAttuale.pinHash
+      );
+      const isAuthorizedOperatorSession = realtime.getFirebaseSession().isAuthorized;
+      // Su dispositivi con sessione operatore Google autorizzata basta il match locale;
+      // su smartphone volontari senza Google Auth è indispensabile la conferma cloud (Firestore/Express)
+      const localMatch = isAuthorizedOperatorSession && (emailMatch || pinProvvMatchPlain || pinProvvMatchHash);
 
       let verifiedByFirestoreProfile = false;
       let emailVerifiedByCloud = false;
       let verifiedByFirestoreTicket = false;
       let verifiedByExpress = false;
+      let lastCloudErrorCode = '';
 
-      // 1. Verifica crittografica zero-PII su Cloud Firestore (funziona anche senza account Google e anche con cache telefono non aggiornata)
+      // 1. Verifica crittografica zero-PII su Cloud Firestore (via REST diretto + fallback SDK con timeout: immune ai blocchi su iPhone/Safari)
       const candidateProofs: Array<{ hash: string; kind: 'pin' | 'email' }> = [];
       if (/^\d{4}$/.test(pinProvvInputPulito)) {
         const pHash = buildPinResetHash(volontarioAttuale.id, pinProvvInputPulito);
@@ -119,9 +129,10 @@ export const ModalResetPassword: React.FC<ModalResetPasswordProps> = ({
           if (candidate.kind === 'email') emailVerifiedByCloud = true;
           break;
         }
+        if (res.code) lastCloudErrorCode = res.code;
       }
 
-      // 2. Se è presente un ticket token e il PIN provvisorio a 4 cifre, completa anche il ticket one-time
+      // 2. Se è presente un ticket token e il PIN provvisorio a 4 cifre, completa anche il ticket one-time (con timeout 8s)
       if (
         oldToken &&
         isValidPinResetTokenFormat(oldToken) &&
@@ -129,15 +140,20 @@ export const ModalResetPassword: React.FC<ModalResetPasswordProps> = ({
         pinProvvInputPulito !== pinPulito
       ) {
         try {
-          await completaTicketResetPinFirestore(oldToken, pinProvvInputPulito, pinPulito);
+          await Promise.race([
+            completaTicketResetPinFirestore(oldToken, pinProvvInputPulito, pinPulito),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
+          ]);
           verifiedByFirestoreTicket = true;
         } catch {
           // Ignora se già applicato/scaduto o non combaciante
         }
       }
 
-      // 3. Verifica/aggiorna anche su server Express (se non su host statico serverless Vercel)
+      // 3. Verifica/aggiorna anche su server Express (se non su host statico serverless Vercel, con timeout 6s)
       if (!realtime.isServerlessStatic()) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = setTimeout(() => controller?.abort(), 6000);
         try {
           const baseUrl = realtime.getApiBaseUrl();
           const res = await fetch(`${baseUrl}/api/volontari/reset-pin`, {
@@ -151,7 +167,8 @@ export const ModalResetPassword: React.FC<ModalResetPasswordProps> = ({
               nuovoPin: pinPulito,
               fromCloudReconciliation: verifiedByFirestoreProfile || verifiedByFirestoreTicket
             }),
-            cache: 'no-store'
+            cache: 'no-store',
+            ...(controller ? { signal: controller.signal } : {})
           });
           const data = await res.json().catch(() => null);
           if (res.ok && data?.success === true && data?.mode !== 'cloud-firestore') {
@@ -159,12 +176,24 @@ export const ModalResetPassword: React.FC<ModalResetPasswordProps> = ({
           }
         } catch {
           // Rete non disponibile o solo Cloud Firestore
+        } finally {
+          clearTimeout(timer);
         }
       }
 
       const isVerified = localMatch || verifiedByFirestoreProfile || verifiedByFirestoreTicket || verifiedByExpress;
       if (!isVerified) {
-        setErrore("Il PIN Provvisorio o l'indirizzo email inseriti non corrispondono al profilo selezionato.");
+        if (lastCloudErrorCode === 'timeout' || lastCloudErrorCode === 'network-error') {
+          setErrore(
+            "Connessione al server Cloud lenta o assente sul telefono. Controlla la connessione dati/Wi-Fi e riprova."
+          );
+        } else if (pinProvvMatchHash && lastCloudErrorCode === 'permission-denied') {
+          setErrore(
+            "Un reset PIN precedente è ancora in fase di acquisizione dalla Centrale oppure il profilo va risincronizzato. Riprova tra 30 secondi oppure accedi direttamente con il PIN 0000 dal login."
+          );
+        } else {
+          setErrore("Il PIN Provvisorio o l'indirizzo email inseriti non corrispondono al profilo selezionato.");
+        }
         return;
       }
 

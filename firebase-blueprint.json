@@ -1188,6 +1188,7 @@
             "mission_draft",
             "mission_autonomous",
             "notifica_servizio_letta",
+            "account_bloccato",
             "rifornimento",
             "guasto",
             "assemblea_voto"

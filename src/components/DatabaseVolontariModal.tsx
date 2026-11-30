@@ -203,6 +203,8 @@ export interface Volontario {
   tentativiErrati?: number; // Contatore tentativi PIN errati (max 3)
   bloccatoPerTentativi?: boolean; // True se ha raggiunto 3 errori
   dataBlocco?: string; // Data e ora del blocco di sicurezza
+  bloccoUpdatedAt?: number; // Timestamp ms ultimo blocco automatico
+  sbloccoUpdatedAt?: number; // Timestamp ms ultimo sblocco / reset PIN da Admin o Presidente
   firmaBase64?: string; // Firma autografa digitale acquisita sullo schermo del device
   fotoBase64?: string; // Foto della persona caricata dall'amministratore
   documentoIdentita?: DocumentoIdentitaVolontario; // Tipo doc, numero, scadenza
@@ -1222,9 +1224,10 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   };
 
   const azzeraSbagliESblocca = (v: Volontario) => {
+    const nowTs = Date.now();
     const aggiornati = volontari.map(item =>
       item.id === v.id
-        ? { ...item, tentativiErrati: 0, bloccatoPerTentativi: false, dataBlocco: undefined }
+        ? { ...item, tentativiErrati: 0, bloccatoPerTentativi: false, dataBlocco: undefined, bloccoUpdatedAt: undefined, sbloccoUpdatedAt: nowTs }
         : item
     );
     onAggiornaVolontari(aggiornati);
@@ -1238,6 +1241,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
 
   const azzeraESpedisciInvitoReset = (v: Volontario) => {
     const dataOra = formatDateTimeItaly(undefined, false);
+    const nowTs = Date.now();
     
     // 1. Azzeramento errori, sblocco e impostazione richiesta reset password
     const aggiornati = volontari.map(item =>
@@ -1247,6 +1251,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
             tentativiErrati: 0,
             bloccatoPerTentativi: false,
             dataBlocco: undefined,
+            bloccoUpdatedAt: undefined,
+            sbloccoUpdatedAt: nowTs,
             richiedeResetPassword: true,
             dataRichiestaResetPassword: dataOra
           }
@@ -2677,11 +2683,23 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
 
   const resettaPinaZero = (volontario: Volontario) => {
     const nuovoPIN = '0000';
+    const nowTs = Date.now();
+    const updatedVol: Volontario = {
+      ...volontario,
+      pin: nuovoPIN,
+      pinIsEmergency: true,
+      tentativiErrati: 0,
+      bloccatoPerTentativi: false,
+      dataBlocco: undefined,
+      bloccoUpdatedAt: undefined,
+      sbloccoUpdatedAt: nowTs,
+    };
     const aggiornati = volontari.map((v) =>
-      v.id === volontario.id ? { ...v, pin: nuovoPIN } : v
+      v.id === volontario.id ? updatedVol : v
     );
     onAggiornaVolontari(aggiornati);
-    onNotificaRadio(`CENTRALE: PIN del volontario ${volontario.nome} ${volontario.cognome} reimpostato dall'Amministratore (PIN riservato)`, 'allarme');
+    syncPinResetProfilesFirestore([updatedVol]).catch(() => {});
+    onNotificaRadio(`CENTRALE: PIN del volontario ${volontario.nome} ${volontario.cognome} reimpostato a 0000 e profilo sbloccato`, 'allarme');
   };
 
   const esportaJSON = () => {
