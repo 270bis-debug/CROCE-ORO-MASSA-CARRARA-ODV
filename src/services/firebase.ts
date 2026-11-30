@@ -4006,6 +4006,7 @@ export type VolunteerOpActionType =
   | 'mission_km'
   | 'mission_draft'
   | 'mission_autonomous'
+  | 'notifica_servizio_letta'
   | 'rifornimento'
   | 'guasto'
   | 'assemblea_voto';

@@ -350,6 +350,57 @@ export const DIRTY_DOZEN_PAYLOADS = [
       status: 'pending'
     },
     expected: 'PERMISSION_DENIED'
+  },
+  {
+    name: '35_volunteer_ops_invalid_action_type',
+    path: '/volunteer_ops/op-evil-123456',
+    operation: 'create',
+    auth: null,
+    payload: {
+      opId: 'op-evil-123456',
+      scope: 'croce_oro_vol_op',
+      actionType: 'delete_all',
+      volontarioId: 'vol-ricci',
+      volontarioNome: 'Noemi Ricci',
+      payloadJson: '{}',
+      verifyingPinHash: '0'.repeat(64),
+      status: 'pending'
+    },
+    expected: 'PERMISSION_DENIED'
+  },
+  {
+    name: '36_volunteer_ops_notifica_status_applied_spoof',
+    path: '/volunteer_ops/op-notifica-123456',
+    operation: 'create',
+    auth: null,
+    payload: {
+      opId: 'op-notifica-123456',
+      scope: 'croce_oro_vol_op',
+      actionType: 'notifica_servizio_letta',
+      volontarioId: 'vol-ricci',
+      volontarioNome: 'Noemi Ricci',
+      payloadJson: '{"notifiche":[]}',
+      verifyingPinHash: '0'.repeat(64),
+      status: 'applied'
+    },
+    expected: 'PERMISSION_DENIED'
+  },
+  {
+    name: '37_volunteer_ops_notifica_wrong_pin_hash',
+    path: '/volunteer_ops/op-notifica-123457',
+    operation: 'create',
+    auth: null,
+    payload: {
+      opId: 'op-notifica-123457',
+      scope: 'croce_oro_vol_op',
+      actionType: 'notifica_servizio_letta',
+      volontarioId: 'vol-ricci',
+      volontarioNome: 'Noemi Ricci',
+      payloadJson: '{"notifiche":[]}',
+      verifyingPinHash: '0'.repeat(64),
+      status: 'pending'
+    },
+    expected: 'PERMISSION_DENIED'
   }
 ];
 

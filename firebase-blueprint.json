@@ -1165,7 +1165,7 @@
     },
     "VolunteerOp": {
       "title": "VolunteerOp",
-      "description": "Zero-PII write-only operational submission queue allowing PIN-verified volunteer smartphones to submit timbrature, mission confirmations/times/km/autonomous services, fuel logs, vehicle fault reports, and assembly votes without Google Auth.",
+      "description": "Zero-PII write-only operational submission queue allowing PIN-verified volunteer smartphones to submit timbrature, mission confirmations/times/km/autonomous services, scheduled service read-receipts, fuel logs, vehicle fault reports, and assembly votes without Google Auth.",
       "type": "object",
       "properties": {
         "opId": {
@@ -1187,6 +1187,7 @@
             "mission_km",
             "mission_draft",
             "mission_autonomous",
+            "notifica_servizio_letta",
             "rifornimento",
             "guasto",
             "assemblea_voto"

@@ -264,6 +264,9 @@ export function mergeOperativeTimesImmutable(prev: any, incoming: any): any {
   if (base.coordinateDestinazione && !next.coordinateDestinazione) {
     merged.coordinateDestinazione = base.coordinateDestinazione;
   }
+  if (base.coordArrivo && !next.coordArrivo) {
+    merged.coordArrivo = base.coordArrivo;
+  }
   return merged;
 }
 
@@ -547,6 +550,10 @@ class RealtimeService {
     'UPDATE_GUASTI_MEZZI',
     'UPDATE_DOCUMENTI_SOP',
     'UPDATE_ASSEMBLEE_SONDAGGI',
+    'UPDATE_IMPOSTAZIONI_MACRO_CATEGORIE',
+    'UPDATE_RICHIESTE_MODIFICA_DOCUMENTI',
+    'UPDATE_LISTA_ANIMALI',
+    'UPDATE_NOTIFICHE_SERVIZI_PROGRAMMATI',
   ]);
 
   private readonly PIN_CHANNELED_NO_LEGACY_QUEUE_TYPES = new Set<string>([
@@ -557,6 +564,7 @@ class RealtimeService {
     'UPDATE_KM',
     'UPDATE_MISSION_DRAFT_DATA',
     'DISPATCH_MISSION',
+    'UPDATE_NOTIFICHE_SERVIZI_PROGRAMMATI',
     'UPDATE_RIFORNIMENTI_MEZZI',
     'UPDATE_GUASTI_MEZZI',
     'UPDATE_ASSEMBLEE_SONDAGGI',
@@ -3116,9 +3124,9 @@ class RealtimeService {
             break;
           }
           case 'mission_times': {
-            const mergedTimes = mergeOperativeTimesImmutable(this.cloudState.tempiOperativi, parsed.times || {});
-            this.cloudState.tempiOperativi = mergedTimes;
-            this.scheduleShardWrite('mission', { tempiOperativi: mergedTimes });
+            const mergedTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, parsed.times || {});
+            this.cloudState.operativeTimes = mergedTimes;
+            this.scheduleShardWrite('mission', { operativeTimes: mergedTimes });
             this.emit('OPERATIVE_TIMES_UPDATED', {
               times: mergedTimes,
               label: parsed.label || 'Aggiornamento Tempi',
@@ -3127,6 +3135,33 @@ class RealtimeService {
               codice: parsed.codice || this.cloudState.activeMission?.codice,
             });
             appliedCount++;
+            break;
+          }
+          case 'notifica_servizio_letta': {
+            const incomingList = Array.isArray(parsed.notifiche) ? parsed.notifiche : [];
+            if (incomingList.length > 0) {
+              const merged = mergeNotificheServiziProgrammati(
+                this.cloudState.notificheServiziProgrammati || loadNotificheServiziProgrammati(),
+                incomingList
+              );
+              const ts = Math.max(
+                Number(this.cloudState.notificheServiziProgrammatiUpdatedAt || 0),
+                Number(parsed.updatedAt || Date.now())
+              );
+              this.cloudState.notificheServiziProgrammati = merged;
+              this.cloudState.notificheServiziProgrammatiUpdatedAt = ts;
+              applicaNotificheServiziProgrammatiDaSync(merged, ts);
+              this.scheduleShardWrite('mission', {
+                notificheServiziProgrammati: merged.slice(0, 60),
+                notificheServiziProgrammatiUpdatedAt: ts,
+              });
+              this.writeRadioLiveStateToCloud('general');
+              this.emit('NOTIFICHE_SERVIZI_PROGRAMMATI_UPDATED', {
+                notifiche: merged,
+                updatedAt: ts,
+              });
+              appliedCount++;
+            }
             break;
           }
           case 'mission_km': {
@@ -4825,6 +4860,15 @@ class RealtimeService {
           kmFine: this.cloudState.kmFine || '',
           ringing: this.cloudState.ringing || { active: false, source: '', soundType: 'telefono', timestamp: 0 },
           gpsPosition: this.cloudState.gpsPosition || null,
+          posizioniVolontariLive:
+            this.cloudState.posizioniVolontariLive && typeof this.cloudState.posizioniVolontariLive === 'object'
+              ? this.cloudState.posizioniVolontariLive
+              : {},
+          notificheServiziProgrammati: Array.isArray(this.cloudState.notificheServiziProgrammati)
+            ? this.cloudState.notificheServiziProgrammati.slice(0, 60)
+            : loadNotificheServiziProgrammati().slice(0, 60),
+          notificheServiziProgrammatiUpdatedAt:
+            this.cloudState.notificheServiziProgrammatiUpdatedAt || getNotificheServiziProgrammatiUpdatedAt() || 0,
           activeShift: this.cloudState.activeShift || { attivo: false },
           loggedSessions: this.cloudState.loggedSessions || {},
           notifiche: sanitizedNotifiche.filter(Boolean),
@@ -7811,6 +7855,8 @@ class RealtimeService {
         if (rec.gpsUpdatedAtMs >= prevVolTs) {
           prevVolMap[volId] = gpsData;
           this.cloudState.posizioniVolontariLive = prevVolMap;
+          this.scheduleShardWrite('mission', { posizioniVolontariLive: prevVolMap });
+          this.writeRadioLiveStateToCloud('general');
           this.emit('VOLONTARI_GPS_UPDATED', { posizioni: prevVolMap });
         }
         const prevGpsTs = Number(this.cloudState.gps?.timestampMs || 0);
@@ -9392,6 +9438,12 @@ class RealtimeService {
     );
     this.cloudState.notificheServiziProgrammati = merged;
     this.cloudState.notificheServiziProgrammatiUpdatedAt = updatedAt;
+    if (!this.firebaseSession.isAuthorized) {
+      this.submitVolunteerOp('notifica_servizio_letta', {
+        notifiche: merged.slice(0, 20),
+        updatedAt,
+      }).catch(() => {});
+    }
     this.send('UPDATE_NOTIFICHE_SERVIZI_PROGRAMMATI', { notifiche: merged, updatedAt });
   }
 
