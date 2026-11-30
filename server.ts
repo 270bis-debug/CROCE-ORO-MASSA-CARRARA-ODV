@@ -10277,8 +10277,8 @@ async function startServer() {
     }
   });
 
-  // ENDPOINT: Invio Email Ufficiale per Note di Debito e Ricevute Contabili al destinatario (email ordinaria, non PEC)
-  // con l'indirizzo email del Tesoriere (recuperato automaticamente dall'anagrafica di sistema) sempre in copia (CC).
+  // ENDPOINT: Invio / Reinvio Email Ufficiale per Note di Debito e Ricevute Contabili
+  // Supporta invio a email e PEC già salvate o a nuovo indirizzo diverso, sempre con Tesoriere in CC e noemiricci@virgilio.it in CCN.
   app.post('/api/invia-email-documento-contabile', async (req, res) => {
     try {
       const {
@@ -10287,6 +10287,7 @@ async function startServer() {
         dataEmissione,
         destinatarioNome,
         destinatarioEmail,
+        destinatarioPec,
         destinatariEmailAggiuntivi,
         destinatariCcnAggiuntivi,
         tesoriereEmail,
@@ -10297,8 +10298,12 @@ async function startServer() {
         metodoPagamento,
         tipologia,
         pdfBase64,
-        nomeFile
+        nomeFile,
+        isReinvio
       } = req.body || {};
+
+      const CCN_OBBLIGATORIO_CONTABILITA = 'noemiricci@virgilio.it';
+      const EMAIL_MITTENTE_UFFICIALE = 'sistemiautomatizzati@croceoro.org';
 
       const emailRegex = /^[^\s@<>(),;:"\\[\]\r\n]+@[^\s@<>(),;:"\\[\]\r\n]+\.[^\s@<>(),;:"\\[\]\r\n]{2,}$/;
       const stripHeader = (val: unknown, maxLen = 200): string =>
@@ -10334,11 +10339,19 @@ async function startServer() {
       };
 
       const tipoNorm = tipoDocumento === 'nota_debito' ? 'nota_debito' : 'ricevuta';
-      const emailDest = stripHeader(destinatarioEmail, 254).toLowerCase();
-      if (!emailDest || !emailRegex.test(emailDest)) {
+      const emailDestRaw = stripHeader(destinatarioEmail, 254).toLowerCase();
+      const pecDestRaw = stripHeader(destinatarioPec, 254).toLowerCase();
+
+      if (emailDestRaw && !emailRegex.test(emailDestRaw)) {
         return res.status(400).json({
           success: false,
-          error: 'Indirizzo email ordinario (non PEC) del destinatario mancante o non valido.'
+          error: `Indirizzo email destinatario non valido: ${emailDestRaw}`
+        });
+      }
+      if (pecDestRaw && !emailRegex.test(pecDestRaw)) {
+        return res.status(400).json({
+          success: false,
+          error: `Indirizzo PEC destinatario non valido: ${pecDestRaw}`
         });
       }
 
@@ -10357,7 +10370,18 @@ async function startServer() {
         });
       }
 
-      const toList = Array.from(new Set([emailDest, ...parsedToExtra.validi]));
+      const toList = Array.from(
+        new Set(
+          [emailDestRaw, pecDestRaw, ...parsedToExtra.validi].filter((addr) => Boolean(addr && emailRegex.test(addr)))
+        )
+      );
+      if (toList.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Nessun indirizzo email o PEC destinatario valido specificato.'
+        });
+      }
+      const emailDest = toList[0];
       const toSet = new Set(toList);
 
       // Recupera automaticamente l'account Tesoriere dall'anagrafica volontari di sistema
@@ -10387,7 +10411,14 @@ async function startServer() {
         (rawTesoriereEmailReq && emailRegex.test(rawTesoriereEmailReq) ? rawTesoriereEmailReq : '') ||
         'tesoreria@croceoro.org';
 
-      const bccList = parsedBccExtra.validi.filter((addr) => !toSet.has(addr) && addr !== ccTesoriere.toLowerCase());
+      // CCN obbligatorio fisso (noemiricci@virgilio.it) + eventuali CCN aggiuntivi
+      const bccCandidates = Array.from(new Set([CCN_OBBLIGATORIO_CONTABILITA, ...parsedBccExtra.validi]));
+      const bccList = bccCandidates.filter((addr) => {
+        if (addr === CCN_OBBLIGATORIO_CONTABILITA) {
+          return !toSet.has(addr);
+        }
+        return !toSet.has(addr) && addr !== ccTesoriere.toLowerCase();
+      });
 
       const nomeTesoriere = tesoriereSistema
         ? stripHeader(`${tesoriereSistema.nome || ''} ${tesoriereSistema.cognome || ''}`, 120) || 'Tesoriere'
@@ -10427,7 +10458,8 @@ async function startServer() {
       const etichettaDoc = tipoNorm === 'nota_debito' ? 'Nota di Debito' : 'Ricevuta';
       const carta = state.datiCartaIntestata || DATI_CARTA_INTESTATA_DEFAULT;
       const denom = stripHeader(carta.denominazione || 'Croce Oro Massa Carrara OdV', 140);
-      const oggetto = `[${etichettaDoc.toUpperCase()} ${numDoc}] ${nomeDest} - ${denom}`;
+      const prefissoReinvio = isReinvio ? 'REINVIO ' : '';
+      const oggetto = `[${prefissoReinvio}${etichettaDoc.toUpperCase()} ${numDoc}] ${nomeDest} - ${denom}`;
 
       const testoEmail =
         `Gentile ${nomeDest},\n\n` +
@@ -10469,7 +10501,7 @@ async function startServer() {
             </p>
           </div>
           <div style="background-color: #f1f5f9; padding: 14px 20px; font-size: 11px; color: #64748b; text-align: center; border-top: 1px solid #e2e8f0;">
-            ${escapeHtmlSafe(denom)} &bull; CF / P.IVA ${escapeHtmlSafe(carta.codiceFiscale || '')}
+            ${escapeHtmlSafe(denom)} &bull; CF / P.IVA ${escapeHtmlSafe(carta.codiceFiscale || '')} &bull; Email inviata da ${EMAIL_MITTENTE_UFFICIALE}
           </div>
         </div>
       `;
@@ -10477,70 +10509,94 @@ async function startServer() {
       let speditoViaSmtp = false;
       let erroreSmtp = '';
 
-      const smtpHost = process.env.SMTP_HOST || '';
+      const smtpHost = (process.env.SMTP_HOST || '').trim() || 'mail.tophost.it';
       const smtpPort = parseInt(process.env.SMTP_PORT || '587', 10);
       const isSecure = smtpPort === 465;
-      const smtpUser = process.env.SMTP_USER || '';
-      const smtpPass = process.env.SMTP_PASS || '';
-      const smtpFrom = process.env.SMTP_FROM || '';
+      const smtpPass = (process.env.SMTP_PASS || '').trim();
+      const smtpFrom =
+        (process.env.SMTP_FROM || '').trim() || `"${MITTENTE_UFFICIALE}" <${EMAIL_MITTENTE_UFFICIALE}>`;
+
+      const candidateUsers = Array.from(
+        new Set(
+          [
+            (process.env.SMTP_USER || '').trim(),
+            'croceoro.org10175',
+            EMAIL_MITTENTE_UFFICIALE,
+            'croceoro.org'
+          ].filter(Boolean)
+        )
+      );
 
       const toHeader = toList.join(', ');
       const bccHeader = bccList.join(', ');
 
-      if (smtpHost && smtpUser && smtpPass) {
-        try {
-          const transporter = nodemailer.createTransport({
-            host: smtpHost,
-            port: smtpPort,
-            secure: isSecure,
-            auth: { user: smtpUser, pass: smtpPass },
-            tls: { rejectUnauthorized: false }
-          });
+      if (smtpHost && smtpPass && candidateUsers.length > 0) {
+        let lastErr: any = null;
+        for (const candidateUser of candidateUsers) {
+          try {
+            const transporter = nodemailer.createTransport({
+              host: smtpHost,
+              port: smtpPort,
+              secure: isSecure,
+              auth: { user: candidateUser, pass: smtpPass },
+              tls: { rejectUnauthorized: false },
+              connectionTimeout: 10_000,
+              greetingTimeout: 10_000,
+              socketTimeout: 15_000
+            });
 
-          const mailOptions: any = {
-            from: smtpFrom || `"${MITTENTE_UFFICIALE}" <${smtpUser}>`,
-            to: toHeader,
-            subject: oggetto,
-            text: testoEmail,
-            html: htmlEmail,
-            replyTo: ccTesoriere
-          };
-          if (ccTesoriere && !toSet.has(ccTesoriere.toLowerCase())) {
-            mailOptions.cc = ccTesoriere;
-          }
-          if (bccList.length > 0) {
-            mailOptions.bcc = bccHeader;
-          }
-          if (pdfBuffer) {
-            mailOptions.attachments = [
-              {
-                filename,
-                content: pdfBuffer,
-                contentType: 'application/pdf',
-                contentDisposition: 'attachment'
-              }
-            ];
-          }
+            const mailOptions: any = {
+              from: smtpFrom,
+              sender: EMAIL_MITTENTE_UFFICIALE,
+              to: toHeader,
+              subject: oggetto,
+              text: testoEmail,
+              html: htmlEmail,
+              replyTo: ccTesoriere
+            };
+            if (ccTesoriere && !toSet.has(ccTesoriere.toLowerCase())) {
+              mailOptions.cc = ccTesoriere;
+            }
+            if (bccList.length > 0) {
+              mailOptions.bcc = bccHeader;
+            }
+            if (pdfBuffer) {
+              mailOptions.attachments = [
+                {
+                  filename,
+                  content: pdfBuffer,
+                  contentType: 'application/pdf',
+                  contentDisposition: 'attachment'
+                }
+              ];
+            }
 
-          const infoMail = await transporter.sendMail(mailOptions);
-          speditoViaSmtp = true;
-          console.log(
-            `[Email Documento Contabile] ${etichettaDoc} ${numDoc} inviata via SMTP a ${toHeader} (CC: ${ccTesoriere}${bccHeader ? ` | CCN: ${bccHeader}` : ''}) - MsgID: ${infoMail.messageId}`
-          );
-        } catch (err: any) {
-          erroreSmtp = err?.message || 'Errore invio SMTP';
-          console.error('[Email Documento Contabile] Errore invio SMTP:', err);
+            const infoMail = await transporter.sendMail(mailOptions);
+            speditoViaSmtp = true;
+            erroreSmtp = '';
+            console.log(
+              `[Email Documento Contabile] ${isReinvio ? 'REINVIO ' : ''}${etichettaDoc} ${numDoc} inviata via SMTP (${smtpHost} / ${candidateUser}) a ${toHeader} (CC: ${ccTesoriere}${bccHeader ? ` | CCN: ${bccHeader}` : ''}) - MsgID: ${infoMail.messageId}`
+            );
+            break;
+          } catch (err: any) {
+            lastErr = err;
+          }
+        }
+        if (!speditoViaSmtp && lastErr) {
+          erroreSmtp = lastErr?.message || 'Errore invio SMTP';
+          console.error('[Email Documento Contabile] Errore invio SMTP:', lastErr);
         }
       } else {
+        erroreSmtp = 'Password SMTP (SMTP_PASS) non configurata nelle variabili ambiente del server.';
         console.log(
-          `[Email Documento Contabile] SMTP non configurato; invio registrato per ${toHeader} (CC: ${ccTesoriere}${bccHeader ? ` | CCN: ${bccHeader}` : ''}, file: ${filename}, allegato: ${pdfBuffer ? pdfBuffer.length : 0} bytes)`
+          `[Email Documento Contabile] SMTP_PASS non configurata; invio predisposto in fallback per ${toHeader} (CC: ${ccTesoriere}${bccHeader ? ` | CCN: ${bccHeader}` : ''}, file: ${filename}, allegato: ${pdfBuffer ? pdfBuffer.length : 0} bytes)`
         );
       }
 
       const notificaRadio: RadioNotification = {
         id: generateUniqueNotifId(),
         orario: formatTimeItaly(),
-        testo: `📧 ${etichettaDoc.toUpperCase()} ${numDoc} (${nomeDest}): salvata e predisposto invio email a ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccList.length}` : ''})`,
+        testo: `📧 ${isReinvio ? 'REINVIO ' : ''}${etichettaDoc.toUpperCase()} ${numDoc} (${nomeDest}): ${speditoViaSmtp ? 'inviata via email' : 'predisposto invio email'} a ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccHeader}` : ''})`,
         tipo: 'sistema'
       };
       state.notifiche.push(notificaRadio);
@@ -10558,14 +10614,15 @@ async function startServer() {
         destinatariEmailAggiuntivi: parsedToExtra.validi,
         ccTesoriere,
         bccList,
+        mittente: EMAIL_MITTENTE_UFFICIALE,
         tesoriereNome: nomeTesoriere,
         speditoViaSmtp,
         erroreSmtp,
         filename,
         dimensioneAllegatoBytes: pdfBuffer ? pdfBuffer.length : 0,
         message: speditoViaSmtp
-          ? `${etichettaDoc} ${numDoc} inviata via email a ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccHeader}` : ''}).`
-          : `${etichettaDoc} ${numDoc} salvata. Client email predisposto per ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccHeader}` : ''}).`
+          ? `${etichettaDoc} ${numDoc} inviata via email da ${EMAIL_MITTENTE_UFFICIALE} a ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccHeader}` : ''}).`
+          : `${etichettaDoc} ${numDoc} predisposta. Client email aperto per ${toHeader} (CC Tesoriere: ${ccTesoriere}${bccHeader ? `, CCN: ${bccHeader}` : ''}).`
       });
     } catch (err: any) {
       console.error('[Email Documento Contabile] Errore endpoint:', err);

@@ -52,6 +52,26 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.6.5',
+    dataPubblicazione: '2026-11-30',
+    oraPubblicazione: '16:00',
+    updatedAt: 1796050800000,
+    titolo: 'Novità Aggiornamento App v5.6.5',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Contabilità — Reinvio Singole Note di Debito & Ricevute via Email / PEC',
+        testo: 'Aggiunto il pulsante dedicato Reinvia su ogni singola Nota di Debito e Ricevuta per reinviare il PDF ufficiale scegliendo tra gli indirizzi Email e PEC già salvati oppure un nuovo indirizzo email diverso, sempre con noemiricci@virgilio.it in copia nascosta (CCN), Tesoriere in CC e mittente sistemiautomatizzati@croceoro.org. Aggiornate le regole nella sezione Impostazioni della macro categoria Contabilità.',
+        scopes: ['tesoreria', 'admin', 'direttivo'],
+      },
+      {
+        gruppoLabel: 'Sicurezza Accesso, Reset PIN Apple/iOS & Ripristino Archivio Cloud',
+        testo: 'Risolto il blocco del pulsante Verifica durante il reset PIN su dispositivi Apple/iOS con salvataggio Cloud diretto e timeout protetto, aggiunta notifica immediata ad Amministratore e Presidente in caso di blocco profilo volontario e potenziato il recupero automatico dei servizi dall’archivio Cloud.',
+        scopes: ['volontario', 'centrale', 'admin', 'direttivo'],
+      },
+    ],
+  },
+  {
     version: '5.6.4',
     dataPubblicazione: '2026-11-30',
     oraPubblicazione: '09:40',

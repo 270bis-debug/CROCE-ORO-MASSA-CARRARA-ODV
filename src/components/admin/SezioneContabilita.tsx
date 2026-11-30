@@ -325,8 +325,30 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   }, [bancaCreditAgricole, ibanCreditAgricole, bancaPoste, ibanPoste, ccPostale, intestatarioUfficiale, metodiPerPagamenti]);
 
   // Destinatari email facoltativi aggiuntivi (A: multipli e CCN:) durante l'invio di Ricevute o Note di Debito
+  const CCN_OBBLIGATORIO_CONTABILITA = 'noemiricci@virgilio.it';
+  const EMAIL_MITTENTE_CONTABILITA = 'sistemiautomatizzati@croceoro.org';
   const [emailAggiuntiviToInput, setEmailAggiuntiviToInput] = useState('');
   const [emailAggiuntiviBccInput, setEmailAggiuntiviBccInput] = useState('');
+
+  // Modale dedicata Reinvio Email Singola Nota di Debito / Ricevuta (Email+PEC salvate o Nuovo Indirizzo, sempre CCN noemiricci@virgilio.it)
+  const [documentoPerReinvioEmail, setDocumentoPerReinvioEmail] = useState<{
+    tipo: 'nota' | 'ricevuta';
+    data: NotaDiDebito | RicevutaContabile;
+  } | null>(null);
+  const [modalitaReinvioEmail, setModalitaReinvioEmail] = useState<'salvati_email_e_pec' | 'nuovo_indirizzo'>('salvati_email_e_pec');
+  const [nuovoIndirizzoReinvioInput, setNuovoIndirizzoReinvioInput] = useState('');
+  const [ccnExtraReinvioInput, setCcnExtraReinvioInput] = useState('');
+
+  const apriModaleReinvioEmail = (tipo: 'nota' | 'ricevuta', docData: NotaDiDebito | RicevutaContabile) => {
+    const rx = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    const emailSalvata = !docData.emailNonDisponibile ? (docData.emailDestinatario || '').trim() : '';
+    const pecSalvata = !docData.pecNonDisponibile ? (docData.pecDestinatario || '').trim() : '';
+    const hasSalvati = rx.test(emailSalvata) || rx.test(pecSalvata);
+    setModalitaReinvioEmail(hasSalvati ? 'salvati_email_e_pec' : 'nuovo_indirizzo');
+    setNuovoIndirizzoReinvioInput('');
+    setCcnExtraReinvioInput('');
+    setDocumentoPerReinvioEmail({ tipo, data: docData });
+  };
 
   // Richieste modifica / rimozione Ricevute e Note di Debito (Operatori -> Admin / Tesoriere)
   const [richiesteModificaDoc, setRichiesteModificaDoc] = useState<RichiestaModificaDocumento[]>(() =>
@@ -2192,27 +2214,81 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     docData: NotaDiDebito | RicevutaContabile,
     pdfBytesOverride?: Uint8Array,
     extraToRaw?: string,
-    extraBccRaw?: string
+    extraBccRaw?: string,
+    options?: {
+      modalita?: 'standard' | 'salvati_email_e_pec' | 'nuovo_indirizzo';
+      nuoviDestinatariRaw?: string;
+    }
   ): Promise<boolean> => {
-    const emailOrd = (!docData.emailNonDisponibile ? (docData.emailDestinatario || '') : '').trim();
-    const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailOrd);
-    if (!emailValid) {
-      mostraAvviso(
-        'Impossibile inviare: manca un indirizzo email ordinario (non PEC) valido per il destinatario.'
-      );
-      return false;
+    const emailRx = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    const modalita = options?.modalita || 'standard';
+
+    const emailOrd = (!docData.emailNonDisponibile ? (docData.emailDestinatario || '') : '').trim().toLowerCase();
+    const pecOrd = (!docData.pecNonDisponibile ? (docData.pecDestinatario || '') : '').trim().toLowerCase();
+    const hasEmailOrd = emailRx.test(emailOrd);
+    const hasPecOrd = emailRx.test(pecOrd);
+
+    let destinatarioEmailPayload = '';
+    let destinatarioPecPayload = '';
+    let extraToPayload: string[] = [];
+
+    if (modalita === 'nuovo_indirizzo') {
+      const parsedNuovi = parseListaEmailOpzionale(options?.nuoviDestinatariRaw || '');
+      if (parsedNuovi.invalidi.length > 0) {
+        mostraAvviso(`Indirizzo email non valido: ${parsedNuovi.invalidi.join(', ')}`);
+        return false;
+      }
+      if (parsedNuovi.validi.length === 0) {
+        mostraAvviso('Inserisci almeno un indirizzo email valido a cui inviare il documento.');
+        return false;
+      }
+      destinatarioEmailPayload = parsedNuovi.validi[0];
+      extraToPayload = parsedNuovi.validi.slice(1);
+    } else if (modalita === 'salvati_email_e_pec') {
+      if (!hasEmailOrd && !hasPecOrd) {
+        mostraAvviso(
+          'Nessun indirizzo Email o PEC valido salvato su questo documento. Usa l\'opzione "Invia a un nuovo indirizzo email".'
+        );
+        return false;
+      }
+      const parsedExtraTo = parseListaEmailOpzionale(extraToRaw ?? '');
+      if (parsedExtraTo.invalidi.length > 0) {
+        mostraAvviso(`Indirizzi aggiuntivi nel campo A: non validi: ${parsedExtraTo.invalidi.join(', ')}`);
+        return false;
+      }
+      destinatarioEmailPayload = hasEmailOrd ? emailOrd : '';
+      destinatarioPecPayload = hasPecOrd ? pecOrd : '';
+      extraToPayload = parsedExtraTo.validi;
+    } else {
+      if (!hasEmailOrd) {
+        mostraAvviso(
+          'Impossibile inviare: manca un indirizzo email ordinario (non PEC) valido per il destinatario.'
+        );
+        return false;
+      }
+      const parsedExtraTo = parseListaEmailOpzionale(extraToRaw ?? emailAggiuntiviToInput);
+      if (parsedExtraTo.invalidi.length > 0) {
+        mostraAvviso(`Indirizzi aggiuntivi nel campo A: non validi: ${parsedExtraTo.invalidi.join(', ')}`);
+        return false;
+      }
+      destinatarioEmailPayload = emailOrd;
+      extraToPayload = parsedExtraTo.validi;
     }
 
-    const parsedExtraTo = parseListaEmailOpzionale(extraToRaw ?? emailAggiuntiviToInput);
-    const parsedExtraBcc = parseListaEmailOpzionale(extraBccRaw ?? emailAggiuntiviBccInput);
-    if (parsedExtraTo.invalidi.length > 0) {
-      mostraAvviso(`Indirizzi aggiuntivi nel campo A: non validi: ${parsedExtraTo.invalidi.join(', ')}`);
-      return false;
-    }
+    const parsedExtraBcc = parseListaEmailOpzionale(
+      extraBccRaw !== undefined ? extraBccRaw : modalita === 'standard' ? emailAggiuntiviBccInput : ''
+    );
     if (parsedExtraBcc.invalidi.length > 0) {
       mostraAvviso(`Indirizzi nel campo CCN: non validi: ${parsedExtraBcc.invalidi.join(', ')}`);
       return false;
     }
+
+    const toListPreview = Array.from(
+      new Set([destinatarioEmailPayload, destinatarioPecPayload, ...extraToPayload].filter((a) => emailRx.test(a)))
+    );
+    const bccListPayload = Array.from(
+      new Set([CCN_OBBLIGATORIO_CONTABILITA, ...parsedExtraBcc.validi])
+    );
 
     const tesoriere = getTesoriereAttivo(volontari);
     const ccEmail = (tesoriere.email || 'tesoreria@croceoro.org').trim();
@@ -2247,9 +2323,10 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           numeroProgressivo,
           dataEmissione: docData.dataEmissione,
           destinatarioNome,
-          destinatarioEmail: emailOrd,
-          destinatariEmailAggiuntivi: parsedExtraTo.validi,
-          destinatariCcnAggiuntivi: parsedExtraBcc.validi,
+          destinatarioEmail: destinatarioEmailPayload,
+          destinatarioPec: destinatarioPecPayload || undefined,
+          destinatariEmailAggiuntivi: extraToPayload,
+          destinatariCcnAggiuntivi: bccListPayload,
           tesoriereEmail: ccEmail,
           tesoriereNome: tesoriereNomeCompleto,
           importoTotale: Number(docData.importoTotale || 0),
@@ -2258,7 +2335,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           metodoPagamento: docData.metodoPagamento,
           tipologia: !isNota ? ric!.tipologia : undefined,
           pdfBase64,
-          nomeFile
+          nomeFile,
+          isReinvio: modalita !== 'standard',
+          modalitaInvio: modalita
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -2271,22 +2350,27 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       const ccEffettivo = data.ccTesoriere || ccEmail;
       const toListEff: string[] = Array.isArray(data.toList) && data.toList.length > 0
         ? data.toList
-        : Array.from(new Set([emailOrd.toLowerCase(), ...parsedExtraTo.validi]));
+        : toListPreview;
       const bccListEff: string[] = Array.isArray(data.bccList)
         ? data.bccList
-        : parsedExtraBcc.validi.filter((b) => !toListEff.includes(b) && b !== ccEffettivo.toLowerCase());
+        : bccListPayload.filter((b) =>
+            b === CCN_OBBLIGATORIO_CONTABILITA
+              ? !toListEff.includes(b)
+              : !toListEff.includes(b) && b !== ccEffettivo.toLowerCase()
+          );
       const toStr = toListEff.join(', ');
       const bccStr = bccListEff.length > 0 ? ` | CCN: ${bccListEff.join(', ')}` : '';
+      const prefissoReinvio = modalita !== 'standard' ? 'Reinvio ' : '';
 
       if (data.speditoViaSmtp) {
         mostraAvviso(
-          `${etichetta} ${numeroProgressivo} inviata via email a ${toStr} (CC: ${ccEffettivo}${bccStr}) con allegato PDF!`
+          `${prefissoReinvio}${etichetta} ${numeroProgressivo} inviata da ${data.mittente || EMAIL_MITTENTE_CONTABILITA} a ${toStr} (CC: ${ccEffettivo}${bccStr}) con allegato PDF!`
         );
       } else {
-        // Fallback operativo se SMTP non è attivo sul server: scarica il PDF e apre la bozza mailto con tutti i destinatari A:, CC Tesoriere e CCN:
+        // Fallback operativo se SMTP non è attivo sul server: scarica il PDF e apre la bozza mailto con tutti i destinatari A:, CC Tesoriere e CCN: (incluso noemiricci@virgilio.it)
         await scaricaBytesPDF(bytes, nomeFile);
         const subject = encodeURIComponent(
-          `[${etichetta.toUpperCase()} ${numeroProgressivo}] ${destinatarioNome}`
+          `[${modalita !== 'standard' ? 'REINVIO ' : ''}${etichetta.toUpperCase()} ${numeroProgressivo}] ${destinatarioNome}`
         );
         const body = encodeURIComponent(
           `Gentile ${destinatarioNome},\n\n` +
@@ -2309,12 +2393,12 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
         a.click();
         document.body.removeChild(a);
         mostraAvviso(
-          `${etichetta} ${numeroProgressivo} salvata! Email predisposta verso ${toStr} (CC Tesoriere: ${ccEffettivo}${bccStr}) e PDF scaricato per l'allegato.`
+          `${prefissoReinvio}${etichetta} ${numeroProgressivo} predisposta! Email pronta verso ${toStr} (CC Tesoriere: ${ccEffettivo}${bccStr}) e PDF scaricato per l'allegato.`
         );
       }
 
       onNotificaRadio?.(
-        `📧 ${etichetta.toUpperCase()} ${numeroProgressivo}: inviata via email a ${toStr} (CC Tesoriere: ${ccEffettivo}${bccStr})`,
+        `📧 ${modalita !== 'standard' ? 'REINVIO ' : ''}${etichetta.toUpperCase()} ${numeroProgressivo}: inviata via email a ${toStr} (CC Tesoriere: ${ccEffettivo}${bccStr})`,
         'centrale'
       );
       return true;
@@ -3683,6 +3767,16 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                                 Sollecita
                               </button>
                             )}
+
+                            <button
+                              type="button"
+                              onClick={() => apriModaleReinvioEmail('nota', n)}
+                              className="px-2 py-1 rounded-lg bg-sky-900/80 hover:bg-sky-700 text-sky-200 hover:text-white border border-sky-600/60 font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                              title="Reinvia Nota di Debito via Email (Email+PEC salvate o nuovo indirizzo, CCN noemiricci@virgilio.it)"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              <span>Reinvia</span>
+                            </button>
 
                             <button
                               type="button"
@@ -6000,6 +6094,15 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
+                                  onClick={() => apriModaleReinvioEmail('ricevuta', r)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-sky-900/80 hover:bg-sky-700 text-sky-200 hover:text-white border border-sky-600/60 font-bold text-[10px] uppercase flex items-center gap-1 cursor-pointer transition-colors"
+                                  title="Reinvia Ricevuta via Email (Email+PEC salvate o nuovo indirizzo, CCN noemiricci@virgilio.it)"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  <span>Reinvia</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setEmailAggiuntiviToInput('');
                                     setEmailAggiuntiviBccInput('');
@@ -7975,10 +8078,18 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     <div className="text-xs font-bold text-slate-800">
                       Tesoriere in Carica: <strong>{tesoriere.nome} {tesoriere.cognome}</strong> ({tesoriere.carica})
                     </div>
-                    <div className="text-[11px] text-slate-600 flex items-center gap-1">
+                    <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <Mail className="w-3 h-3 text-amber-700 shrink-0" />
                       <span>
-                        In copia email (CC) automatica: <strong className="font-mono">{tesoriere.email}</strong>
+                        Mittente: <strong className="font-mono">{EMAIL_MITTENTE_CONTABILITA}</strong>
+                      </span>
+                      <span>•</span>
+                      <span>
+                        CC automatico: <strong className="font-mono">{tesoriere.email}</strong>
+                      </span>
+                      <span>•</span>
+                      <span>
+                        CCN fisso: <strong className="font-mono text-amber-900">{CCN_OBBLIGATORIO_CONTABILITA}</strong>
                       </span>
                     </div>
 
@@ -7998,7 +8109,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                       </div>
                       <div>
                         <label className="block text-[10px] font-black uppercase text-slate-700 mb-1">
-                          Destinatari in CCN: (facoltativo)
+                          Altri CCN: (oltre a {CCN_OBBLIGATORIO_CONTABILITA})
                         </label>
                         <input
                           type="text"
@@ -8015,6 +8126,23 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200 shrink-0 mt-2">
+              {(documentoPerStampa.tipo === 'nota' || documentoPerStampa.tipo === 'ricevuta') && (
+                <button
+                  type="button"
+                  disabled={inviandoEmailStampa}
+                  onClick={() => {
+                    const tipoDoc = documentoPerStampa.tipo === 'nota' ? 'nota' : 'ricevuta';
+                    const docObj = documentoPerStampa.data;
+                    setDocumentoPerStampa(null);
+                    apriModaleReinvioEmail(tipoDoc, docObj);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs uppercase flex items-center gap-2 shadow-md cursor-pointer disabled:opacity-50 active:scale-95 transition-all"
+                  title="Reinvia a Email+PEC salvate oppure a un nuovo indirizzo diverso (sempre con CCN noemiricci@virgilio.it)"
+                >
+                  <Mail className="w-4 h-4" />
+                  <span>Reinvia Email / PEC</span>
+                </button>
+              )}
               {(documentoPerStampa.tipo === 'nota' || documentoPerStampa.tipo === 'ricevuta') && (() => {
                 const emailOrd = !documentoPerStampa.data.emailNonDisponibile
                   ? (documentoPerStampa.data.emailDestinatario || '').trim()
@@ -8026,7 +8154,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     disabled={inviandoEmailStampa || !hasEmailOrd}
                     title={
                       hasEmailOrd
-                        ? `Invia PDF a ${emailOrd} con CC automatico al Tesoriere`
+                        ? `Invia PDF a ${emailOrd} con CC automatico al Tesoriere e CCN ${CCN_OBBLIGATORIO_CONTABILITA}`
                         : 'Email ordinaria (non PEC) non presente per questo destinatario'
                     }
                     onClick={async () => {
@@ -8056,6 +8184,231 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODALE DEDICATA REINVIO EMAIL SINGOLA NOTA DI DEBITO / RICEVUTA */}
+      {documentoPerReinvioEmail && (() => {
+        const isNota = documentoPerReinvioEmail.tipo === 'nota';
+        const doc = documentoPerReinvioEmail.data;
+        const tesoriere = getTesoriereAttivo(volontari);
+        const rx = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+        const emailSalvata = !doc.emailNonDisponibile ? (doc.emailDestinatario || '').trim() : '';
+        const pecSalvata = !doc.pecNonDisponibile ? (doc.pecDestinatario || '').trim() : '';
+        const hasEmailSalvata = rx.test(emailSalvata);
+        const hasPecSalvata = rx.test(pecSalvata);
+        const hasAlmenoUnoSalvato = hasEmailSalvata || hasPecSalvata;
+        const intestatarioDoc = isNota
+          ? (doc as NotaDiDebito).debitoreIntestatario
+          : (doc as RicevutaContabile).intestatario;
+        const etichettaDoc = isNota ? 'Nota di Debito' : 'Ricevuta Contabile';
+
+        return (
+          <div
+            className="fixed inset-0 z-[78] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3"
+            onClick={() => {
+              if (!inviandoEmailStampa) setDocumentoPerReinvioEmail(null);
+            }}
+          >
+            <div
+              className="w-full max-w-xl bg-slate-900 border-2 border-sky-500/60 rounded-2xl shadow-2xl overflow-hidden text-xs max-h-[92vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2">
+                  <div className="p-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300">
+                    <Mail className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-black uppercase text-sky-300 text-sm">
+                      Reinvia {etichettaDoc} via Email
+                    </div>
+                    <div className="text-[11px] text-slate-400 font-mono">
+                      {doc.numeroProgressivo} • {intestatarioDoc} • € {Number(doc.importoTotale || 0).toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={inviandoEmailStampa}
+                  onClick={() => setDocumentoPerReinvioEmail(null)}
+                  className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3 overflow-y-auto">
+                {/* Riepilogo Mittente + CC + CCN Fisso */}
+                <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-slate-400">Mittente ufficiale:</span>
+                    <span className="font-mono font-bold text-amber-300">{EMAIL_MITTENTE_CONTABILITA}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-slate-400">Copia conoscenza (CC Tesoriere):</span>
+                    <span className="font-mono font-bold text-emerald-300">{tesoriere.email}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-slate-400">Copia nascosta obbligatoria (CCN):</span>
+                    <span className="font-mono font-bold text-sky-300">{CCN_OBBLIGATORIO_CONTABILITA}</span>
+                  </div>
+                </div>
+
+                {/* Scelta Modalità di Reinvio */}
+                <div className="space-y-2.5">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                    Scegli a quale indirizzo inviare il PDF ufficiale
+                  </div>
+
+                  {/* Opzione 1: Email e PEC già inserite */}
+                  <div
+                    onClick={() => {
+                      if (hasAlmenoUnoSalvato) setModalitaReinvioEmail('salvati_email_e_pec');
+                    }}
+                    className={`p-3 rounded-xl border-2 transition-all ${
+                      modalitaReinvioEmail === 'salvati_email_e_pec'
+                        ? 'bg-sky-950/50 border-sky-400 shadow-md'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                    } ${hasAlmenoUnoSalvato ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="radio"
+                        name="modalitaReinvioEmail"
+                        checked={modalitaReinvioEmail === 'salvati_email_e_pec'}
+                        disabled={!hasAlmenoUnoSalvato}
+                        onChange={() => setModalitaReinvioEmail('salvati_email_e_pec')}
+                        className="mt-0.5 accent-sky-400"
+                      />
+                      <div className="flex-1 space-y-1.5">
+                        <div className="font-black text-white text-xs">
+                          Reinvia a Email e PEC già inserite sul documento
+                        </div>
+                        <div className="text-[11px] text-slate-300 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-bold uppercase text-slate-400">Email:</span>
+                            {hasEmailSalvata ? (
+                              <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-emerald-300">
+                                {emailSalvata}
+                              </span>
+                            ) : (
+                              <span className="italic text-amber-400">Non inserita</span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-bold uppercase text-slate-400">PEC:</span>
+                            {hasPecSalvata ? (
+                              <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-sky-300">
+                                {pecSalvata}
+                              </span>
+                            ) : (
+                              <span className="italic text-amber-400">Non inserita</span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-sky-300/90 pt-0.5">
+                            + sempre in CCN: <strong className="font-mono">{CCN_OBBLIGATORIO_CONTABILITA}</strong>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Opzione 2: Nuovo indirizzo email diverso */}
+                  <div
+                    onClick={() => setModalitaReinvioEmail('nuovo_indirizzo')}
+                    className={`p-3 rounded-xl border-2 cursor-pointer transition-all ${
+                      modalitaReinvioEmail === 'nuovo_indirizzo'
+                        ? 'bg-amber-950/35 border-amber-400 shadow-md'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="radio"
+                        name="modalitaReinvioEmail"
+                        checked={modalitaReinvioEmail === 'nuovo_indirizzo'}
+                        onChange={() => setModalitaReinvioEmail('nuovo_indirizzo')}
+                        className="mt-0.5 accent-amber-400"
+                      />
+                      <div className="flex-1 space-y-2">
+                        <div className="font-black text-white text-xs">
+                          Invia a un nuovo indirizzo email diverso
+                        </div>
+                        <input
+                          type="text"
+                          value={nuovoIndirizzoReinvioInput}
+                          onFocus={() => setModalitaReinvioEmail('nuovo_indirizzo')}
+                          onChange={(e) => {
+                            setModalitaReinvioEmail('nuovo_indirizzo');
+                            setNuovoIndirizzoReinvioInput(e.target.value);
+                          }}
+                          placeholder="es. nuovo.destinatario@dominio.it (puoi separare più indirizzi con virgola)"
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 focus:border-amber-400 text-white font-mono text-[11px] focus:outline-none"
+                        />
+                        <div className="text-[10px] text-amber-200/90">
+                          Verrà inviato al nuovo indirizzo indicato, sempre con <strong className="font-mono">{CCN_OBBLIGATORIO_CONTABILITA}</strong> in CCN e Tesoriere in CC.
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Eventuali altri indirizzi CCN facoltativi */}
+                <div className="pt-1">
+                  <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                    Ulteriori destinatari in CCN (facoltativo, oltre a {CCN_OBBLIGATORIO_CONTABILITA})
+                  </label>
+                  <input
+                    type="text"
+                    value={ccnExtraReinvioInput}
+                    onChange={(e) => setCcnExtraReinvioInput(e.target.value)}
+                    placeholder="es. archivio@croceoro.org"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 focus:border-sky-400 text-white font-mono text-[11px] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="px-4 py-3 bg-slate-950 border-t border-slate-800 flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={inviandoEmailStampa}
+                  onClick={() => setDocumentoPerReinvioEmail(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer disabled:opacity-50"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    inviandoEmailStampa ||
+                    (modalitaReinvioEmail === 'salvati_email_e_pec' && !hasAlmenoUnoSalvato) ||
+                    (modalitaReinvioEmail === 'nuovo_indirizzo' && !nuovoIndirizzoReinvioInput.trim())
+                  }
+                  onClick={async () => {
+                    const ok = await inviaDocumentoContabileViaEmail(
+                      documentoPerReinvioEmail.tipo,
+                      documentoPerReinvioEmail.data,
+                      undefined,
+                      '',
+                      ccnExtraReinvioInput,
+                      {
+                        modalita: modalitaReinvioEmail,
+                        nuoviDestinatariRaw: nuovoIndirizzoReinvioInput
+                      }
+                    );
+                    if (ok) {
+                      setDocumentoPerReinvioEmail(null);
+                    }
+                  }}
+                  className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 font-black text-xs uppercase flex items-center gap-2 shadow-lg cursor-pointer disabled:cursor-not-allowed active:scale-95 transition-all"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{inviandoEmailStampa ? 'Invio in corso...' : 'Reinvia Email con PDF'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODALE WORKFLOW PRE-GENERAZIONE PDF (Anteprima / Anteprima & Stampa / Salva in Archivio / Salva & Invia / Torna alla Modifica) */}
       {bozzaPdfWorkflow && (() => {
@@ -8193,6 +8546,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                       </span>
                       <span className="text-amber-200/90">
                         • CC Tesoriere (automatico): <strong className="font-mono text-amber-300">{tesoriereAttivo.email}</strong> ({tesoriereAttivo.nome} {tesoriereAttivo.cognome})
+                      </span>
+                      <span className="text-sky-200/90">
+                        • CCN fisso: <strong className="font-mono text-sky-300">{CCN_OBBLIGATORIO_CONTABILITA}</strong>
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-amber-500/25">

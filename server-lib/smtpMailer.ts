@@ -4,6 +4,8 @@ import nodemailer from 'nodemailer';
 
 const MITTENTE_UFFICIALE = 'CROCE ORO MASSA CARRARA OdV - Sistemi Automatizzati';
 const DEFAULT_FROM_ADDR = 'sistemiautomatizzati@croceoro.org';
+const DEFAULT_SMTP_HOST = 'mail.tophost.it';
+const CCN_OBBLIGATORIO_CONTABILITA = 'noemiricci@virgilio.it';
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -15,7 +17,24 @@ export function escapeHtml(value: unknown): string {
 }
 
 function isValidEmail(email: unknown): email is string {
-  return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+  return typeof email === 'string' && /^[^\s@<>(),;:"\\[\]\r\n]+@[^\s@<>(),;:"\\[\]\r\n]+\.[^\s@<>(),;:"\\[\]\r\n]{2,}$/.test(email.trim());
+}
+
+function parseEmailListSafe(input: unknown): { validi: string[]; invalidi: string[] } {
+  const rawList: string[] = Array.isArray(input)
+    ? input.map((v) => String(v ?? ''))
+    : typeof input === 'string'
+      ? input.split(/[,;\n\r]+/)
+      : [];
+  const validiSet = new Set<string>();
+  const invalidi: string[] = [];
+  for (const item of rawList) {
+    const clean = String(item || '').replace(/[\r\n]+/g, ' ').trim().toLowerCase().slice(0, 254);
+    if (!clean) continue;
+    if (isValidEmail(clean)) validiSet.add(clean);
+    else invalidi.push(clean);
+  }
+  return { validi: Array.from(validiSet).slice(0, 20), invalidi };
 }
 
 function collectRecipients(body: any, fallbackEmails: string[] = []): string[] {
@@ -29,6 +48,8 @@ function collectRecipients(body: any, fallbackEmails: string[] = []): string[] {
     tryAdd(body.destinatario);
     tryAdd(body.to);
     tryAdd(body.emailDestinatario);
+    tryAdd(body.destinatarioEmail);
+    tryAdd(body.destinatarioPec);
     tryAdd(body.emailVolontario);
     tryAdd(body.emailTesoreria);
     tryAdd(body.emailPresidente);
@@ -39,6 +60,7 @@ function collectRecipients(body: any, fallbackEmails: string[] = []): string[] {
       body.toList,
       body.volontari,
       body.destinatariEmail,
+      body.destinatariEmailAggiuntivi,
       body.destinatariLista,
     ];
     for (const arr of arrays) {
@@ -61,39 +83,69 @@ function collectRecipients(body: any, fallbackEmails: string[] = []): string[] {
   return Array.from(found).slice(0, 80);
 }
 
+function getSmtpConfig(): {
+  host: string;
+  port: number;
+  pass: string;
+  from: string;
+  candidateUsers: string[];
+  error?: string;
+} {
+  const host = (process.env.SMTP_HOST || '').trim() || DEFAULT_SMTP_HOST;
+  const port = Number(process.env.SMTP_PORT) || 587;
+  const pass = (process.env.SMTP_PASS || '').trim();
+  const from =
+    (process.env.SMTP_FROM || '').trim() ||
+    `"${MITTENTE_UFFICIALE}" <${DEFAULT_FROM_ADDR}>`;
+
+  const candidateUsers = Array.from(
+    new Set(
+      [
+        (process.env.SMTP_USER || '').trim(),
+        'croceoro.org10175',
+        DEFAULT_FROM_ADDR,
+        'croceoro.org',
+      ].filter(Boolean)
+    )
+  );
+
+  if (!host || !pass || candidateUsers.length === 0) {
+    return {
+      host,
+      port,
+      pass,
+      from,
+      candidateUsers,
+      error:
+        'Servizio SMTP non configurato sul server. Imposta SMTP_PASS (e opzionalmente SMTP_HOST, SMTP_PORT, SMTP_USER) nelle variabili d’ambiente.',
+    };
+  }
+
+  return { host, port, pass, from, candidateUsers };
+}
+
 function buildSmtpTransporter(): {
   transporter: ReturnType<typeof nodemailer.createTransport> | null;
   from: string;
   error?: string;
 } {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const port = Number(process.env.SMTP_PORT) || 587;
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
-  const from =
-    (process.env.SMTP_FROM || '').trim() ||
-    `"${MITTENTE_UFFICIALE}" <${user && user.includes('@') ? user : DEFAULT_FROM_ADDR}>`;
-
-  if (!host || !user || !pass) {
-    return {
-      transporter: null,
-      from,
-      error:
-        'Servizio SMTP non configurato sul server. Imposta SMTP_HOST, SMTP_PORT, SMTP_USER e SMTP_PASS nelle variabili d’ambiente.',
-    };
+  const cfg = getSmtpConfig();
+  if (cfg.error) {
+    return { transporter: null, from: cfg.from, error: cfg.error };
   }
 
   const transporter = nodemailer.createTransport({
-    host,
-    port,
-    secure: port === 465,
-    auth: { user, pass },
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.port === 465,
+    auth: { user: cfg.candidateUsers[0], pass: cfg.pass },
+    tls: { rejectUnauthorized: false },
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 15_000,
   });
 
-  return { transporter, from };
+  return { transporter, from: cfg.from };
 }
 
 function wrapBrandedEmail(title: string, badge: string, bodyHtml: string): string {
@@ -110,7 +162,7 @@ function wrapBrandedEmail(title: string, badge: string, bodyHtml: string): strin
       ${bodyHtml}
     </div>
     <div style="background:#f8fafc;padding:12px 22px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;text-align:center;">
-      Croce Oro Massa Carrara OdV &bull; Centrale Operativa H24: 0585 625410 &bull; Messaggio generato automaticamente
+      Croce Oro Massa Carrara OdV &bull; Centrale Operativa H24: 0585 625410 &bull; Messaggio inviato da ${DEFAULT_FROM_ADDR}
     </div>
   </div>
 </body>
@@ -139,6 +191,167 @@ export async function handleServerlessEmailRoute(
     return { status: 200, payload: { ok: true, success: true, mode: 'cloud-firestore' } };
   }
 
+  const defaultAdminEmail = (process.env.SMTP_ADMIN_EMAIL || 'volontari@croceoro.org').trim();
+  const defaultTreasuryEmail = (process.env.SMTP_TREASURY_EMAIL || 'tesoreria@croceoro.org').trim();
+
+  // Handler dedicato per Note di Debito e Ricevute Contabili (To + PEC + extra A:, CC Tesoriere, CCN obbligatorio noemiricci@virgilio.it)
+  if (p.endsWith('/invia-email-documento-contabile')) {
+    const tipoNorm = body?.tipoDocumento === 'nota_debito' ? 'nota_debito' : 'ricevuta';
+    const etichettaDoc = tipoNorm === 'nota_debito' ? 'Nota di Debito' : 'Ricevuta';
+    const emailDestRaw = String(body?.destinatarioEmail || '').replace(/[\r\n]+/g, ' ').trim().toLowerCase();
+    const pecDestRaw = String(body?.destinatarioPec || '').replace(/[\r\n]+/g, ' ').trim().toLowerCase();
+
+    if (emailDestRaw && !isValidEmail(emailDestRaw)) {
+      return { status: 400, payload: { ok: false, success: false, error: `Indirizzo email destinatario non valido: ${emailDestRaw}` } };
+    }
+    if (pecDestRaw && !isValidEmail(pecDestRaw)) {
+      return { status: 400, payload: { ok: false, success: false, error: `Indirizzo PEC destinatario non valido: ${pecDestRaw}` } };
+    }
+
+    const parsedToExtra = parseEmailListSafe(body?.destinatariEmailAggiuntivi);
+    const parsedBccExtra = parseEmailListSafe(body?.destinatariCcnAggiuntivi);
+    if (parsedToExtra.invalidi.length > 0) {
+      return { status: 400, payload: { ok: false, success: false, error: `Indirizzi email aggiuntivi nel campo A: non validi: ${parsedToExtra.invalidi.join(', ')}` } };
+    }
+    if (parsedBccExtra.invalidi.length > 0) {
+      return { status: 400, payload: { ok: false, success: false, error: `Indirizzi email nel campo CCN: non validi: ${parsedBccExtra.invalidi.join(', ')}` } };
+    }
+
+    const toList = Array.from(new Set([emailDestRaw, pecDestRaw, ...parsedToExtra.validi].filter((v) => isValidEmail(v))));
+    if (toList.length === 0) {
+      return { status: 400, payload: { ok: false, success: false, error: 'Nessun indirizzo email o PEC destinatario valido specificato.' } };
+    }
+    const toSet = new Set(toList);
+
+    const rawTesoriere = String(body?.tesoriereEmail || '').replace(/[\r\n]+/g, ' ').trim().toLowerCase();
+    const ccTesoriere = isValidEmail(rawTesoriere) ? rawTesoriere : defaultTreasuryEmail;
+
+    const bccCandidates = Array.from(new Set([CCN_OBBLIGATORIO_CONTABILITA, ...parsedBccExtra.validi]));
+    const bccList = bccCandidates.filter((addr) =>
+      addr === CCN_OBBLIGATORIO_CONTABILITA ? !toSet.has(addr) : !toSet.has(addr) && addr !== ccTesoriere.toLowerCase()
+    );
+
+    const numDoc = String(body?.numeroProgressivo || (tipoNorm === 'nota_debito' ? 'ND-2026' : 'RIC-2026')).trim().slice(0, 60);
+    const dataDoc = String(body?.dataEmissione || '').trim().slice(0, 40);
+    const nomeDest = String(body?.destinatarioNome || 'Gentile Intestatario').trim().slice(0, 160);
+    const nomeTesoriere = String(body?.tesoriereNome || 'Tesoriere').trim().slice(0, 120);
+    const importoVal = Number(body?.importoTotale) || 0;
+    const causaleDoc = String(body?.causale || '').trim().slice(0, 1000);
+    const scadenzaDoc = String(body?.scadenzaPagamento || '').trim().slice(0, 40);
+    const metodoDoc = String(body?.metodoPagamento || '').trim().slice(0, 160);
+    const tipologiaDoc = String(body?.tipologia || '').trim().slice(0, 120);
+    const isReinvio = Boolean(body?.isReinvio);
+
+    const safeFileBase = String(body?.nomeFile || `${tipoNorm === 'nota_debito' ? 'Nota_Di_Debito' : 'Ricevuta'}_${numDoc}.pdf`)
+      .trim()
+      .slice(0, 120)
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+    const filename = safeFileBase.toLowerCase().endsWith('.pdf') ? safeFileBase : `${safeFileBase}.pdf`;
+
+    let pdfBuffer: Buffer | null = null;
+    const pdfB64 = typeof body?.pdfBase64 === 'string' ? body.pdfBase64.trim() : '';
+    if (pdfB64.length > 50 && pdfB64.length < 14_000_000) {
+      try {
+        const cleanB64 = (pdfB64.includes('base64,') ? pdfB64.substring(pdfB64.indexOf('base64,') + 7) : pdfB64).replace(/[\r\n\s]/g, '');
+        const decoded = Buffer.from(cleanB64, 'base64');
+        if (decoded.length > 200 && decoded.slice(0, 4).toString() === '%PDF') {
+          pdfBuffer = decoded;
+        }
+      } catch {}
+    }
+
+    const subject = `[${isReinvio ? 'REINVIO ' : ''}${etichettaDoc.toUpperCase()} ${numDoc}] ${nomeDest} - Croce Oro Massa Carrara OdV`;
+    const bodyHtml = `
+      <p style="margin-top:0;">Gentile <strong>${escapeHtml(nomeDest)}</strong>,</p>
+      <p>si trasmette in allegato il documento contabile ufficiale emesso dall'Ufficio Tesoreria:</p>
+      <div style="background:#f8fafc;border-left:4px solid #bfa353;padding:12px 16px;border-radius:6px;margin:14px 0;font-size:13px;">
+        <p style="margin:4px 0;"><strong>&bull; Documento:</strong> <span style="font-family:monospace;font-weight:bold;color:#1d1a60;">${escapeHtml(etichettaDoc)} ${escapeHtml(numDoc)}</span></p>
+        ${dataDoc ? `<p style="margin:4px 0;"><strong>&bull; Data Emissione:</strong> ${escapeHtml(dataDoc)}</p>` : ''}
+        ${tipologiaDoc ? `<p style="margin:4px 0;"><strong>&bull; Tipologia:</strong> ${escapeHtml(tipologiaDoc)}</p>` : ''}
+        <p style="margin:4px 0;"><strong>&bull; Importo:</strong> <strong style="color:#15803d;">&euro; ${importoVal.toFixed(2)}</strong></p>
+        ${metodoDoc ? `<p style="margin:4px 0;"><strong>&bull; Modalit&agrave; Pagamento:</strong> ${escapeHtml(metodoDoc)}</p>` : ''}
+        ${scadenzaDoc ? `<p style="margin:4px 0;"><strong>&bull; Scadenza:</strong> ${escapeHtml(scadenzaDoc)}</p>` : ''}
+        ${causaleDoc ? `<p style="margin:4px 0;"><strong>&bull; Causale:</strong> ${escapeHtml(causaleDoc)}</p>` : ''}
+        <p style="margin:4px 0;"><strong>&bull; Firmato dal Tesoriere:</strong> ${escapeHtml(nomeTesoriere)}</p>
+      </div>
+      <p style="font-size:13px;color:#475569;">In allegato il file PDF originale (<strong>${escapeHtml(filename)}</strong>). In copia conoscenza (CC): <strong>${escapeHtml(ccTesoriere)}</strong>.</p>
+    `;
+    const html = wrapBrandedEmail(`${etichettaDoc} ${numDoc}`, 'TESORERIA & CONTABILITÀ', bodyHtml);
+    const text =
+      `Gentile ${nomeDest},\n\n` +
+      `Si trasmette in allegato il documento ufficiale (${etichettaDoc} n. ${numDoc}) per l'importo di € ${importoVal.toFixed(2)}.\n` +
+      (causaleDoc ? `Causale: ${causaleDoc}\n` : '') +
+      `In copia conoscenza (CC): ${ccTesoriere}.\n\nCordiali saluti,\nUfficio Tesoreria — Croce Oro Massa Carrara OdV`;
+
+    const cfg = getSmtpConfig();
+    let speditoViaSmtp = false;
+    let erroreSmtp = cfg.error || '';
+
+    if (!cfg.error) {
+      let lastErr: any = null;
+      for (const candidateUser of cfg.candidateUsers) {
+        try {
+          const t = nodemailer.createTransport({
+            host: cfg.host,
+            port: cfg.port,
+            secure: cfg.port === 465,
+            auth: { user: candidateUser, pass: cfg.pass },
+            tls: { rejectUnauthorized: false },
+            connectionTimeout: 10_000,
+            greetingTimeout: 10_000,
+            socketTimeout: 15_000,
+          });
+          const mailOptions: any = {
+            from: cfg.from,
+            sender: DEFAULT_FROM_ADDR,
+            to: toList.join(', '),
+            subject,
+            text,
+            html,
+            replyTo: ccTesoriere,
+          };
+          if (ccTesoriere && !toSet.has(ccTesoriere.toLowerCase())) {
+            mailOptions.cc = ccTesoriere;
+          }
+          if (bccList.length > 0) {
+            mailOptions.bcc = bccList.join(', ');
+          }
+          if (pdfBuffer) {
+            mailOptions.attachments = [{ filename, content: pdfBuffer, contentType: 'application/pdf' }];
+          }
+          await t.sendMail(mailOptions);
+          speditoViaSmtp = true;
+          erroreSmtp = '';
+          break;
+        } catch (err: any) {
+          lastErr = err;
+        }
+      }
+      if (!speditoViaSmtp && lastErr) {
+        erroreSmtp = lastErr?.message || 'Errore invio SMTP';
+      }
+    }
+
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        success: true,
+        destinatario: toList[0],
+        toList,
+        destinatariEmailAggiuntivi: parsedToExtra.validi,
+        ccTesoriere,
+        bccList,
+        mittente: DEFAULT_FROM_ADDR,
+        tesoriereNome: nomeTesoriere,
+        speditoViaSmtp,
+        erroreSmtp,
+        filename,
+        dimensioneAllegatoBytes: pdfBuffer ? pdfBuffer.length : 0,
+      },
+    };
+  }
+
   const { transporter, from, error: smtpError } = buildSmtpTransporter();
   if (!transporter) {
     return {
@@ -152,9 +365,6 @@ export async function handleServerlessEmailRoute(
       },
     };
   }
-
-  const defaultAdminEmail = (process.env.SMTP_ADMIN_EMAIL || 'volontari@croceoro.org').trim();
-  const defaultTreasuryEmail = (process.env.SMTP_TREASURY_EMAIL || 'tesoreria@croceoro.org').trim();
 
   let subject = 'Notifica Croce Oro Massa Carrara OdV';
   let badge = 'SISTEMA AUTOMATIZZATO CROCE ORO';
@@ -203,8 +413,7 @@ export async function handleServerlessEmailRoute(
     recipients = collectRecipients(body, [defaultAdminEmail]);
   } else if (
     p.endsWith('/invia-email-tesoreria') ||
-    p.endsWith('/invia-email-ricevuta-tesoriere') ||
-    p.endsWith('/invia-email-documento-contabile')
+    p.endsWith('/invia-email-ricevuta-tesoriere')
   ) {
     const oggetto = String(body?.oggetto || body?.subject || 'Documento Contabile / Tesoreria — Croce Oro Massa Carrara');
     const testo = escapeHtml(body?.testo || body?.messaggio || body?.descrizione || 'In allegato il documento generato dal gestionale Croce Oro.');
