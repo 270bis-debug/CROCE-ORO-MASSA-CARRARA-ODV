@@ -16,7 +16,9 @@ import {
   UserCheck,
   UserX,
   Clock,
-  DownloadCloud
+  DownloadCloud,
+  KeyRound,
+  Database
 } from 'lucide-react';
 import { realtime, ConnectionInfo } from '../services/realtime';
 import type { ApprovedOperatorRecord, OperatorRequestRecord } from '../services/firebase';
@@ -45,6 +47,7 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
   const [publicUrlSalvato, setPublicUrlSalvato] = useState(false);
 
   const [authLoading, setAuthLoading] = useState(false);
+  const [pinSyncLoading, setPinSyncLoading] = useState(false);
   const [authMsg, setAuthMsg] = useState<string | null>(null);
   const [pushingCloud, setPushingCloud] = useState(false);
   const [pullingCloud, setPullingCloud] = useState(false);
@@ -137,10 +140,37 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
   if (!isOpen) return null;
 
   const isFirestore = info.transport === 'firestore';
+  const isPinCloud = Boolean(
+    info.pinSyncActive && (info.pinSyncStorageMode === 'postgres' || info.pinSyncStorageMode === 'file')
+  );
+  const isPinUnconfigured = info.pinSyncStorageMode === 'unconfigured';
   const isWs = info.transport === 'websocket';
   const isPolling = info.status === 'polling' && info.transport === 'http';
   const isAuthRequired = info.status === 'auth_required';
   const isDisconnected = !info.connected && !isPolling;
+
+  const handleAttivaPinSync = async () => {
+    setPinSyncLoading(true);
+    setAuthMsg(null);
+    try {
+      const res = await realtime.activatePinCloudSync(true);
+      if (res.active) {
+        const storageLabel = res.storageMode === 'postgres' ? 'PostgreSQL Cloud' : 'Server Locale';
+        const roleLabel = res.accessLevel === 'operator' ? 'Operatore/Dirigente (tutti i DB)' : 'Volontario (missioni, turni, bacheca)';
+        setAuthMsg(`✅ Sincronizzazione Solo PIN attiva su ${storageLabel} — Profilo: ${roleLabel}.`);
+      } else if (res.storageMode === 'unconfigured') {
+        setAuthMsg(
+          '⚠️ Su Vercel manca ancora il database Postgres collegato: apri Vercel → Storage → Create Database → Neon Postgres (gratuito) e poi fai Redeploy.'
+        );
+      } else {
+        setAuthMsg(`⚠️ ${res.error || 'Accedi prima nell’app con il tuo PIN personale per attivare il Cloud Sync.'}`);
+      }
+    } catch (err: any) {
+      setAuthMsg(`❌ Errore attivazione Sync PIN: ${err?.message || 'imprevisto'}`);
+    } finally {
+      setPinSyncLoading(false);
+    }
+  };
 
   const handleTestConnessione = async () => {
     setTestando(true);
@@ -148,21 +178,32 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
     const parti: string[] = [];
 
     try {
+      const pinRes = await realtime.activatePinCloudSync(true);
+      if (pinRes.active) {
+        const storageLabel = pinRes.storageMode === 'postgres' ? 'PostgreSQL Cloud' : 'Server Locale';
+        const roleLabel = pinRes.accessLevel === 'operator' ? 'Operatore/Dirigente' : 'Volontario';
+        parti.push(`✅ Cloud Sync Solo PIN: ATTIVO (${storageLabel} • ${roleLabel})`);
+      } else if (pinRes.storageMode === 'unconfigured') {
+        parti.push('⚠️ Cloud Sync Solo PIN: Database Postgres non ancora collegato su Vercel Storage (Neon Postgres)');
+      } else {
+        parti.push(`ℹ️ Cloud Sync Solo PIN: ${pinRes.error || 'accedi prima con il tuo PIN personale'}`);
+      }
+
       const cloudRes = await realtime.testCloudHealth();
       if (cloudRes.firestoreReachable) {
         if (info.firestoreActive) {
           try {
             const refreshed = await realtime.forceRefreshFromCloud();
             parti.push(
-              `✅ Cloud Firestore Realtime: CONNESSO (${info.firebaseEmail || 'Operatore abilitato'}) • ${refreshed.loadedCount} sezioni sincronizzate dal server`
+              `✅ Cloud Firestore Realtime (opzionale): CONNESSO (${info.firebaseEmail || 'Operatore abilitato'}) • ${refreshed.loadedCount} sezioni sincronizzate`
             );
           } catch (refreshErr: any) {
             parti.push(`⚠️ Cloud Firestore: ${refreshErr?.message || 'Errore lettura sezioni'}`);
           }
         } else if (info.firebaseStatus === 'pending_approval') {
-          parti.push('⏳ Cloud Firestore raggiungibile: account Google in attesa di approvazione Admin');
+          parti.push('⏳ Cloud Firestore (opzionale): account Google in attesa di approvazione Admin');
         } else {
-          parti.push('🔐 Cloud Firestore raggiungibile: accedi con Google per attivare il sync multi-dispositivo');
+          parti.push('ℹ️ Cloud Firestore (opzionale): non connesso (puoi usare solo PIN senza Google)');
         }
       } else {
         parti.push(`❌ Cloud Firestore non raggiungibile (${cloudRes.error || 'offline'})`);
@@ -194,7 +235,12 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
     setAuthMsg(null);
     try {
       const res = await realtime.forceRefreshFromCloud();
-      setAuthMsg(`✅ Dati scaricati e riallineati da Cloud Firestore (${res.loadedCount} blocchi aggiornati)!`);
+      const destinazione = info.firestoreActive && isPinCloud
+        ? 'Cloud Solo PIN + Firestore'
+        : isPinCloud
+        ? 'Cloud Solo PIN'
+        : 'Cloud Firestore';
+      setAuthMsg(`✅ Dati scaricati e riallineati da ${destinazione} (${res.loadedCount} blocchi aggiornati)!`);
     } catch (err: any) {
       setAuthMsg(`❌ Errore scaricamento cloud: ${err?.message || 'imprevisto'}`);
     } finally {
@@ -295,7 +341,12 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
           sedi: readJson('CROCE_ORO_SEDI_COMPLETE'),
         });
       }
-      setAuthMsg('✅ Tutti i dati locali di questo dispositivo sono stati pubblicati e sincronizzati sul Cloud Firestore!');
+      const targetLabel = info.firestoreActive && isPinCloud
+        ? 'Cloud Solo PIN e Firebase Firestore'
+        : isPinCloud
+        ? 'Cloud Solo PIN (tutti i dispositivi sincronizzati senza Google)'
+        : 'Cloud Firestore';
+      setAuthMsg(`✅ Tutti i dati locali di questo dispositivo sono stati pubblicati e sincronizzati su ${targetLabel}!`);
     } catch (err: any) {
       setAuthMsg(`❌ Errore allineamento cloud: ${err?.message || 'imprevisto'}`);
     } finally {
@@ -339,7 +390,7 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
                   : 'bg-red-500/20 text-red-400 border border-red-500/30'
               }`}
             >
-              {isFirestore ? <Cloud className="w-5 h-5" /> : <Wifi className="w-5 h-5" />}
+              {isFirestore || isPinCloud ? <Cloud className="w-5 h-5" /> : <Wifi className="w-5 h-5" />}
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-black text-white uppercase tracking-wide">
@@ -379,36 +430,144 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
             )}
             <div className="flex-1 space-y-1">
               <div className="font-black text-sm uppercase">
-                {isFirestore
+                {isPinCloud && isFirestore
+                  ? 'Sincronizzazione Cloud Live Attiva (Solo PIN + Firestore)'
+                  : isPinCloud
+                  ? `Sincronizzazione Cloud Live Attiva (Solo PIN • ${info.pinSyncStorageMode === 'postgres' ? 'PostgreSQL' : 'Server Locale'})`
+                  : isFirestore
                   ? 'Sincronizzazione Cloud Live Attiva (Firestore)'
                   : isWs
                   ? 'Sincronizzazione Live Attiva (WebSocket)'
                   : isPolling
                   ? 'Sincronizzazione HTTP Polling Attiva'
+                  : isPinUnconfigured
+                  ? 'Database Postgres da Collegare su Vercel'
                   : isAuthRequired
-                  ? 'Accesso Google Richiesto per Sync Cloud'
+                  ? 'Accedi con il tuo PIN per Attivare il Sync Cloud'
                   : 'Sincronizzazione Cloud Non Attiva'}
               </div>
               <p className="text-[11px] opacity-90 leading-relaxed">
-                {isFirestore
+                {isPinCloud
+                  ? 'Tutti i database abilitati per il tuo profilo (servizi, note di debito, contabilità, volontari, turni, mezzi e manutenzioni) sono sincronizzati automaticamente tra PC e smartphone usando solo il PIN personale, senza bisogno di Google o Email/Password.'
+                  : isFirestore
                   ? 'Tutti i dati (missioni, volontari, turni, archivio, magazzino mezzi e radio) sono sincronizzati in tempo reale via Firebase Cloud Firestore su Vercel, PC e smartphone.'
                   : isWs
                   ? 'Tutti i dati sono sincronizzati istantaneamente tramite server WebSocket dedicato.'
                   : isPolling
                   ? 'I dati vengono scambiati con il server Express locale tramite polling HTTP verificato.'
+                  : isPinUnconfigured
+                  ? 'Per sincronizzare i dati su Vercel usando solo il PIN (senza Google), collega un database Neon Postgres gratuito in Vercel → Storage → Create Database e poi esegui Redeploy.'
                   : isAuthRequired
-                  ? 'Su Vercel / browser remoti la sincronizzazione in tempo reale utilizza Firebase Cloud Firestore. Accedi con Google qui sotto per collegare subito questo dispositivo.'
-                  : `Connessione al server di sincronizzazione assente${info.lastError ? ` (${info.lastError})` : ''}. Attiva Firebase Cloud Sync con Google qui sotto per sincronizzare comunque tra tutti i dispositivi.`}
+                  ? 'Accedi con il tuo PIN Operatore/Dirigente per sincronizzare automaticamente senza Google, oppure collega il ponte Firebase opzionale qui sotto.'
+                  : `Connessione al server di sincronizzazione assente${info.lastError ? ` (${info.lastError})` : ''}. Ricollega il Cloud Sync Solo PIN qui sotto.`}
               </p>
             </div>
           </div>
 
-          {/* Sezione Firebase Cloud Firestore Auth & Multi-Device */}
+          {/* Sezione Sincronizzazione Cloud Solo con PIN (senza Google e senza Email/Password) */}
+          <div className="bg-slate-950/90 p-3.5 rounded-2xl border border-emerald-500/35 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-black text-emerald-300 uppercase text-[11px]">
+                <KeyRound className="w-4 h-4 text-emerald-400" />
+                <span>Sincronizzazione Cloud Solo con PIN (Senza Google)</span>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold uppercase ${
+                  isPinCloud
+                    ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
+                    : isPinUnconfigured
+                    ? 'bg-amber-950/70 border-amber-500/40 text-amber-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+              >
+                {isPinCloud
+                  ? info.pinSyncStorageMode === 'postgres'
+                    ? 'PostgreSQL Live'
+                    : 'Server Locale'
+                  : isPinUnconfigured
+                  ? 'Postgres da collegare'
+                  : 'In attesa PIN'}
+              </span>
+            </div>
+
+            {isPinCloud ? (
+              <div className="space-y-2.5">
+                <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/25 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="min-w-0">
+                    <div className="font-bold text-emerald-200 truncate">
+                      {info.pinSyncActorName || 'Profilo PIN autenticato'}
+                    </div>
+                    <div className="text-[10px] text-emerald-300/80">
+                      {info.pinSyncAccessLevel === 'operator'
+                        ? 'Accesso completo Operatore/Dirigente (Servizi, Note di Debito, Contabilità, Volontari, Turni, Mezzi)'
+                        : 'Accesso Volontario (Missioni, Turni e Bacheca)'}
+                    </div>
+                  </div>
+                  <Database className="w-4 h-4 text-emerald-400 shrink-0" />
+                </div>
+
+                {info.pinSyncAccessLevel === 'operator' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePushLocaleSuCloud}
+                      disabled={pushingCloud || pullingCloud}
+                      className="w-full py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-bold text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-50"
+                    >
+                      <UploadCloud className={`w-4 h-4 shrink-0 ${pushingCloud ? 'animate-bounce' : ''}`} />
+                      <span>{pushingCloud ? 'Pubblicazione...' : 'Pubblica Dati su Cloud PIN'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleScaricaDaCloud}
+                      disabled={pullingCloud || pushingCloud}
+                      className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-cyan-200 font-bold text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-50"
+                    >
+                      <DownloadCloud className={`w-4 h-4 shrink-0 ${pullingCloud ? 'animate-bounce' : ''}`} />
+                      <span>{pullingCloud ? 'Scaricamento...' : 'Scarica Dati dal Cloud PIN'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : isPinUnconfigured ? (
+              <div className="space-y-2">
+                <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] leading-relaxed">
+                  Su Vercel manca ancora il database condiviso per la sincronizzazione solo PIN. Apri il progetto su <strong>Vercel → Storage → Create Database → Neon (Serverless Postgres, gratuito)</strong>, collegalo al progetto e fai <strong>Redeploy</strong>: poi tutti gli operatori (es. Noemi Ricci) sincronizzeranno in automatico solo col PIN.
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAttivaPinSync}
+                  disabled={pinSyncLoading}
+                  className="w-full py-2 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-bold text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${pinSyncLoading ? 'animate-spin' : ''}`} />
+                  <span>{pinSyncLoading ? 'Verifica in corso...' : 'Ricontrolla Database Postgres'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  Nessun account Google richiesto: accedi all&apos;app con il tuo PIN personale e clicca qui sotto per attivare o ricollegare la sincronizzazione cloud immediata.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleAttivaPinSync}
+                  disabled={pinSyncLoading}
+                  className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>{pinSyncLoading ? 'Connessione PIN...' : 'Attiva / Ricollega Sync Solo PIN'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Sezione Firebase Cloud Firestore Auth & Multi-Device (Opzionale / Ponte) */}
           <div className="bg-slate-950/90 p-3.5 rounded-2xl border border-cyan-500/30 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-black text-cyan-300 uppercase text-[11px]">
                 <Cloud className="w-4 h-4 text-cyan-400" />
-                <span>Sincronizzazione Cloud Multi-Dispositivo (Firebase)</span>
+                <span>Ponte Cloud Firebase (Opzionale con Google)</span>
               </div>
               {info.firebaseEmail && (
                 <span className="px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-mono text-emerald-300 truncate max-w-[170px]">
@@ -599,7 +758,13 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
                 Trasporto Attivo / Endpoint:
               </span>
               <span className="font-mono text-amber-300 font-semibold truncate max-w-[220px]" title={info.serverUrl}>
-                {isFirestore ? 'Firebase Cloud Firestore' : info.serverUrl || 'Predefinito'}
+                {isPinCloud && isFirestore
+                  ? 'Solo PIN + Firestore'
+                  : isPinCloud
+                  ? `Solo PIN (${info.pinSyncStorageMode === 'postgres' ? 'PostgreSQL' : 'Server Locale'})`
+                  : isFirestore
+                  ? 'Firebase Cloud Firestore'
+                  : info.serverUrl || 'Predefinito'}
               </span>
             </div>
 

@@ -8431,6 +8431,7 @@ export default function App() {
       })
     );
     realtime.updateShift({ ...nuovaSessione, updatedAt: nowTs } as any);
+    void realtime.activatePinCloudSync(true);
     if (posizioneVolontario) {
       realtime.updateGps(
         {
@@ -12297,6 +12298,7 @@ export default function App() {
         })
         .catch(() => {});
       attivaServiceWorkerEPush('admin');
+      void realtime.activatePinCloudSync(true);
       return true;
     }
 
@@ -12381,6 +12383,7 @@ export default function App() {
           setObbligoAdeguamentoCentrale(op);
         }
         attivaServiceWorkerEPush('admin');
+        void realtime.activatePinCloudSync(true);
         return true;
       } else {
         // Operatore in attesa di approvazione dall'amministratore
@@ -12456,7 +12459,13 @@ export default function App() {
       if (richiedeAdeguamentoLogin(vol)) {
         setObbligoAdeguamentoCentrale(vol);
       }
+      if (vol.pin && /^\d{4}$/.test(vol.pin)) {
+        cacheActiveVolunteerPinHash(vol.id, vol.pin, true);
+      } else if (vol.pinHash) {
+        cacheActiveVolunteerPinHash(vol.id, vol.pinHash);
+      }
       attivaServiceWorkerEPush('admin');
+      void realtime.activatePinCloudSync(true);
       return { ok: true };
     }
 
@@ -12580,6 +12589,7 @@ export default function App() {
       localStorage.removeItem('CROCE_ORO_PROFILO_SCELTO');
       localStorage.removeItem('CROCE_ORO_UTENTE_CENTRALE');
     } catch {}
+    realtime.deactivatePinCloudSync();
     if (!silenzioso) {
       aggiungiNotifica("DISCONNESSIONE: Ritorno alla schermata di selezione profilo iniziale.", "sistema");
     }
@@ -12802,6 +12812,7 @@ export default function App() {
       setAdminPassInput('');
       setPassError(false);
       aggiungiNotifica("ACCESSO: Profilo Centrale sbloccato con credenziali di Amministrazione.", "centrale");
+      void realtime.activatePinCloudSync(true);
       return;
     }
 
@@ -12818,7 +12829,9 @@ export default function App() {
           (v.caricaConsiglioDirettivo && v.caricaConsiglioDirettivo.toLowerCase().includes('presidente')) ||
           (v.macroCategorieAbilitate && v.macroCategorieAbilitate.length > 0) ||
           haSottosezioniOp(v)
-        ) && v.pin === pin
+        ) &&
+        ((Boolean(v.pin) && v.pin === pin) ||
+          (Boolean(v.pinHash) && buildPinResetHash(v.id, pin) === v.pinHash))
     );
 
     if (op) {
@@ -12873,6 +12886,7 @@ export default function App() {
         if (richiedeAdeguamentoLogin(op)) {
           setObbligoAdeguamentoCentrale(op);
         }
+        void realtime.activatePinCloudSync(true);
         return;
       } else {
         setPassError(true);
@@ -17455,7 +17469,75 @@ KM TOTALI: ${kmTot} KM`;
             setArchivioPDF(recoveredServizi);
             setContatoreMissioni(calcolaProssimoNumeroMissione(recoveredServizi, missioneRef.current, getCurrentYearItaly()));
           }
+          // Ponte automatico non distruttivo: rispecchia i dati Firestore caricati anche sul Cloud Sync Solo PIN
+          void realtime.mirrorLoadedCloudStateToPinSync();
         }).catch(() => {});
+      }),
+      realtime.on('pin_sync_ready', (meta: any) => {
+        if (!meta || meta.accessLevel !== 'operator' || meta.storageMode === 'unconfigured') return;
+        const versions = meta.versions && typeof meta.versions === 'object' ? meta.versions : {};
+        const needsInitialSeed = !versions.servizi || !versions.volontari;
+        if (!needsInitialSeed) return;
+        const readLS = <T,>(key: string, fallback: T): T => {
+          try {
+            const raw = localStorage.getItem(key);
+            if (raw) return JSON.parse(raw) as T;
+          } catch {}
+          return fallback;
+        };
+        const sediLocali = normalizzaListaSediAssociative(readLS('CROCE_ORO_SEDI_COMPLETE', SEDI_ASSOCIATIVE_INIZIALI));
+        const serviziLocaliUniti = mergeServiziArchivioSafe(
+          readLS('CROCE_ORO_SERVIZI_ARCHIVIO', []),
+          mergeServiziArchivioSafe(
+            readLS('CROCE_ORO_ARCHIVIO_PDF', []),
+            costruisciSchedeDaNotificheProgrammate(),
+            realtime.getCodiciEliminatiCached()
+          ),
+          realtime.getCodiciEliminatiCached()
+        );
+        const volontariLocali = readLS<Volontario[]>('CROCE_ORO_VOLONTARI_DB', []);
+        const noteDebitoLocali = readLS<NotaDiDebito[]>('CROCE_ORO_NOTE_DEBITO', NOTE_DI_DEBITO_INIZIALI);
+        // Carica sul Cloud PIN solo se questo dispositivo ha effettivamente dati locali (merge non distruttivo lato server)
+        if (serviziLocaliUniti.length > 0 || volontariLocali.length > 0 || noteDebitoLocali.length > 0) {
+          void realtime.pushAllLocalStateToCloud({
+            volontari: volontariLocali,
+            volontariEliminatiIds: readLS('CROCE_ORO_VOLONTARI_ELIMINATI', []),
+            turni: normalizzaTurniSedi(readLS('CROCE_ORO_TURNI_SEDI', TURNI_SEDI_INIZIALI)),
+            serviziArchivio: serviziLocaliUniti,
+            bacheca: normalizzaComunicazioniBacheca(readLS('CROCE_ORO_BACHECA_COMUNICAZIONI', COMUNICAZIONI_BACHECA_INIZIALI)),
+            bachecaEliminatiIds: readLS('CROCE_ORO_BACHECA_ELIMINATI', []),
+            giornaleBordo: readLS('CROCE_ORO_GIORNALE_BORDO', []),
+            magazzinoParti: readLS('CROCE_ORO_MAGAZZINO_PARTI_MEZZI', []),
+            magazzinoMezzi: readLS('CROCE_ORO_MAGAZZINO_MEZZI', []),
+            magazzinoVestiario: readLS('CROCE_ORO_MAG_VESTIARIO', MAGAZZINO_VESTIARIO_INIZIALE),
+            attrezzatureOperative: readLS('CROCE_ORO_ATTREZZATURE', ATTREZZATURE_INIZIALI),
+            movimentiMagazzino: readLS('CROCE_ORO_MOVIMENTI_MAG', MOVIMENTI_MAGAZZINO_INIZIALI),
+            manutenzioniMezzi: readLS('CROCE_ORO_MANUTENZIONI', MANUTENZIONI_INIZIALI),
+            corsiFormazione: rimuoviCorsiLegacy(readLS('CROCE_ORO_CORSI', CORSI_FORMAZIONE_INIZIALI)),
+            noteDiDebito: noteDebitoLocali,
+            tessereAssociative: readLS('CROCE_ORO_TESSERE', TESSERE_INIZIALI),
+            costiServizio: readLS('CROCE_ORO_COSTI_SERVIZIO', TARIFFE_COSTI_SERVIZIO_INIZIALI),
+            altreEntrateUscite: readLS('CROCE_ORO_ALTRE_ENTRATE_USCITE', []),
+            costiGestione: readLS('CROCE_ORO_COSTI_GESTIONE', []),
+            ricevuteContabilita: readLS('CROCE_ORO_RICEVUTE_CONTABILITA', []),
+            mezziFlotta: readLS('CROCE_ORO_MEZZI_FLOTTA', MEZZI_FLOTTA_INIZIALI),
+            catalogoMansioni: getMansioniCatalogo(),
+            categorieMansioni: getCategorieMansioni(),
+            customEmojiIcons: getCustomEmojiIcons(),
+            tipologieMezzo: getTipologieMezzoCatalogo(),
+            tipiTurno: getTipiTurnoCatalogo(),
+            nomiDatabase: getNomiDatabaseSyncPayload(),
+            rubricaNumeriUtili: getRubricaNumeriUtili(),
+            rubricaNumeriUtiliUpdatedAt: getRubricaNumeriUtiliUpdatedAt(),
+            timbrature: readLS('CROCE_ORO_TIMBRATURE', []),
+            luoghiTimbratura: normalizzaListaLuoghiTimbratura(readLS('CROCE_ORO_LUOGHI_TIMBRATURA', LUOGHI_TIMBRATURA_DEFAULT), sediLocali),
+            indirizziCollezionati: readLS('CROCE_ORO_INDIRIZZI_COLLEZIONATI', []),
+            contatti: readLS('CROCE_ORO_CONTATTI_ESTERNI', CONTATTI_INIZIALI),
+            checklistsTemplates: readLS('CROCE_ORO_CHECKLISTS_TEMPLATES', CHECKLIST_TEMPLATES_INIZIALI),
+            checklistsCompilate: readLS('CROCE_ORO_CHECKLISTS_COMPILATE', []),
+            sedi: sediLocali,
+          }).catch(() => {});
+        }
       })
     ];
 
@@ -28201,6 +28283,7 @@ KM TOTALI: ${kmTot} KM`;
             magazzinoVestiario,
             attrezzatureOperative,
             movimentiMagazzino,
+            manutenzioniMezzi,
             corsiFormazione,
             noteDiDebito,
             tessereAssociative,

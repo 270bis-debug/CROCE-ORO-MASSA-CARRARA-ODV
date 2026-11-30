@@ -52,6 +52,26 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.0',
+    dataPubblicazione: '2026-11-30',
+    oraPubblicazione: '18:05',
+    updatedAt: 1796058300000,
+    titolo: 'Novità Aggiornamento App v5.7.0 — Sincronizzazione Cloud Solo con PIN',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Sincronizzazione Cloud Solo con PIN (senza Google e senza Email/Password)',
+        testo: 'Introdotta la sincronizzazione multi-dispositivo diretta tramite il solo PIN personale (supporto PostgreSQL su Vercel e server locale), senza richiedere account Google o Email/Password: servizi, note di debito, contabilità, volontari, turni, mezzi e manutenzioni restano allineati automaticamente tra PC e smartphone.',
+        scopes: ['centrale', 'admin', 'direttivo', 'tesoreria', 'mezzi', 'magazzino', 'turni', 'soci'],
+      },
+      {
+        gruppoLabel: 'Ponte Non Distruttivo con i Dati Esistenti & Pannello Stato Connessione',
+        testo: 'Tutti i dati già salvati vengono preservati e uniti in modo non distruttivo. Nel pannello Stato Connessione sono ora presenti lo stato live del Sync Solo PIN e i comandi rapidi Pubblica / Scarica senza login Google.',
+        scopes: ['centrale', 'admin', 'direttivo', 'tesoreria'],
+      },
+    ],
+  },
+  {
     version: '5.6.6',
     dataPubblicazione: '2026-11-30',
     oraPubblicazione: '16:55',

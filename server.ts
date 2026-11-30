@@ -14,6 +14,7 @@ import { LuogoTimbratura } from './src/types/adminTypes';
 import { BUILD_INFO } from './src/buildInfo';
 import { applyStrictCors, verifyApiCaller } from './server-lib/apiAuth';
 import { handleServerlessEmailRoute } from './server-lib/smtpMailer';
+import { handlePinSyncHttpRequest } from './server-lib/pinSyncStore';
 import {
   formatDateItaly,
   formatDateTimeItaly,
@@ -8014,6 +8015,11 @@ async function startServer() {
       persistState();
     }
     res.json({ success: true, state });
+  });
+
+  // REST API di Sincronizzazione Cloud solo con PIN (senza Google e senza Email/Password)
+  app.all('/api/pin-sync', (req, res) => {
+    void handlePinSyncHttpRequest(req, res);
   });
 
   // REST API per la Carta Intestata Ufficiale dell'Associazione

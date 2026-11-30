@@ -1,0 +1,1039 @@
+// Server-side PIN-Authenticated Cloud Sync Engine (No Google / No Email-Password required)
+// Supports:
+//  1. PostgreSQL (Vercel Storage Neon/Postgres, Supabase, Cloud SQL via POSTGRES_URL / DATABASE_URL)
+//  2. Persistent local JSON storage on Node/Express (server.ts) when no Postgres URL is set
+// Security:
+//  - Verifies caller server-side via HMAC-SHA256 Bearer session token, Firebase ID token, or timing-safe PIN hash
+//  - Strict per-(IP, volunteerId) brute-force rate limiting (5 failed attempts / 15 min -> 429)
+//  - Server-enforced RBAC: sensitive accounting/archive shards restricted to authorized operators/dirigenti/admin
+//  - Parameterized SQL queries only, strict shard ID whitelist, non-destructive merge semantics
+
+import type { IncomingMessage, ServerResponse } from 'http';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { Pool } from 'pg';
+import { applyStrictCors, readJsonBody, verifyApiCaller } from './apiAuth.js';
+
+export const ALLOWED_PIN_SYNC_SHARDS = [
+  'mission',
+  'volontari',
+  'servizi',
+  'turni',
+  'bacheca',
+  'magazzino',
+  'timbrature',
+  'indirizzi',
+  'checklists',
+  'config',
+] as const;
+
+export type PinSyncShardId = (typeof ALLOWED_PIN_SYNC_SHARDS)[number];
+
+const ALLOWED_SHARD_SET = new Set<string>(ALLOWED_PIN_SYNC_SHARDS);
+const VOLUNTEER_SAFE_SHARD_SET = new Set<string>(['mission', 'turni', 'bacheca']);
+
+export type PinSyncStorageMode = 'postgres' | 'file' | 'unconfigured';
+export type PinSyncAccessLevel = 'operator' | 'volunteer' | 'none';
+
+export interface PinSyncAuthContext {
+  authorized: boolean;
+  accessLevel: PinSyncAccessLevel;
+  actorId: string;
+  actorName: string;
+  method: 'session_token' | 'firebase' | 'pin_volunteer' | 'admin_pin' | 'none';
+  reason?: string;
+  rateLimited?: boolean;
+}
+
+interface StoredShardRecord {
+  shardId: PinSyncShardId;
+  version: number;
+  payload: Record<string, any>;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+interface RosterIdentity {
+  id: string;
+  nome: string;
+  cognome: string;
+  qualifica: string;
+  pinHash: string;
+  approvato: boolean;
+  profiloCentrale: boolean;
+  caricaConsiglioDirettivo: string;
+  hasMacroAccess: boolean;
+  bloccatoPerTentativi: boolean;
+}
+
+// Ephemeral fallback signing key when PIN_SYNC_SESSION_SECRET is not provided in process.env
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+const SESSION_TOKEN_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+const MAX_PAYLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function getSessionSecret(): string {
+  const envSecret = (process.env.PIN_SYNC_SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) return envSecret;
+  const connStr = getPostgresConnectionString();
+  if (connStr) {
+    return crypto.createHash('sha256').update(`croce-oro-pinsync-hmac-v1|${connStr}`).digest('hex');
+  }
+  return EPHEMERAL_SESSION_SECRET;
+}
+
+function getPostgresConnectionString(): string {
+  return (
+    process.env.POSTGRES_URL ||
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.NEON_DATABASE_URL ||
+    ''
+  ).trim();
+}
+
+export function getPinSyncStorageMode(): PinSyncStorageMode {
+  if (getPostgresConnectionString()) return 'postgres';
+  if (process.env.VERCEL === '1' || process.env.VERCEL === 'true') return 'unconfigured';
+  return 'file';
+}
+
+// ============================================================================
+// Rate Limiting (Brute-force guard for 4-digit PIN verification)
+// ============================================================================
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const RATE_LIMIT_MAX_FAILURES = 5;
+const failedAttemptTracker = new Map<string, { count: number; resetAtMs: number }>();
+
+function getClientIp(req: IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
+}
+
+function isRateLimited(ip: string, actorKey: string): boolean {
+  const key = `${ip}|${actorKey}`;
+  const rec = failedAttemptTracker.get(key);
+  if (!rec) return false;
+  if (Date.now() > rec.resetAtMs) {
+    failedAttemptTracker.delete(key);
+    return false;
+  }
+  return rec.count >= RATE_LIMIT_MAX_FAILURES;
+}
+
+function recordFailedAttempt(ip: string, actorKey: string): void {
+  const key = `${ip}|${actorKey}`;
+  const now = Date.now();
+  const existing = failedAttemptTracker.get(key);
+  if (!existing || now > existing.resetAtMs) {
+    failedAttemptTracker.set(key, { count: 1, resetAtMs: now + RATE_LIMIT_WINDOW_MS });
+  } else {
+    existing.count += 1;
+  }
+  if (failedAttemptTracker.size > 1000) {
+    const oldest = failedAttemptTracker.keys().next().value;
+    if (oldest) failedAttemptTracker.delete(oldest);
+  }
+}
+
+function clearFailedAttempts(ip: string, actorKey: string): void {
+  failedAttemptTracker.delete(`${ip}|${actorKey}`);
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function buildPinHashServer(volunteerId: string, pin: string): string {
+  const cleanId = String(volunteerId || '').trim();
+  const cleanPin = String(pin || '').trim();
+  if (!cleanId || !cleanPin) return '';
+  return crypto
+    .createHash('sha256')
+    .update(`croce-oro-pin-reset-v1|${cleanId}|${cleanPin}`)
+    .digest('hex');
+}
+
+// ============================================================================
+// HMAC-SHA256 Signed Bearer Session Token (held in JS memory on client only)
+// ============================================================================
+function issueSessionToken(ctx: {
+  actorId: string;
+  actorName: string;
+  accessLevel: PinSyncAccessLevel;
+}): { token: string; expiresAtMs: number } {
+  const expiresAtMs = Date.now() + SESSION_TOKEN_TTL_MS;
+  const payloadObj = {
+    sub: ctx.actorId,
+    name: ctx.actorName.slice(0, 100),
+    lvl: ctx.accessLevel,
+    exp: expiresAtMs,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  return {
+    token: `pinsync.${payloadB64}.${sig}`,
+    expiresAtMs,
+  };
+}
+
+function verifySessionToken(rawToken: string): PinSyncAuthContext | null {
+  if (!rawToken.startsWith('pinsync.')) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sig] = parts;
+  if (!payloadB64 || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  if (!timingSafeHexEqual(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    const lvl: PinSyncAccessLevel =
+      parsed.lvl === 'operator' || parsed.lvl === 'volunteer' ? parsed.lvl : 'none';
+    if (lvl === 'none') return null;
+    return {
+      authorized: true,
+      accessLevel: lvl,
+      actorId: String(parsed.sub || 'operator'),
+      actorName: String(parsed.name || 'Operatore'),
+      method: 'session_token',
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ============================================================================
+// Persistent Storage Layer (PostgreSQL + Local File Fallback for Node/Express)
+// ============================================================================
+let pgPool: Pool | null = null;
+let pgSchemaReady: Promise<void> | null = null;
+
+function getPgPool(): Pool | null {
+  const connStr = getPostgresConnectionString();
+  if (!connStr) return null;
+  if (!pgPool) {
+    const isLocal =
+      connStr.includes('localhost') ||
+      connStr.includes('127.0.0.1') ||
+      connStr.includes('sslmode=disable');
+    const allowSelfSigned = process.env.POSTGRES_SSL_ALLOW_SELF_SIGNED === 'true';
+    pgPool = new Pool({
+      connectionString: connStr,
+      max: 5,
+      idleTimeoutMillis: 15_000,
+      connectionTimeoutMillis: 8_000,
+      ...(isLocal
+        ? {}
+        : { ssl: allowSelfSigned ? { rejectUnauthorized: false } : true }),
+    });
+  }
+  return pgPool;
+}
+
+async function ensurePgSchema(pool: Pool): Promise<void> {
+  if (!pgSchemaReady) {
+    pgSchemaReady = pool
+      .query(
+        `CREATE TABLE IF NOT EXISTS croce_oro_sync_shards (
+          shard_id TEXT PRIMARY KEY,
+          version BIGINT NOT NULL DEFAULT 1,
+          payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+          updated_by TEXT NOT NULL DEFAULT '',
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`
+      )
+      .then(() => undefined)
+      .catch((err) => {
+        pgSchemaReady = null;
+        throw err;
+      });
+  }
+  return pgSchemaReady;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const LOCAL_SHARDS_FILE = path.resolve(DATA_DIR, 'pin_sync_shards.json');
+
+function readLocalShardsFile(): Record<string, StoredShardRecord> {
+  try {
+    if (!LOCAL_SHARDS_FILE.startsWith(DATA_DIR + path.sep)) return {};
+    if (!fs.existsSync(LOCAL_SHARDS_FILE)) return {};
+    const raw = fs.readFileSync(LOCAL_SHARDS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalShardsFile(all: Record<string, StoredShardRecord>): void {
+  if (!LOCAL_SHARDS_FILE.startsWith(DATA_DIR + path.sep)) return;
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpPath = `${LOCAL_SHARDS_FILE}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(all), 'utf8');
+  fs.renameSync(tmpPath, LOCAL_SHARDS_FILE);
+}
+
+async function readAllShardsFromStore(): Promise<Record<string, StoredShardRecord>> {
+  const mode = getPinSyncStorageMode();
+  if (mode === 'unconfigured') return {};
+  if (mode === 'postgres') {
+    const pool = getPgPool();
+    if (!pool) return {};
+    await ensurePgSchema(pool);
+    const res = await pool.query(
+      'SELECT shard_id, version, payload, updated_by, updated_at FROM croce_oro_sync_shards'
+    );
+    const out: Record<string, StoredShardRecord> = {};
+    for (const row of res.rows) {
+      const sid = String(row.shard_id || '');
+      if (!ALLOWED_SHARD_SET.has(sid)) continue;
+      out[sid] = {
+        shardId: sid as PinSyncShardId,
+        version: Number(row.version) || 1,
+        payload: row.payload && typeof row.payload === 'object' ? row.payload : {},
+        updatedBy: String(row.updated_by || ''),
+        updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+      };
+    }
+    return out;
+  }
+  return readLocalShardsFile();
+}
+
+async function readSingleShardFromStore(shardId: PinSyncShardId): Promise<StoredShardRecord | null> {
+  const mode = getPinSyncStorageMode();
+  if (mode === 'unconfigured') return null;
+  if (mode === 'postgres') {
+    const pool = getPgPool();
+    if (!pool) return null;
+    await ensurePgSchema(pool);
+    const res = await pool.query(
+      'SELECT shard_id, version, payload, updated_by, updated_at FROM croce_oro_sync_shards WHERE shard_id = $1',
+      [shardId]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      shardId,
+      version: Number(row.version) || 1,
+      payload: row.payload && typeof row.payload === 'object' ? row.payload : {},
+      updatedBy: String(row.updated_by || ''),
+      updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+    };
+  }
+  const all = readLocalShardsFile();
+  return all[shardId] || null;
+}
+
+async function writeSingleShardToStore(record: StoredShardRecord): Promise<StoredShardRecord> {
+  const mode = getPinSyncStorageMode();
+  if (mode === 'unconfigured') {
+    throw new Error('Database Postgres non configurato sul server Vercel.');
+  }
+  if (mode === 'postgres') {
+    const pool = getPgPool();
+    if (!pool) throw new Error('Pool Postgres non disponibile.');
+    await ensurePgSchema(pool);
+    const res = await pool.query(
+      `INSERT INTO croce_oro_sync_shards (shard_id, version, payload, updated_by, updated_at)
+       VALUES ($1, $2, $3::jsonb, $4, NOW())
+       ON CONFLICT (shard_id) DO UPDATE SET
+         version = GREATEST(croce_oro_sync_shards.version + 1, EXCLUDED.version),
+         payload = EXCLUDED.payload,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = NOW()
+       RETURNING shard_id, version, payload, updated_by, updated_at`,
+      [record.shardId, record.version, JSON.stringify(record.payload || {}), record.updatedBy.slice(0, 120)]
+    );
+    const row = res.rows[0];
+    return {
+      shardId: record.shardId,
+      version: Number(row?.version) || record.version,
+      payload: row?.payload && typeof row.payload === 'object' ? row.payload : record.payload,
+      updatedBy: String(row?.updated_by || record.updatedBy),
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+    };
+  }
+
+  const all = readLocalShardsFile();
+  const prevVer = Number(all[record.shardId]?.version || 0);
+  const nextRec: StoredShardRecord = {
+    ...record,
+    version: Math.max(prevVer + 1, record.version),
+    updatedAt: new Date().toISOString(),
+  };
+  all[record.shardId] = nextRec;
+  writeLocalShardsFile(all);
+  return nextRec;
+}
+
+// ============================================================================
+// Non-Destructive Shard Payload Merge (protects existing services & debit notes)
+// ============================================================================
+function mergeArrayByKey(
+  existingArr: any[],
+  incomingArr: any[],
+  getKey: (item: any) => string,
+  deletedSet?: Set<string>
+): any[] {
+  const map = new Map<string, any>();
+  const order: string[] = [];
+
+  const upsert = (item: any, preferIncoming: boolean) => {
+    if (!item || typeof item !== 'object') return;
+    const key = getKey(item);
+    if (!key) return;
+    if (deletedSet && deletedSet.has(key)) return;
+    if (!map.has(key)) {
+      map.set(key, item);
+      order.push(key);
+    } else if (preferIncoming) {
+      map.set(key, { ...map.get(key), ...item });
+    }
+  };
+
+  if (Array.isArray(incomingArr)) incomingArr.forEach((x) => upsert(x, true));
+  if (Array.isArray(existingArr)) existingArr.forEach((x) => upsert(x, false));
+  return order.map((k) => map.get(k)).filter(Boolean);
+}
+
+function mergeShardPayloadNonDestructive(
+  shardId: PinSyncShardId,
+  existingPayload: Record<string, any> | null,
+  incomingPayload: Record<string, any>,
+  isSeedMode: boolean
+): Record<string, any> {
+  const prev = existingPayload && typeof existingPayload === 'object' ? existingPayload : {};
+  const next = incomingPayload && typeof incomingPayload === 'object' ? incomingPayload : {};
+
+  if (!existingPayload || Object.keys(prev).length === 0) {
+    return next;
+  }
+
+  // On live operator updates (isSeedMode === false), incoming is authoritative for edits/deletions
+  // except we still guard against accidental empty overwrites when no explicit deletion occurred.
+  if (!isSeedMode) {
+    const merged: Record<string, any> = { ...prev, ...next };
+    if (shardId === 'servizi') {
+      const codiciElim = new Set<string>(
+        [
+          ...(Array.isArray(prev.codiciEliminati) ? prev.codiciEliminati : []),
+          ...(Array.isArray(next.codiciEliminati) ? next.codiciEliminati : []),
+        ]
+          .map((c) => String(c || '').trim())
+          .filter(Boolean)
+      );
+      merged.codiciEliminati = Array.from(codiciElim);
+      if (Array.isArray(prev.serviziArchivio) && prev.serviziArchivio.length > 0) {
+        if (!Array.isArray(next.serviziArchivio) || (next.serviziArchivio.length === 0 && codiciElim.size === 0)) {
+          merged.serviziArchivio = prev.serviziArchivio;
+        }
+      }
+    }
+    if (shardId === 'volontari') {
+      const deletedIds = new Set<string>(
+        [
+          ...(Array.isArray(prev.volontariEliminatiIds) ? prev.volontariEliminatiIds : []),
+          ...(Array.isArray(next.volontariEliminatiIds) ? next.volontariEliminatiIds : []),
+        ]
+          .map((c) => String(c || '').trim())
+          .filter(Boolean)
+      );
+      merged.volontariEliminatiIds = Array.from(deletedIds);
+      if (Array.isArray(prev.volontari) && prev.volontari.length > 0 && (!Array.isArray(next.volontari) || next.volontari.length === 0)) {
+        merged.volontari = prev.volontari;
+      }
+    }
+    return merged;
+  }
+
+  // Seed / initial reconciliation mode: strictly additive merge so neither side ever loses data
+  const out: Record<string, any> = { ...prev };
+  if (shardId === 'servizi') {
+    const codiciElim = new Set<string>(
+      [
+        ...(Array.isArray(prev.codiciEliminati) ? prev.codiciEliminati : []),
+        ...(Array.isArray(next.codiciEliminati) ? next.codiciEliminati : []),
+      ]
+        .map((c) => String(c || '').trim())
+        .filter(Boolean)
+    );
+    out.codiciEliminati = Array.from(codiciElim);
+    out.serviziArchivio = mergeArrayByKey(
+      Array.isArray(prev.serviziArchivio) ? prev.serviziArchivio : [],
+      Array.isArray(next.serviziArchivio) ? next.serviziArchivio : [],
+      (s) => String(s?.codice || s?.id || '').trim(),
+      codiciElim
+    );
+    out.noteDiDebito = mergeArrayByKey(
+      Array.isArray(prev.noteDiDebito) ? prev.noteDiDebito : [],
+      Array.isArray(next.noteDiDebito) ? next.noteDiDebito : [],
+      (n) => String(n?.id || n?.numero || '').trim()
+    );
+    out.ricevuteContabilita = mergeArrayByKey(
+      Array.isArray(prev.ricevuteContabilita) ? prev.ricevuteContabilita : [],
+      Array.isArray(next.ricevuteContabilita) ? next.ricevuteContabilita : [],
+      (r) => String(r?.id || r?.numero || '').trim()
+    );
+    out.tessereAssociative = mergeArrayByKey(
+      Array.isArray(prev.tessereAssociative) ? prev.tessereAssociative : [],
+      Array.isArray(next.tessereAssociative) ? next.tessereAssociative : [],
+      (t) => String(t?.id || t?.numeroTessera || '').trim()
+    );
+    out.corsiFormazione = mergeArrayByKey(
+      Array.isArray(prev.corsiFormazione) ? prev.corsiFormazione : [],
+      Array.isArray(next.corsiFormazione) ? next.corsiFormazione : [],
+      (c) => String(c?.id || '').trim()
+    );
+    out.altreEntrateUscite = mergeArrayByKey(
+      Array.isArray(prev.altreEntrateUscite) ? prev.altreEntrateUscite : [],
+      Array.isArray(next.altreEntrateUscite) ? next.altreEntrateUscite : [],
+      (e) => String(e?.id || '').trim()
+    );
+    out.costiGestione = mergeArrayByKey(
+      Array.isArray(prev.costiGestione) ? prev.costiGestione : [],
+      Array.isArray(next.costiGestione) ? next.costiGestione : [],
+      (c) => String(c?.id || '').trim()
+    );
+    return out;
+  }
+
+  if (shardId === 'volontari') {
+    const deletedIds = new Set<string>(
+      [
+        ...(Array.isArray(prev.volontariEliminatiIds) ? prev.volontariEliminatiIds : []),
+        ...(Array.isArray(next.volontariEliminatiIds) ? next.volontariEliminatiIds : []),
+      ]
+        .map((c) => String(c || '').trim())
+        .filter(Boolean)
+    );
+    out.volontariEliminatiIds = Array.from(deletedIds);
+    out.volontari = mergeArrayByKey(
+      Array.isArray(prev.volontari) ? prev.volontari : [],
+      Array.isArray(next.volontari) ? next.volontari : [],
+      (v) => String(v?.id || '').trim(),
+      deletedIds
+    );
+    if (next.sollecitoFirmaPin && !prev.sollecitoFirmaPin) {
+      out.sollecitoFirmaPin = next.sollecitoFirmaPin;
+    }
+    return out;
+  }
+
+  for (const [k, v] of Object.entries(next)) {
+    if (v === undefined) continue;
+    if (Array.isArray(v)) {
+      const existingList = Array.isArray(prev[k]) ? prev[k] : [];
+      if (existingList.length === 0 && v.length > 0) {
+        out[k] = v;
+      } else if (existingList.length > 0 && v.length > 0) {
+        out[k] = mergeArrayByKey(existingList, v, (x) => String(x?.id || x?.codice || x?.nome || '').trim());
+      }
+    } else if (prev[k] === undefined || prev[k] === null || prev[k] === '') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+// ============================================================================
+// Volunteer Identity Lookup (Server DB `volontari` shard + Firestore public_roster)
+// ============================================================================
+let publicRosterDetailCache: { entries: Map<string, RosterIdentity>; expMs: number } | null = null;
+
+function isOperatorRole(identity: RosterIdentity): boolean {
+  if (identity.bloccatoPerTentativi) return false;
+  const q = identity.qualifica.toLowerCase();
+  const c = identity.caricaConsiglioDirettivo.toLowerCase();
+  if (identity.profiloCentrale && identity.approvato !== false) return true;
+  if (q.includes('operatore centrale') && identity.approvato !== false) return true;
+  if (c.length > 0) return true; // Presidente, Vicepresidente, Tesoriere, Segretario, Consigliere
+  if (q.includes('presidente') || q.includes('amministratore') || q.includes('tesorier') || q.includes('segretar')) {
+    return true;
+  }
+  if (identity.hasMacroAccess) return true;
+  return false;
+}
+
+function getFirebaseProjectInfo(): { projectId?: string; dbId?: string } {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      return {
+        projectId: typeof parsed.projectId === 'string' ? parsed.projectId.trim() : undefined,
+        dbId: typeof parsed.firestoreDatabaseId === 'string' ? parsed.firestoreDatabaseId.trim() : '(default)',
+      };
+    }
+  } catch {}
+  return {
+    projectId: (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim() || undefined,
+    dbId: (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || '(default)').trim(),
+  };
+}
+
+async function fetchPublicRosterIdentities(): Promise<Map<string, RosterIdentity>> {
+  if (publicRosterDetailCache && publicRosterDetailCache.expMs > Date.now()) {
+    return publicRosterDetailCache.entries;
+  }
+  const map = new Map<string, RosterIdentity>();
+  const { projectId, dbId } = getFirebaseProjectInfo();
+  if (!projectId) return map;
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(dbId || '(default)')}/documents/public_roster/volunteers_v1`;
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok) return map;
+    const doc: any = await resp.json().catch(() => null);
+    const values = doc?.fields?.entries?.arrayValue?.values;
+    if (Array.isArray(values)) {
+      for (const item of values) {
+        const f = item?.mapValue?.fields;
+        const id = typeof f?.id?.stringValue === 'string' ? f.id.trim() : '';
+        const pinHash = typeof f?.pinHash?.stringValue === 'string' ? f.pinHash.trim().toLowerCase() : '';
+        if (!id || !/^[0-9a-f]{64}$/.test(pinHash)) continue;
+        const macroVals = f?.macroCategorieAbilitate?.arrayValue?.values;
+        const subFields = f?.sottosezioniAbilitate?.mapValue?.fields;
+        const hasMacro =
+          (Array.isArray(macroVals) && macroVals.length > 0) ||
+          Boolean(subFields && Object.keys(subFields).length > 0);
+        map.set(id, {
+          id,
+          nome: String(f?.nome?.stringValue || '').trim(),
+          cognome: String(f?.cognome?.stringValue || '').trim(),
+          qualifica: String(f?.qualifica?.stringValue || '').trim(),
+          pinHash,
+          approvato: f?.approvato?.booleanValue !== false,
+          profiloCentrale: f?.profiloCentrale?.booleanValue === true,
+          caricaConsiglioDirettivo: String(f?.caricaConsiglioDirettivo?.stringValue || '').trim(),
+          hasMacroAccess: hasMacro,
+          bloccatoPerTentativi: f?.bloccatoPerTentativi?.booleanValue === true,
+        });
+      }
+    }
+    publicRosterDetailCache = { entries: map, expMs: Date.now() + 45_000 };
+  } catch {}
+  return map;
+}
+
+async function resolveVolunteerIdentityOnServer(volId: string): Promise<RosterIdentity | null> {
+  // 1. Check server-persisted volontari shard first (reflects latest PIN/role edits immediately)
+  try {
+    const volShard = await readSingleShardFromStore('volontari');
+    const list = Array.isArray(volShard?.payload?.volontari) ? volShard.payload.volontari : [];
+    const found = list.find((v: any) => v && String(v.id || '').trim() === volId);
+    if (found) {
+      const cleanPin = String(found.pin || '').trim();
+      const computedHash = /^\d{4}$/.test(cleanPin)
+        ? buildPinHashServer(volId, cleanPin)
+        : typeof found.pinHash === 'string'
+        ? found.pinHash.trim().toLowerCase()
+        : '';
+      if (/^[0-9a-f]{64}$/.test(computedHash)) {
+        const hasSubs = Boolean(
+          found.sottosezioniAbilitate &&
+            typeof found.sottosezioniAbilitate === 'object' &&
+            Object.values(found.sottosezioniAbilitate).some((a: any) => Array.isArray(a) && a.length > 0)
+        );
+        return {
+          id: volId,
+          nome: String(found.nome || '').trim(),
+          cognome: String(found.cognome || '').trim(),
+          qualifica: String(found.qualifica || '').trim(),
+          pinHash: computedHash,
+          approvato: found.approvato !== false,
+          profiloCentrale: Boolean(found.profiloCentrale),
+          caricaConsiglioDirettivo: String(found.caricaConsiglioDirettivo || '').trim(),
+          hasMacroAccess:
+            (Array.isArray(found.macroCategorieAbilitate) && found.macroCategorieAbilitate.length > 0) || hasSubs,
+          bloccatoPerTentativi: Boolean(found.bloccatoPerTentativi),
+        };
+      }
+    }
+  } catch {}
+
+  // 2. Fallback to Firebase public_roster/volunteers_v1 (Zero-PII roster already synced from app)
+  const roster = await fetchPublicRosterIdentities();
+  return roster.get(volId) || null;
+}
+
+// ============================================================================
+// Unified Request Authentication (Bearer Session / Firebase / PIN-Verified Staff)
+// ============================================================================
+export async function authenticatePinSyncRequest(
+  req: IncomingMessage,
+  bodyOverride?: any
+): Promise<PinSyncAuthContext> {
+  const ip = getClientIp(req);
+
+  // 1. Fast path: Server-signed HMAC Bearer Session Token (held in client JS memory)
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const rawToken = authHeader.slice(7).trim();
+    if (rawToken.startsWith('pinsync.')) {
+      const sessionCtx = verifySessionToken(rawToken);
+      if (sessionCtx) return sessionCtx;
+    } else {
+      // 2. Firebase Auth ID Token (for Google-signed Admin / Centrale terminals bridging data)
+      const fbCaller = await verifyApiCaller(req);
+      if (fbCaller.authorized && fbCaller.kind === 'firebase_operator') {
+        return {
+          authorized: true,
+          accessLevel: 'operator',
+          actorId: fbCaller.uid || 'firebase-operator',
+          actorName: fbCaller.email || 'Operatore Cloud',
+          method: 'firebase',
+        };
+      }
+    }
+  }
+
+  // 3. Optional server-configured Admin Sync PIN (from process.env.ADMIN_SYNC_PIN only — never hardcoded)
+  const configuredAdminPin = (process.env.ADMIN_SYNC_PIN || '').trim();
+  const providedAdminHash = String(
+    req.headers['x-croce-oro-admin-pin-hash'] || bodyOverride?.adminPinHash || ''
+  )
+    .trim()
+    .toLowerCase();
+  if (configuredAdminPin && /^[0-9a-f]{64}$/.test(providedAdminHash)) {
+    if (isRateLimited(ip, 'vol-admin')) {
+      return {
+        authorized: false,
+        accessLevel: 'none',
+        actorId: '',
+        actorName: '',
+        method: 'none',
+        rateLimited: true,
+        reason: 'Troppi tentativi errati. Riprova tra 15 minuti.',
+      };
+    }
+    const expectedAdminHash = buildPinHashServer('vol-admin', configuredAdminPin);
+    if (timingSafeHexEqual(providedAdminHash, expectedAdminHash)) {
+      clearFailedAttempts(ip, 'vol-admin');
+      return {
+        authorized: true,
+        accessLevel: 'operator',
+        actorId: 'vol-admin',
+        actorName: 'Amministratore Centrale',
+        method: 'admin_pin',
+      };
+    }
+    recordFailedAttempt(ip, 'vol-admin');
+  }
+
+  // 4. Individual Volunteer / Operator / Dirigente PIN verification (No Google required!)
+  const volId = String(req.headers['x-croce-oro-vol-id'] || bodyOverride?.volontarioId || '').trim();
+  const pinHash = String(req.headers['x-croce-oro-pin-hash'] || bodyOverride?.pinHash || '')
+    .trim()
+    .toLowerCase();
+
+  if (volId && /^[a-zA-Z0-9_\-]{1,128}$/.test(volId) && /^[0-9a-f]{64}$/.test(pinHash)) {
+    if (isRateLimited(ip, volId)) {
+      return {
+        authorized: false,
+        accessLevel: 'none',
+        actorId: '',
+        actorName: '',
+        method: 'none',
+        rateLimited: true,
+        reason: 'Troppi tentativi errati per questo profilo. Riprova tra 15 minuti.',
+      };
+    }
+
+    const identity = await resolveVolunteerIdentityOnServer(volId);
+    if (identity && !identity.bloccatoPerTentativi && timingSafeHexEqual(pinHash, identity.pinHash)) {
+      clearFailedAttempts(ip, volId);
+      const accessLevel: PinSyncAccessLevel = isOperatorRole(identity) ? 'operator' : 'volunteer';
+      return {
+        authorized: true,
+        accessLevel,
+        actorId: identity.id,
+        actorName: `${identity.nome} ${identity.cognome}`.trim() || identity.id,
+        method: 'pin_volunteer',
+      };
+    }
+
+    recordFailedAttempt(ip, volId);
+    return {
+      authorized: false,
+      accessLevel: 'none',
+      actorId: '',
+      actorName: '',
+      method: 'none',
+      reason: identity?.bloccatoPerTentativi
+        ? 'Profilo bloccato: contatta l’Amministratore per lo sblocco.'
+        : 'PIN non riconosciuto sul server.',
+    };
+  }
+
+  return {
+    authorized: false,
+    accessLevel: 'none',
+    actorId: '',
+    actorName: '',
+    method: 'none',
+    reason: 'Accesso PIN o sessione operatore richiesto.',
+  };
+}
+
+function canAccessShard(accessLevel: PinSyncAccessLevel, shardId: string): boolean {
+  if (!ALLOWED_SHARD_SET.has(shardId)) return false;
+  if (accessLevel === 'operator') return true;
+  if (accessLevel === 'volunteer') return VOLUNTEER_SAFE_SHARD_SET.has(shardId);
+  return false;
+}
+
+// ============================================================================
+// HTTP Route Handler shared by Vercel (/api/pin-sync.ts) and Express (server.ts)
+// ============================================================================
+export async function handlePinSyncHttpRequest(
+  req: IncomingMessage & { method?: string; url?: string; body?: any },
+  res: ServerResponse & { status?: (code: number) => any; json?: (data: any) => any }
+): Promise<void> {
+  const send = (status: number, data: any) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    if (typeof res.status === 'function' && typeof res.json === 'function') {
+      res.status(status).json(data);
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.statusCode = status;
+    res.end(JSON.stringify(data));
+  };
+
+  if (!applyStrictCors(req, res, 'GET, POST, OPTIONS')) {
+    send(403, { ok: false, error: 'Origine non autorizzata.' });
+    return;
+  }
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Croce-Oro-Vol-Id, X-Croce-Oro-Pin-Hash, X-Croce-Oro-Admin-Pin-Hash, X-Requested-With'
+  );
+
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
+  const storageMode = getPinSyncStorageMode();
+  const parsedUrl = new URL(req.url || '/api/pin-sync', 'http://localhost');
+  const queryAction = (parsedUrl.searchParams.get('action') || '').trim().toLowerCase();
+
+  // Lightweight non-sensitive capability probe (never exposes any database content)
+  if (req.method === 'GET' && queryAction === 'status') {
+    send(200, {
+      ok: true,
+      storageMode,
+      storageConfigured: storageMode !== 'unconfigured',
+    });
+    return;
+  }
+
+  const body = req.method === 'POST' ? await readJsonBody(req, MAX_PAYLOAD_BYTES) : undefined;
+  const authCtx = await authenticatePinSyncRequest(req, body);
+
+  if (!authCtx.authorized) {
+    send(authCtx.rateLimited ? 429 : 401, {
+      ok: false,
+      storageMode,
+      error: authCtx.reason || 'Non autorizzato.',
+    });
+    return;
+  }
+
+  // Issue or refresh server-signed Bearer token for in-memory client reuse
+  const freshSession =
+    authCtx.method === 'session_token'
+      ? null
+      : issueSessionToken({
+          actorId: authCtx.actorId,
+          actorName: authCtx.actorName,
+          accessLevel: authCtx.accessLevel,
+        });
+
+  if (storageMode === 'unconfigured') {
+    send(200, {
+      ok: false,
+      needsDatabaseSetup: true,
+      storageMode: 'unconfigured',
+      accessLevel: authCtx.accessLevel,
+      actorName: authCtx.actorName,
+      ...(freshSession ? { sessionToken: freshSession.token, expiresAtMs: freshSession.expiresAtMs } : {}),
+      error:
+        'Database Postgres non ancora collegato su Vercel. Aggiungi Vercel Storage (Neon Postgres) nelle impostazioni del progetto Vercel per attivare la sincronizzazione solo PIN.',
+    });
+    return;
+  }
+
+  try {
+    // GET /api/pin-sync?versions=servizi:2,volontari:5
+    if (req.method === 'GET') {
+      const versionsParam = (parsedUrl.searchParams.get('versions') || '').trim();
+      const clientVersions: Record<string, number> = {};
+      if (versionsParam) {
+        for (const pair of versionsParam.split(',')) {
+          const [k, v] = pair.split(':');
+          if (k && ALLOWED_SHARD_SET.has(k.trim())) {
+            clientVersions[k.trim()] = Number(v) || 0;
+          }
+        }
+      }
+
+      const allShards = await readAllShardsFromStore();
+      const shardsOut: Record<string, { version: number; payload: Record<string, any>; updatedAt: string }> = {};
+      const versionsSummary: Record<string, number> = {};
+
+      for (const sid of ALLOWED_PIN_SYNC_SHARDS) {
+        if (!canAccessShard(authCtx.accessLevel, sid)) continue;
+        const rec = allShards[sid];
+        if (!rec) continue;
+        versionsSummary[sid] = rec.version;
+        const knownVer = clientVersions[sid] || 0;
+        if (rec.version > knownVer) {
+          shardsOut[sid] = {
+            version: rec.version,
+            payload: rec.payload,
+            updatedAt: rec.updatedAt,
+          };
+        }
+      }
+
+      send(200, {
+        ok: true,
+        storageMode,
+        accessLevel: authCtx.accessLevel,
+        actorName: authCtx.actorName,
+        versions: versionsSummary,
+        shards: shardsOut,
+        ...(freshSession ? { sessionToken: freshSession.token, expiresAtMs: freshSession.expiresAtMs } : {}),
+      });
+      return;
+    }
+
+    // POST /api/pin-sync
+    if (req.method === 'POST') {
+      const action = String(body?.action || 'write').trim().toLowerCase();
+
+      // Action 1: Authenticate only & return current shard versions + Bearer token
+      if (action === 'auth') {
+        const allShards = await readAllShardsFromStore();
+        const versionsSummary: Record<string, number> = {};
+        for (const sid of ALLOWED_PIN_SYNC_SHARDS) {
+          if (canAccessShard(authCtx.accessLevel, sid) && allShards[sid]) {
+            versionsSummary[sid] = allShards[sid].version;
+          }
+        }
+        send(200, {
+          ok: true,
+          storageMode,
+          accessLevel: authCtx.accessLevel,
+          actorId: authCtx.actorId,
+          actorName: authCtx.actorName,
+          versions: versionsSummary,
+          ...(freshSession ? { sessionToken: freshSession.token, expiresAtMs: freshSession.expiresAtMs } : {}),
+        });
+        return;
+      }
+
+      // Action 2: Bulk non-destructive seed / mirror (e.g. from Firebase or Admin local browser -> Postgres)
+      if (action === 'seed' && body?.shards && typeof body.shards === 'object') {
+        if (authCtx.accessLevel !== 'operator') {
+          send(403, { ok: false, error: 'Solo Operatori/Dirigenti abilitati possono pubblicare i database.' });
+          return;
+        }
+        const updatedVersions: Record<string, number> = {};
+        for (const [sidRaw, shardPayload] of Object.entries<any>(body.shards)) {
+          if (!ALLOWED_SHARD_SET.has(sidRaw) || !shardPayload || typeof shardPayload !== 'object') continue;
+          const sid = sidRaw as PinSyncShardId;
+          const existing = await readSingleShardFromStore(sid);
+          const merged = mergeShardPayloadNonDestructive(sid, existing?.payload || null, shardPayload, true);
+          const saved = await writeSingleShardToStore({
+            shardId: sid,
+            version: (existing?.version || 0) + 1,
+            payload: merged,
+            updatedBy: authCtx.actorName || authCtx.actorId,
+            updatedAt: new Date().toISOString(),
+          });
+          updatedVersions[sid] = saved.version;
+        }
+        send(200, {
+          ok: true,
+          storageMode,
+          versions: updatedVersions,
+          ...(freshSession ? { sessionToken: freshSession.token, expiresAtMs: freshSession.expiresAtMs } : {}),
+        });
+        return;
+      }
+
+      // Action 3: Single shard live write
+      const shardIdRaw = String(body?.shardId || '').trim();
+      if (!canAccessShard(authCtx.accessLevel, shardIdRaw)) {
+        send(403, { ok: false, error: 'Permessi insufficienti per questo archivio.' });
+        return;
+      }
+      const shardId = shardIdRaw as PinSyncShardId;
+      const incomingPayload = body?.payload && typeof body.payload === 'object' ? body.payload : null;
+      if (!incomingPayload) {
+        send(400, { ok: false, error: 'Payload mancante.' });
+        return;
+      }
+
+      const existing = await readSingleShardFromStore(shardId);
+      const merged = mergeShardPayloadNonDestructive(
+        shardId,
+        existing?.payload || null,
+        incomingPayload,
+        Boolean(body?.seedOnly)
+      );
+      const saved = await writeSingleShardToStore({
+        shardId,
+        version: Math.max((existing?.version || 0) + 1, Number(body?.version) || 1),
+        payload: merged,
+        updatedBy: authCtx.actorName || authCtx.actorId,
+        updatedAt: new Date().toISOString(),
+      });
+
+      send(200, {
+        ok: true,
+        storageMode,
+        shardId,
+        version: saved.version,
+        updatedAt: saved.updatedAt,
+        ...(freshSession ? { sessionToken: freshSession.token, expiresAtMs: freshSession.expiresAtMs } : {}),
+      });
+      return;
+    }
+
+    send(405, { ok: false, error: 'Metodo non supportato.' });
+  } catch (err: any) {
+    console.error('[PinSync] Errore server:', err?.message || err);
+    send(500, {
+      ok: false,
+      storageMode,
+      error: 'Errore di comunicazione con il database di sincronizzazione PIN.',
+    });
+  }
+}

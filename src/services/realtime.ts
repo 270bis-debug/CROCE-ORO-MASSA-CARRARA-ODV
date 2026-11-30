@@ -419,6 +419,10 @@ export interface ConnectionInfo {
   firestoreActive?: boolean;
   websocketActive?: boolean;
   httpActive?: boolean;
+  pinSyncActive?: boolean;
+  pinSyncStorageMode?: 'postgres' | 'file' | 'unconfigured' | 'unknown';
+  pinSyncAccessLevel?: 'operator' | 'volunteer' | 'none';
+  pinSyncActorName?: string | null;
   firebaseStatus?: FirebaseSessionState['status'];
   firebaseEmail?: string | null;
   firebaseUid?: string | null;
@@ -440,6 +444,18 @@ class RealtimeService {
   private httpPollingOk: boolean = false;
   private firestoreActive: boolean = false;
   private lastError: string | null = null;
+
+  // Sincronizzazione Cloud solo con PIN (senza Google e senza Email/Password)
+  private pinSyncToken: string | null = null;
+  private pinSyncActive: boolean = false;
+  private pinSyncStorageMode: 'postgres' | 'file' | 'unconfigured' | 'unknown' = 'unknown';
+  private pinSyncAccessLevel: 'operator' | 'volunteer' | 'none' = 'none';
+  private pinSyncActorName: string | null = null;
+  private pinSyncShardVersions: Partial<Record<SyncShardId, number>> = {};
+  private pinSyncPollTimer: any = null;
+  private pinSyncWriteTimers: Partial<Record<SyncShardId, any>> = {};
+  private pinSyncInFlightPoll: boolean = false;
+  private pinSyncReadyEmitted: boolean = false;
 
   private firebaseSession: FirebaseSessionState = {
     ready: false,
@@ -608,6 +624,11 @@ class RealtimeService {
     this.connect();
     this.startFallbackPolling();
     this.setupLifecycleSyncHooks();
+    if (typeof window !== 'undefined') {
+      setTimeout(() => {
+        void this.activatePinCloudSync(true);
+      }, 450);
+    }
   }
 
   private wsKeepAliveTimer: any = null;
@@ -1163,6 +1184,10 @@ class RealtimeService {
   }
 
   private recomputeConnectionStatus() {
+    const pinCloudLive =
+      this.pinSyncActive &&
+      (this.pinSyncStorageMode === 'postgres' || this.pinSyncStorageMode === 'file');
+
     if (this.firestoreActive && this.wsConnected) {
       this.isConnected = true;
       this.connectionStatus = 'connected';
@@ -1172,6 +1197,11 @@ class RealtimeService {
       this.isConnected = true;
       this.connectionStatus = 'connected';
       this.currentTransport = 'firestore';
+      this.lastError = null;
+    } else if (pinCloudLive) {
+      this.isConnected = true;
+      this.connectionStatus = 'connected';
+      this.currentTransport = 'http';
       this.lastError = null;
     } else if (this.wsConnected) {
       this.isConnected = true;
@@ -4688,18 +4718,23 @@ class RealtimeService {
         this.emit('CORSI_UPDATED', { corsiFormazione: corsiPuliti });
       }
       if (Array.isArray(payload.noteDiDebito)) {
+        this.cloudState.noteDiDebito = payload.noteDiDebito;
         this.emit('NOTE_DEBITO_UPDATED', { noteDiDebito: payload.noteDiDebito });
       }
       if (Array.isArray(payload.ricevuteContabilita)) {
+        this.cloudState.ricevuteContabilita = payload.ricevuteContabilita;
         this.emit('RICEVUTE_CONTABILITA_UPDATED', { ricevuteContabilita: payload.ricevuteContabilita });
       }
       if (Array.isArray(payload.tessereAssociative)) {
+        this.cloudState.tessereAssociative = payload.tessereAssociative;
         this.emit('TESSERE_UPDATED', { tessereAssociative: payload.tessereAssociative });
       }
       if (Array.isArray(payload.altreEntrateUscite)) {
+        this.cloudState.altreEntrateUscite = payload.altreEntrateUscite;
         this.emit('ALTRE_ENTRATE_USCITE_UPDATED', { altreEntrateUscite: payload.altreEntrateUscite });
       }
       if (Array.isArray(payload.costiGestione)) {
+        this.cloudState.costiGestione = payload.costiGestione;
         this.emit('COSTI_GESTIONE_UPDATED', { costiGestione: payload.costiGestione });
       }
     }
@@ -4999,6 +5034,16 @@ class RealtimeService {
 
   private scheduleShardWrite(shardId: SyncShardId, patch: Record<string, any>) {
     Object.assign(this.cloudState, patch);
+
+    // Sincronizza sempre anche sul backend PIN Cloud Sync quando attivo (funziona senza Google!)
+    if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+      this.schedulePinSyncShardWrite(shardId);
+    } else if (!this.firebaseSession.isAuthorized && this.hasLocalPinSession()) {
+      void this.activatePinCloudSync(false).then((res) => {
+        if (res.active) this.schedulePinSyncShardWrite(shardId);
+      });
+    }
+
     if (!this.firebaseSession.isAuthorized) return;
 
     // Se il primo snapshot di questo shard non è ancora arrivato da Firestore, accoda con sicurezza
@@ -5020,6 +5065,337 @@ class RealtimeService {
       delete this.shardDirtyTimers[shardId];
       this.flushShardToFirestoreWithRetry(shardId);
     }, delayMs);
+  }
+
+  private getPinSyncEndpointUrl(): string {
+    if (typeof window === 'undefined') return '/api/pin-sync';
+    const base = this.getApiBaseUrl();
+    return base ? `${base}/api/pin-sync` : '/api/pin-sync';
+  }
+
+  private hasLocalPinSession(): boolean {
+    if (typeof localStorage === 'undefined') return false;
+    try {
+      if (localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE')) return true;
+      if (localStorage.getItem('CROCE_ORO_VOLONTARIO_LOGGATO')) return true;
+    } catch {}
+    return false;
+  }
+
+  private buildPinSyncAuthHeaders(useToken = true): Record<string, string> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (useToken && this.pinSyncToken) {
+      headers['Authorization'] = `Bearer ${this.pinSyncToken}`;
+      return headers;
+    }
+    // 1. Volontario / Operatore / Dirigente loggato via PIN
+    const pinVol = this.getActivePinVolunteerIdentity();
+    if (pinVol?.id && pinVol.pinHashes.length > 0) {
+      headers['X-Croce-Oro-Vol-Id'] = pinVol.id;
+      headers['X-Croce-Oro-Pin-Hash'] = pinVol.pinHashes[0];
+    }
+    // 2. Amministratore Centrale loggato via PIN (verificato lato server contro process.env.ADMIN_SYNC_PIN)
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const rawCentrale = localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE');
+        if (rawCentrale) {
+          const parsed = JSON.parse(rawCentrale);
+          const cleanPin = typeof parsed?.pin === 'string' ? parsed.pin.trim() : '';
+          if (parsed?.isAdmin && /^\d{4,16}$/.test(cleanPin)) {
+            const adminHash = buildPinResetHash('vol-admin', cleanPin);
+            if (adminHash) {
+              headers['X-Croce-Oro-Admin-Pin-Hash'] = adminHash;
+            }
+          }
+        }
+      } catch {}
+    }
+    return headers;
+  }
+
+  private async pinSyncFetch(url: string, init: RequestInit): Promise<Response> {
+    const firstHeaders = {
+      ...this.buildPinSyncAuthHeaders(true),
+      ...(init.headers && typeof init.headers === 'object' ? (init.headers as Record<string, string>) : {}),
+    };
+    let resp = await authFetch(url, { ...init, headers: firstHeaders, cache: 'no-store' });
+    // Se il token HMAC in memoria è scaduto o la funzione serverless ha ruotato la chiave, riautentica 1 volta automaticamente
+    if (resp.status === 401 && this.pinSyncToken) {
+      this.pinSyncToken = null;
+      const retryHeaders = {
+        ...this.buildPinSyncAuthHeaders(false),
+        ...(init.headers && typeof init.headers === 'object' ? (init.headers as Record<string, string>) : {}),
+      };
+      resp = await authFetch(url, { ...init, headers: retryHeaders, cache: 'no-store' });
+    }
+    return resp;
+  }
+
+  public async activatePinCloudSync(forcePull = true): Promise<{
+    active: boolean;
+    storageMode: 'postgres' | 'file' | 'unconfigured' | 'unknown';
+    accessLevel: 'operator' | 'volunteer' | 'none';
+    error?: string;
+  }> {
+    if (typeof window === 'undefined') {
+      return { active: false, storageMode: 'unknown', accessLevel: 'none' };
+    }
+    try {
+      const resp = await this.pinSyncFetch(this.getPinSyncEndpointUrl(), {
+        method: 'POST',
+        body: JSON.stringify({ action: 'auth' }),
+      });
+      const json: any = await resp.json().catch(() => null);
+      if (json?.storageMode) {
+        this.pinSyncStorageMode = json.storageMode;
+      }
+      if (json?.sessionToken) {
+        this.pinSyncToken = String(json.sessionToken);
+      }
+      if (json?.accessLevel) {
+        this.pinSyncAccessLevel = json.accessLevel;
+      }
+      if (json?.actorName) {
+        this.pinSyncActorName = String(json.actorName);
+      }
+
+      if (resp.ok && json?.ok && this.pinSyncStorageMode !== 'unconfigured') {
+        this.pinSyncActive = true;
+        this.startPinSyncPolling();
+        this.recomputeConnectionStatus();
+        if (forcePull) {
+          await this.pullPinSyncShards(true);
+        }
+        if (!this.pinSyncReadyEmitted) {
+          this.pinSyncReadyEmitted = true;
+          this.emit('pin_sync_ready', {
+            storageMode: this.pinSyncStorageMode,
+            accessLevel: this.pinSyncAccessLevel,
+            versions: json?.versions || {},
+          });
+        }
+        return {
+          active: true,
+          storageMode: this.pinSyncStorageMode,
+          accessLevel: this.pinSyncAccessLevel,
+        };
+      }
+
+      // Se l'utente non ha ancora fatto login PIN, fai almeno una sonda leggera dello stato storage
+      if (!json?.storageMode) {
+        const probe = await fetch(`${this.getPinSyncEndpointUrl()}?action=status`, { cache: 'no-store' })
+          .then((r) => r.json())
+          .catch(() => null);
+        if (probe?.storageMode) {
+          this.pinSyncStorageMode = probe.storageMode;
+        }
+      }
+
+      this.pinSyncActive = false;
+      this.recomputeConnectionStatus();
+      return {
+        active: false,
+        storageMode: this.pinSyncStorageMode,
+        accessLevel: this.pinSyncAccessLevel,
+        error: json?.error,
+      };
+    } catch (err: any) {
+      return {
+        active: false,
+        storageMode: this.pinSyncStorageMode,
+        accessLevel: this.pinSyncAccessLevel,
+        error: err?.message,
+      };
+    }
+  }
+
+  public deactivatePinCloudSync() {
+    this.pinSyncToken = null;
+    this.pinSyncActive = false;
+    this.pinSyncAccessLevel = 'none';
+    this.pinSyncActorName = null;
+    this.pinSyncReadyEmitted = false;
+    if (this.pinSyncPollTimer) {
+      clearInterval(this.pinSyncPollTimer);
+      this.pinSyncPollTimer = null;
+    }
+    this.recomputeConnectionStatus();
+  }
+
+  private startPinSyncPolling() {
+    if (this.pinSyncPollTimer || typeof window === 'undefined') return;
+    this.pinSyncPollTimer = setInterval(() => {
+      if (!this.pinSyncActive || this.pinSyncStorageMode === 'unconfigured') return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void this.pullPinSyncShards(false);
+    }, 4500);
+  }
+
+  public async pullPinSyncShards(fullRefresh = false): Promise<{
+    updatedShards: SyncShardId[];
+    storageMode: string;
+  }> {
+    const updatedShards: SyncShardId[] = [];
+    if (this.pinSyncInFlightPoll && !fullRefresh) {
+      return { updatedShards, storageMode: this.pinSyncStorageMode };
+    }
+    this.pinSyncInFlightPoll = true;
+    try {
+      const versionPairs = fullRefresh
+        ? ''
+        : Object.entries(this.pinSyncShardVersions)
+            .filter(([, v]) => typeof v === 'number' && v > 0)
+            .map(([k, v]) => `${k}:${v}`)
+            .join(',');
+      const url = versionPairs
+        ? `${this.getPinSyncEndpointUrl()}?versions=${encodeURIComponent(versionPairs)}`
+        : this.getPinSyncEndpointUrl();
+      const resp = await this.pinSyncFetch(url, { method: 'GET' });
+      const json: any = await resp.json().catch(() => null);
+      if (json?.sessionToken) {
+        this.pinSyncToken = String(json.sessionToken);
+      }
+      if (json?.storageMode) {
+        this.pinSyncStorageMode = json.storageMode;
+      }
+      if (!resp.ok || !json?.ok) {
+        return { updatedShards, storageMode: this.pinSyncStorageMode };
+      }
+
+      const shardsObj = json?.shards && typeof json.shards === 'object' ? json.shards : {};
+      for (const sid of ALL_SHARD_IDS) {
+        const entry = shardsObj[sid];
+        if (!entry || !entry.payload || typeof entry.payload !== 'object') continue;
+        const incomingVer = Number(entry.version) || 1;
+        const prevVer = Number(this.pinSyncShardVersions[sid] || 0);
+        if (!fullRefresh && incomingVer <= prevVer) continue;
+        this.pinSyncShardVersions[sid] = incomingVer;
+        const isLiveDelta = prevVer > 0;
+        this.applyCloudShardPayload(sid, entry.payload, isLiveDelta);
+        updatedShards.push(sid);
+      }
+
+      return { updatedShards, storageMode: this.pinSyncStorageMode };
+    } catch {
+      return { updatedShards, storageMode: this.pinSyncStorageMode };
+    } finally {
+      this.pinSyncInFlightPoll = false;
+    }
+  }
+
+  private schedulePinSyncShardWrite(shardId: SyncShardId) {
+    if (this.pinSyncWriteTimers[shardId]) {
+      clearTimeout(this.pinSyncWriteTimers[shardId]);
+    }
+    const delayMs = shardId === 'servizi' || shardId === 'volontari' || shardId === 'mission' ? 120 : 280;
+    this.pinSyncWriteTimers[shardId] = setTimeout(() => {
+      delete this.pinSyncWriteTimers[shardId];
+      void this.flushShardToPinSync(shardId);
+    }, delayMs);
+  }
+
+  private async flushShardToPinSync(shardId: SyncShardId, seedOnly = false): Promise<boolean> {
+    if (!this.pinSyncActive || this.pinSyncStorageMode === 'unconfigured') return false;
+    try {
+      const payload = this.getShardPayloadFromCache(shardId);
+      const nextVer = (this.pinSyncShardVersions[shardId] || 0) + 1;
+      const resp = await this.pinSyncFetch(this.getPinSyncEndpointUrl(), {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'write',
+          shardId,
+          version: nextVer,
+          payload,
+          seedOnly,
+        }),
+      });
+      const json: any = await resp.json().catch(() => null);
+      if (json?.sessionToken) {
+        this.pinSyncToken = String(json.sessionToken);
+      }
+      if (resp.ok && json?.ok) {
+        if (typeof json.version === 'number') {
+          this.pinSyncShardVersions[shardId] = json.version;
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  public async seedShardsToPinSync(shards: Partial<Record<SyncShardId, Record<string, any>>>): Promise<{
+    ok: boolean;
+    updatedShards: string[];
+    storageMode: string;
+    error?: string;
+  }> {
+    if (!this.pinSyncActive) {
+      await this.activatePinCloudSync(false);
+    }
+    if (!this.pinSyncActive || this.pinSyncStorageMode === 'unconfigured') {
+      return {
+        ok: false,
+        updatedShards: [],
+        storageMode: this.pinSyncStorageMode,
+        error:
+          this.pinSyncStorageMode === 'unconfigured'
+            ? 'Collega un database Postgres gratuito su Vercel Storage (Neon Postgres) per abilitare la sincronizzazione PIN in produzione.'
+            : 'Accedi con un profilo Operatore/Dirigente prima di sincronizzare i database.',
+      };
+    }
+    try {
+      const resp = await this.pinSyncFetch(this.getPinSyncEndpointUrl(), {
+        method: 'POST',
+        body: JSON.stringify({ action: 'seed', shards }),
+      });
+      const json: any = await resp.json().catch(() => null);
+      if (json?.sessionToken) {
+        this.pinSyncToken = String(json.sessionToken);
+      }
+      if (resp.ok && json?.ok) {
+        const versions = json?.versions && typeof json.versions === 'object' ? json.versions : {};
+        for (const [sid, ver] of Object.entries(versions)) {
+          if (typeof ver === 'number') {
+            this.pinSyncShardVersions[sid as SyncShardId] = ver;
+          }
+        }
+        return {
+          ok: true,
+          updatedShards: Object.keys(versions),
+          storageMode: json.storageMode || this.pinSyncStorageMode,
+        };
+      }
+      return {
+        ok: false,
+        updatedShards: [],
+        storageMode: json?.storageMode || this.pinSyncStorageMode,
+        error: json?.error || 'Errore pubblicazione su server PIN.',
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        updatedShards: [],
+        storageMode: this.pinSyncStorageMode,
+        error: err?.message || 'Errore di rete verso il server PIN.',
+      };
+    }
+  }
+
+  public async mirrorLoadedCloudStateToPinSync(): Promise<void> {
+    if (typeof window === 'undefined') return;
+    if (!this.pinSyncActive) {
+      const res = await this.activatePinCloudSync(false);
+      if (!res.active || res.accessLevel !== 'operator') return;
+    }
+    if (this.pinSyncAccessLevel !== 'operator' || this.pinSyncStorageMode === 'unconfigured') return;
+    const shards: Partial<Record<SyncShardId, Record<string, any>>> = {};
+    for (const sid of ALL_SHARD_IDS) {
+      shards[sid] = this.getShardPayloadFromCache(sid);
+    }
+    await this.seedShardsToPinSync(shards);
   }
 
   private flushShardToFirestoreWithRetry(shardId: SyncShardId, attempt = 0) {
@@ -5379,6 +5755,14 @@ class RealtimeService {
     if (this.firebaseSession.isAuthorized) {
       await this.refreshShardFromServer('servizi');
       fromCloud = true;
+    } else {
+      if (!this.pinSyncActive) {
+        await this.activatePinCloudSync(false);
+      }
+      if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+        const res = await this.pullPinSyncShards(true);
+        fromCloud = res.updatedShards.length > 0 || this.pinSyncActive;
+      }
     }
     return {
       servizi: this.getServiziArchivioCached(),
@@ -5431,7 +5815,19 @@ class RealtimeService {
 
   public async forceRefreshFromCloud(): Promise<{ loadedCount: number; shardsRead: SyncShardId[] }> {
     if (!this.firebaseSession.isAuthorized) {
-      throw new Error('Devi accedere ed essere abilitato su Cloud Firestore prima di scaricare i dati.');
+      if (!this.pinSyncActive) {
+        await this.activatePinCloudSync(false);
+      }
+      if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+        const pinRes = await this.pullPinSyncShards(true);
+        return { loadedCount: pinRes.updatedShards.length, shardsRead: pinRes.updatedShards };
+      }
+      if (this.pinSyncStorageMode === 'unconfigured') {
+        throw new Error(
+          'Database Postgres non ancora collegato su Vercel: aggiungi Vercel Storage (Neon Postgres) per scaricare i dati solo con PIN.'
+        );
+      }
+      throw new Error('Accedi con il tuo PIN Operatore/Dirigente (oppure con Google) prima di scaricare i dati.');
     }
     const shardsRead: SyncShardId[] = [];
     const results = await Promise.allSettled(
@@ -5620,10 +6016,20 @@ class RealtimeService {
     return seeded;
   }
 
-  // Consente di allineare manualmente o all'avvio i dati locali verso Cloud Firestore se gli shard cloud sono vuoti
+  // Consente di allineare manualmente o all'avvio i dati locali verso Cloud Firestore e/o Server PIN (senza Google)
   public async pushAllLocalStateToCloud(snapshot: Partial<Record<string, any>>): Promise<{ updatedShards: string[] }> {
-    if (!this.firebaseSession.isAuthorized) {
-      throw new Error('Devi accedere ed essere abilitato su Cloud Firestore prima di inviare i dati.');
+    const canFirestore = this.firebaseSession.isAuthorized;
+    if (!canFirestore && !this.pinSyncActive) {
+      await this.activatePinCloudSync(false);
+    }
+    const canPinSync = this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured' && this.pinSyncAccessLevel === 'operator';
+    if (!canFirestore && !canPinSync) {
+      if (this.pinSyncStorageMode === 'unconfigured') {
+        throw new Error(
+          'Database Postgres non ancora collegato su Vercel: aggiungi Vercel Storage (Neon Postgres) per pubblicare i dati senza Google.'
+        );
+      }
+      throw new Error('Accedi con il tuo PIN Operatore/Dirigente (oppure con Google) prima di pubblicare i dati.');
     }
     const updatedShards: string[] = [];
 
@@ -5667,6 +6073,8 @@ class RealtimeService {
           noteDiDebito: snapshot.noteDiDebito ?? this.cloudState.noteDiDebito ?? [],
           ricevuteContabilita: snapshot.ricevuteContabilita ?? this.cloudState.ricevuteContabilita ?? [],
           tessereAssociative: snapshot.tessereAssociative ?? this.cloudState.tessereAssociative ?? [],
+          altreEntrateUscite: snapshot.altreEntrateUscite ?? this.cloudState.altreEntrateUscite ?? [],
+          costiGestione: snapshot.costiGestione ?? this.cloudState.costiGestione ?? [],
         },
       },
       { id: 'turni', patch: { turni: normalizzaTurniSedi(snapshot.turni || this.cloudState.turni || []) } },
@@ -5700,6 +6108,7 @@ class RealtimeService {
           magazzinoVestiario: snapshot.magazzinoVestiario || this.cloudState.magazzinoVestiario || [],
           attrezzatureOperative: snapshot.attrezzatureOperative || this.cloudState.attrezzatureOperative || [],
           movimentiMagazzino: snapshot.movimentiMagazzino || this.cloudState.movimentiMagazzino || [],
+          manutenzioniMezzi: snapshot.manutenzioniMezzi || this.cloudState.manutenzioniMezzi || [],
         },
       },
       {
@@ -5756,10 +6165,21 @@ class RealtimeService {
       },
     ];
 
+    const pinShardsPayload: Partial<Record<SyncShardId, Record<string, any>>> = {};
     for (const item of mapShardData) {
       Object.assign(this.cloudState, item.patch);
-      await this.flushShardToFirestore(item.id);
+      pinShardsPayload[item.id] = this.getShardPayloadFromCache(item.id);
+      if (canFirestore) {
+        await this.flushShardToFirestore(item.id);
+      }
       updatedShards.push(item.id);
+    }
+
+    if (canPinSync) {
+      const seedRes = await this.seedShardsToPinSync(pinShardsPayload);
+      if (!canFirestore && !seedRes.ok) {
+        throw new Error(seedRes.error || 'Impossibile pubblicare i dati sul server PIN.');
+      }
     }
 
     return { updatedShards };
@@ -5835,6 +6255,10 @@ class RealtimeService {
       firestoreActive: this.firestoreActive,
       websocketActive: this.wsConnected,
       httpActive: this.httpPollingOk,
+      pinSyncActive: this.pinSyncActive,
+      pinSyncStorageMode: this.pinSyncStorageMode,
+      pinSyncAccessLevel: this.pinSyncAccessLevel,
+      pinSyncActorName: this.pinSyncActorName,
       firebaseStatus: this.firebaseSession.status,
       firebaseEmail: this.firebaseSession.email,
       firebaseUid: this.firebaseSession.uid,
