@@ -476,9 +476,13 @@ export function generaDocumentoPDF(data: ReportDataPDF): jsPDF {
 
   const capoTurno = sanitizeWinAnsi(
     data.capoServizioNome
-      ? `${data.capoServizioNome} (Capo Servizio)`
+      ? /\([^)]+\)\s*$/.test(data.capoServizioNome.trim())
+        ? data.capoServizioNome.trim()
+        : `${data.capoServizioNome.trim()} (Capo Servizio)`
       : data.volontarioNome
-      ? `${data.volontarioNome} (${data.qualificaTurno || 'Autista'})`
+      ? /\([^)]+\)\s*$/.test(data.volontarioNome.trim())
+        ? data.volontarioNome.trim()
+        : `${data.volontarioNome.trim()} (${data.qualificaTurno || 'Autista'})`
       : 'Capo Servizio'
   );
   doc.setFont('helvetica', 'normal');

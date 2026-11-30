@@ -650,6 +650,7 @@ class RealtimeService {
     'UPDATE_MAGAZZINO_VESTIARIO',
     'UPDATE_ATTREZZATURE_MAGAZZINO',
     'UPDATE_MOVIMENTI_MAGAZZINO',
+    'UPDATE_MANUTENZIONI',
     'UPDATE_NOTE_DEBITO',
     'UPDATE_RICEVUTE_CONTABILITA',
     'UPDATE_TESSERE',
@@ -4264,6 +4265,13 @@ class RealtimeService {
       if (Array.isArray(payload.movimentiMagazzino)) {
         this.emit('MOVIMENTI_MAGAZZINO_UPDATED', { movimenti: payload.movimentiMagazzino });
       }
+      if (Array.isArray(payload.manutenzioniMezzi)) {
+        this.cloudState.manutenzioniMezzi = payload.manutenzioniMezzi;
+        try {
+          localStorage.setItem('CROCE_ORO_MANUTENZIONI', JSON.stringify(payload.manutenzioniMezzi));
+        } catch {}
+        this.emit('MANUTENZIONI_UPDATED', { manutenzioniMezzi: payload.manutenzioniMezzi });
+      }
     }
     if (shardId === 'indirizzi') {
       if (Array.isArray(payload.indirizziCollezionati)) {
@@ -5128,6 +5136,7 @@ class RealtimeService {
           magazzinoVestiario: Array.isArray(this.cloudState.magazzinoVestiario) ? this.cloudState.magazzinoVestiario : [],
           attrezzatureOperative: Array.isArray(this.cloudState.attrezzatureOperative) ? this.cloudState.attrezzatureOperative : [],
           movimentiMagazzino: Array.isArray(this.cloudState.movimentiMagazzino) ? this.cloudState.movimentiMagazzino : [],
+          ...(Array.isArray(this.cloudState.manutenzioniMezzi) ? { manutenzioniMezzi: this.cloudState.manutenzioniMezzi } : {}),
         };
       case 'timbrature': {
         const sediCurr = Array.isArray(this.cloudState.sedi)
@@ -5511,13 +5520,15 @@ class RealtimeService {
           (Array.isArray(snapshot.magazzinoMezzi) && snapshot.magazzinoMezzi.length > 0) ||
           (Array.isArray(snapshot.magazzinoVestiario) && snapshot.magazzinoVestiario.length > 0) ||
           (Array.isArray(snapshot.attrezzatureOperative) && snapshot.attrezzatureOperative.length > 0) ||
-          (Array.isArray(snapshot.movimentiMagazzino) && snapshot.movimentiMagazzino.length > 0),
+          (Array.isArray(snapshot.movimentiMagazzino) && snapshot.movimentiMagazzino.length > 0) ||
+          (Array.isArray(snapshot.manutenzioniMezzi) && snapshot.manutenzioniMezzi.length > 0),
         patch: {
           magazzinoParti: snapshot.magazzinoParti || [],
           magazzinoMezzi: snapshot.magazzinoMezzi || [],
           magazzinoVestiario: snapshot.magazzinoVestiario || [],
           attrezzatureOperative: snapshot.attrezzatureOperative || [],
           movimentiMagazzino: snapshot.movimentiMagazzino || [],
+          ...(Array.isArray(snapshot.manutenzioniMezzi) ? { manutenzioniMezzi: snapshot.manutenzioniMezzi } : {}),
         },
       },
       {
@@ -6077,46 +6088,78 @@ class RealtimeService {
         : savedLocalTurni;
     const safeTurni = mergeTurniSediSafe(currentTurniBase, incomingState.turni);
 
-    const protectedArrayKeys = new Set([
-      'turni',
-      'sedi',
-      'serviziArchivio',
-      'timbrature',
-      'corsiFormazione',
-      'noteDiDebito',
-      'ricevuteContabilita',
-      'tessereAssociative',
-      'altreEntrateUscite',
-      'costiGestione',
-      'bacheca',
-      'magazzinoParti',
-      'magazzinoMezzi',
-      'magazzinoVestiario',
-      'attrezzatureOperative',
-      'movimentiMagazzino',
-      'checklistsTemplates',
-      'checklistsCompilate',
-      'contatti',
-    ]);
+    const localStorageKeyByStateKey: Record<string, string> = {
+      turni: 'CROCE_ORO_TURNI_SEDI',
+      sedi: 'CROCE_ORO_SEDI_COMPLETE',
+      serviziArchivio: 'CROCE_ORO_SERVIZI_ARCHIVIO',
+      timbrature: 'CROCE_ORO_TIMBRATURE',
+      luoghiTimbratura: 'CROCE_ORO_LUOGHI_TIMBRATURA',
+      corsiFormazione: 'CROCE_ORO_CORSI',
+      noteDiDebito: 'CROCE_ORO_NOTE_DEBITO',
+      ricevuteContabilita: 'CROCE_ORO_RICEVUTE_CONTABILITA',
+      tessereAssociative: 'CROCE_ORO_TESSERE',
+      altreEntrateUscite: 'CROCE_ORO_ALTRE_ENTRATE_USCITE',
+      costiGestione: 'CROCE_ORO_COSTI_GESTIONE',
+      costiServizio: 'CROCE_ORO_COSTI_SERVIZIO',
+      bacheca: 'CROCE_ORO_BACHECA_COMUNICAZIONI',
+      giornaleBordo: 'CROCE_ORO_GIORNALE_BORDO',
+      magazzinoParti: 'CROCE_ORO_MAGAZZINO_PARTI_MEZZI',
+      magazzinoMezzi: 'CROCE_ORO_MAGAZZINO_MEZZI',
+      magazzinoVestiario: 'CROCE_ORO_MAG_VESTIARIO',
+      attrezzatureOperative: 'CROCE_ORO_ATTREZZATURE',
+      movimentiMagazzino: 'CROCE_ORO_MOVIMENTI_MAG',
+      manutenzioniMezzi: 'CROCE_ORO_MANUTENZIONI',
+      mezziFlotta: 'CROCE_ORO_MEZZI_FLOTTA',
+      checklistsTemplates: 'CROCE_ORO_CHECKLISTS_TEMPLATES',
+      checklistsCompilate: 'CROCE_ORO_CHECKLISTS_COMPILATE',
+      contatti: 'CROCE_ORO_CONTATTI_ESTERNI',
+      indirizziCollezionati: 'CROCE_ORO_INDIRIZZI_COLLEZIONATI',
+    };
 
-    if (this.firestoreActive) {
-      for (const [k, v] of Object.entries(incomingState)) {
-        if (k === 'volontari' || k === 'volontariEliminatiIds' || k === 'loggedSessions' || k === 'turni') continue;
+    const readProtectedLocalArray = (stateKey: string): any[] | null => {
+      if (typeof window === 'undefined') return null;
+      const lsKey = localStorageKeyByStateKey[stateKey];
+      if (!lsKey) return null;
+      try {
+        const raw = localStorage.getItem(lsKey);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      } catch {}
+      return null;
+    };
+
+    // Protezione tassativa anti-reset su aggiornamento versione:
+    // Se il browser ha già i database salvati in localStorage o già caricati da Cloud Firestore,
+    // uno snapshot Express riavviato/vuoto (es. dopo deploy o restart server) NON deve MAI sovrascriverli!
+    for (const [k, v] of Object.entries(incomingState)) {
+      if (k === 'volontari' || k === 'volontariEliminatiIds' || k === 'loggedSessions' || k === 'turni') continue;
+
+      const isProtectedKey = Object.prototype.hasOwnProperty.call(localStorageKeyByStateKey, k);
+      if (isProtectedKey) {
+        const currentArr = Array.isArray(this.cloudState[k]) ? this.cloudState[k] : [];
+        if (currentArr.length > 0) {
+          // Abbiamo già dati in memoria (da Cloud o sessione attiva): non permettere ad Express di sovrascriverli
+          continue;
+        }
+        const localArr = readProtectedLocalArray(k);
+        if (localArr && localArr.length > 0) {
+          // Idrata dalla copia locale salvata sul dispositivo invece di accettare lo stato iniziale di Express
+          this.cloudState[k] = localArr;
+          continue;
+        }
+        // Solo se sia Cloud che localStorage sono completamente vuoti, accetta dati non vuoti da Express
+        if (Array.isArray(v) && v.length > 0) {
+          this.cloudState[k] = v;
+        }
+        continue;
+      }
+
+      if (this.firestoreActive) {
         if (this.cloudState[k] === undefined || (Array.isArray(this.cloudState[k]) && this.cloudState[k].length === 0)) {
           this.cloudState[k] = v;
         }
-      }
-    } else {
-      for (const [k, v] of Object.entries(incomingState)) {
-        if (k === 'volontari' || k === 'volontariEliminatiIds' || k === 'loggedSessions' || k === 'turni') continue;
-        if (
-          protectedArrayKeys.has(k) &&
-          Array.isArray(this.cloudState[k]) &&
-          this.cloudState[k].length > 0 &&
-          (!Array.isArray(v) || v.length === 0)
-        ) {
-          continue;
-        }
+      } else {
         this.cloudState[k] = v;
       }
     }
@@ -7459,6 +7502,11 @@ class RealtimeService {
       case 'UPDATE_MOVIMENTI_MAGAZZINO':
         if (Array.isArray(data?.movimenti)) {
           this.scheduleShardWrite('magazzino', { movimentiMagazzino: data.movimenti });
+        }
+        break;
+      case 'UPDATE_MANUTENZIONI':
+        if (Array.isArray(data?.manutenzioniMezzi)) {
+          this.scheduleShardWrite('magazzino', { manutenzioniMezzi: data.manutenzioniMezzi });
         }
         break;
       case 'UPDATE_MANSIONI_CONFIG':
@@ -9656,6 +9704,11 @@ class RealtimeService {
 
   public syncMovimentiMagazzino(movimenti: any[]) {
     this.send('UPDATE_MOVIMENTI_MAGAZZINO', { movimenti });
+  }
+
+  public syncManutenzioni(manutenzioniMezzi: any[]) {
+    this.cloudState.manutenzioniMezzi = manutenzioniMezzi;
+    this.send('UPDATE_MANUTENZIONI', { manutenzioniMezzi });
   }
 
   public syncMansioniConfig(catalogoMansioni: any[], categorieMansioni: any[], customEmojiIcons?: any[]) {

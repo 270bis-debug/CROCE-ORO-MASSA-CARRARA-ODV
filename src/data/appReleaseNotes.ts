@@ -52,6 +52,26 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.6.6',
+    dataPubblicazione: '2026-11-30',
+    oraPubblicazione: '16:55',
+    updatedAt: 1796054100000,
+    titolo: 'Novità Aggiornamento App v5.6.6',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Foglio di Viaggio PDF — Firma Esatta del Capo Servizio',
+        testo: 'Risolto il bug per cui sul Foglio di Viaggio veniva apposta la firma di un altro volontario quando il nome del Capo Servizio includeva la qualifica tra parentesi (e rimossa la doppia parentesi del ruolo). Ora viene sempre recuperata esclusivamente la firma reale del Capo Servizio indicato.',
+        scopes: ['volontario', 'centrale', 'admin', 'direttivo'],
+      },
+      {
+        gruppoLabel: 'Protezione Anti-Reset Database su Aggiornamenti App & Sync Manutenzioni Cloud',
+        testo: 'Bloccata definitivamente la sovrascrittura dei database locali da parte dello stato iniziale del server Express al riavvio dopo un aggiornamento di versione, prima che Cloud Firestore completi il caricamento, ed estesa la sincronizzazione Cloud Firestore anche al database Manutenzioni Mezzi.',
+        scopes: ['centrale', 'admin', 'direttivo', 'tesoreria', 'mezzi', 'magazzino'],
+      },
+    ],
+  },
+  {
     version: '5.6.5',
     dataPubblicazione: '2026-11-30',
     oraPubblicazione: '16:00',

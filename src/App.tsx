@@ -1706,6 +1706,7 @@ export default function App() {
     try {
       localStorage.setItem('CROCE_ORO_MANUTENZIONI', JSON.stringify(nuove));
     } catch {}
+    realtime.syncManutenzioni(nuove);
   };
 
   // 4. Magazzino Mezzi (Dotazioni di bordo & Ricambi/Oli/Tagliandi sincronizzati su server)
@@ -9155,18 +9156,39 @@ export default function App() {
     }
   };
 
-  // Recupero automatico della firma digitale del volontario registrato
-  const getFirmaVolontario = (volNome?: string): string | undefined => {
+  // Recupero automatico della firma digitale ESCLUSIVAMENTE del volontario / Capo Servizio indicato
+  // (Non restituisce MAI la firma di un altro volontario diverso dal nominativo specificato!)
+  const getFirmaVolontario = (volNome?: string, volId?: string): string | undefined => {
+    const cleanName = (raw?: string) =>
+      String(raw || '')
+        .replace(/\([^)]*\)/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+    if (volId) {
+      const byId = volontari.find(x => x.id === volId);
+      if (byId?.firmaBase64) return byId.firmaBase64;
+    }
+
+    const target = cleanName(volNome);
+    if (target) {
+      const byExactName = volontari.find(x => {
+        const nomeCognome = cleanName(`${x.nome || ''} ${x.cognome || ''}`);
+        const cognomeNome = cleanName(`${x.cognome || ''} ${x.nome || ''}`);
+        return (nomeCognome && nomeCognome === target) || (cognomeNome && cognomeNome === target);
+      });
+      if (byExactName?.firmaBase64) return byExactName.firmaBase64;
+      // Anche se il profilo esiste senza firma (o non trovato), non sostituire MAI con la firma di un altro volontario!
+      return undefined;
+    }
+
+    // Solo se non è stato passato alcun nominativo/ID, usa il volontario della sessione turno attiva
     if (sessioneTurno.attivo && sessioneTurno.volontarioId) {
       const v = volontari.find(x => x.id === sessioneTurno.volontarioId);
       if (v?.firmaBase64) return v.firmaBase64;
     }
-    if (volNome) {
-      const v = volontari.find(x => `${x.nome} ${x.cognome}`.trim().toLowerCase() === volNome.trim().toLowerCase());
-      if (v?.firmaBase64) return v.firmaBase64;
-    }
-    const primoVolontarioConFirma = volontari.find(x => !x.profiloCentrale && x.qualifica !== 'Operatore Centrale' && x.firmaBase64);
-    return primoVolontarioConFirma?.firmaBase64;
+    return undefined;
   };
 
   // Recupero automatico della firma digitale dell'operatore di centrale
@@ -9589,7 +9611,13 @@ export default function App() {
         datiDestinazione: isVet ? destInfo : (destInfo ? { ...destInfo, animale: undefined, proprietario: undefined, strutturaVeterinaria: undefined } : undefined),
         capoServizioNome: item.capoServizioNome || item.convalidaCapoServizio?.capoServizioNome,
         convalidaCapoServizio: item.convalidaCapoServizio,
-        firmaVolontario: item.firmaVolontario || getFirmaVolontario(item.capoServizioNome || item.volontarioNome || sessioneTurno.volontarioNome),
+        firmaVolontario:
+          getFirmaVolontario(
+            item.capoServizioNome || item.convalidaCapoServizio?.capoServizioNome || item.volontarioNome,
+            item.volontarioId
+          ) ||
+          item.convalidaCapoServizio?.firmaCapoServizio ||
+          item.firmaVolontario,
         firmaOperatoreCentrale: item.firmaOperatoreCentrale,
         annullata: item.annullata,
         motivoAnnullamento: item.motivoAnnullamento,
@@ -9657,7 +9685,13 @@ export default function App() {
           datiDestinazione: isVet ? destInfo : (destInfo ? { ...destInfo, animale: undefined, proprietario: undefined, strutturaVeterinaria: undefined } : undefined),
           capoServizioNome: item.capoServizioNome || item.convalidaCapoServizio?.capoServizioNome,
           convalidaCapoServizio: item.convalidaCapoServizio,
-          firmaVolontario: item.firmaVolontario || getFirmaVolontario(item.capoServizioNome || item.volontarioNome || sessioneTurno.volontarioNome),
+          firmaVolontario:
+            getFirmaVolontario(
+              item.capoServizioNome || item.convalidaCapoServizio?.capoServizioNome || item.volontarioNome,
+              item.volontarioId
+            ) ||
+            item.convalidaCapoServizio?.firmaCapoServizio ||
+            item.firmaVolontario,
           firmaOperatoreCentrale: item.firmaOperatoreCentrale,
           annullata: item.annullata,
           motivoAnnullamento: item.motivoAnnullamento,
@@ -9730,7 +9764,13 @@ export default function App() {
         datiDestinazione: destInfo,
         capoServizioNome: item.capoServizioNome || item.convalidaCapoServizio?.capoServizioNome,
         convalidaCapoServizio: item.convalidaCapoServizio,
-        firmaVolontario: item.firmaVolontario || getFirmaVolontario(item.capoServizioNome || item.volontarioNome || sessioneTurno.volontarioNome),
+        firmaVolontario:
+          getFirmaVolontario(
+            item.capoServizioNome || item.convalidaCapoServizio?.capoServizioNome || item.volontarioNome,
+            item.volontarioId
+          ) ||
+          item.convalidaCapoServizio?.firmaCapoServizio ||
+          item.firmaVolontario,
         firmaOperatoreCentrale: item.firmaOperatoreCentrale
       });
       aggiungiNotifica(`🐕 VERBALE RECUPERO PDF: Scaricato automaticamente (${nomeFile})`, 'sistema');
@@ -9934,7 +9974,13 @@ export default function App() {
         datiDestinazione: destInfo,
         capoServizioNome: item.capoServizioNome || item.convalidaCapoServizio?.capoServizioNome,
         convalidaCapoServizio: item.convalidaCapoServizio,
-        firmaVolontario: item.firmaVolontario || getFirmaVolontario(item.capoServizioNome || item.volontarioNome || sessioneTurno.volontarioNome),
+        firmaVolontario:
+          getFirmaVolontario(
+            item.capoServizioNome || item.convalidaCapoServizio?.capoServizioNome || item.volontarioNome,
+            item.volontarioId
+          ) ||
+          item.convalidaCapoServizio?.firmaCapoServizio ||
+          item.firmaVolontario,
         firmaOperatoreCentrale: item.firmaOperatoreCentrale
       });
       if (res.method === 'share') {
@@ -13403,6 +13449,7 @@ export default function App() {
       allertaMeteo: isPcArchive ? payload.allertaMeteo : undefined,
       operatoreMittenteId: utenteCentrale?.id,
       operatoreMittenteNome: operatoreNome,
+      firmaVolontario: getFirmaVolontario(payload.volontarioNome, payload.volontarioId),
       visionatoDaCentrale: false,
       schedaDirettaArchivio: true
     };
@@ -14462,31 +14509,37 @@ KM TOTALI: ${kmTot} KM`;
             realtime.syncMagazzinoMezzi(magazzinoMezziRef.current);
           }
         }
-        if (Array.isArray(s.magazzinoVestiario)) {
+        if (Array.isArray(s.magazzinoVestiario) && s.magazzinoVestiario.length > 0) {
           setMagazzinoVestiario(s.magazzinoVestiario);
           try { localStorage.setItem('CROCE_ORO_MAG_VESTIARIO', JSON.stringify(s.magazzinoVestiario)); } catch {}
         }
-        if (Array.isArray(s.attrezzatureOperative)) {
+        if (Array.isArray(s.attrezzatureOperative) && s.attrezzatureOperative.length > 0) {
           setAttrezzatureOperative(s.attrezzatureOperative);
           try { localStorage.setItem('CROCE_ORO_ATTREZZATURE', JSON.stringify(s.attrezzatureOperative)); } catch {}
         }
-        if (Array.isArray(s.movimentiMagazzino)) {
+        if (Array.isArray(s.movimentiMagazzino) && s.movimentiMagazzino.length > 0) {
           setMovimentiMagazzino(s.movimentiMagazzino);
           try { localStorage.setItem('CROCE_ORO_MOVIMENTI_MAG', JSON.stringify(s.movimentiMagazzino)); } catch {}
         }
-        if (Array.isArray(s.corsiFormazione)) {
+        if (Array.isArray(s.manutenzioniMezzi) && s.manutenzioniMezzi.length > 0) {
+          setManutenzioniMezzi(s.manutenzioniMezzi);
+          try { localStorage.setItem('CROCE_ORO_MANUTENZIONI', JSON.stringify(s.manutenzioniMezzi)); } catch {}
+        }
+        if (Array.isArray(s.corsiFormazione) && s.corsiFormazione.length > 0) {
           const corsiNorm = normalizzaCorsiFormazione(
             rimuoviCorsiLegacy(s.corsiFormazione),
             Array.isArray(s.sedi) && s.sedi.length > 0 ? s.sedi : sediAssociativeRef.current
           );
-          setCorsiFormazione(corsiNorm);
-          try { localStorage.setItem('CROCE_ORO_CORSI', JSON.stringify(corsiNorm)); } catch {}
+          if (corsiNorm.length > 0) {
+            setCorsiFormazione(corsiNorm);
+            try { localStorage.setItem('CROCE_ORO_CORSI', JSON.stringify(corsiNorm)); } catch {}
+          }
         }
-        if (Array.isArray(s.noteDiDebito)) {
+        if (Array.isArray(s.noteDiDebito) && s.noteDiDebito.length > 0) {
           setNoteDiDebito(s.noteDiDebito);
           try { localStorage.setItem('CROCE_ORO_NOTE_DEBITO', JSON.stringify(s.noteDiDebito)); } catch {}
         }
-        if (Array.isArray(s.tessereAssociative)) {
+        if (Array.isArray(s.tessereAssociative) && s.tessereAssociative.length > 0) {
           setTessereAssociative(s.tessereAssociative);
           try { localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(s.tessereAssociative)); } catch {}
         }
@@ -14494,15 +14547,15 @@ KM TOTALI: ${kmTot} KM`;
           setCostiServizio(s.costiServizio);
           try { localStorage.setItem('CROCE_ORO_COSTI_SERVIZIO', JSON.stringify(s.costiServizio)); } catch {}
         }
-        if (Array.isArray(s.altreEntrateUscite)) {
+        if (Array.isArray(s.altreEntrateUscite) && s.altreEntrateUscite.length > 0) {
           setAltreEntrateUscite(s.altreEntrateUscite);
           try { localStorage.setItem('CROCE_ORO_ALTRE_ENTRATE_USCITE', JSON.stringify(s.altreEntrateUscite)); } catch {}
         }
-        if (Array.isArray(s.costiGestione)) {
+        if (Array.isArray(s.costiGestione) && s.costiGestione.length > 0) {
           setCostiGestione(s.costiGestione);
           try { localStorage.setItem('CROCE_ORO_COSTI_GESTIONE', JSON.stringify(s.costiGestione)); } catch {}
         }
-        if (Array.isArray(s.ricevuteContabilita)) {
+        if (Array.isArray(s.ricevuteContabilita) && s.ricevuteContabilita.length > 0) {
           setRicevuteContabilita(s.ricevuteContabilita);
           try { localStorage.setItem('CROCE_ORO_RICEVUTE_CONTABILITA', JSON.stringify(s.ricevuteContabilita)); } catch {}
         }
@@ -14756,31 +14809,37 @@ KM TOTALI: ${kmTot} KM`;
             realtime.syncMagazzinoMezzi(magazzinoMezziRef.current);
           }
         }
-        if (Array.isArray(s.magazzinoVestiario)) {
+        if (Array.isArray(s.magazzinoVestiario) && s.magazzinoVestiario.length > 0) {
           setMagazzinoVestiario(s.magazzinoVestiario);
           try { localStorage.setItem('CROCE_ORO_MAG_VESTIARIO', JSON.stringify(s.magazzinoVestiario)); } catch {}
         }
-        if (Array.isArray(s.attrezzatureOperative)) {
+        if (Array.isArray(s.attrezzatureOperative) && s.attrezzatureOperative.length > 0) {
           setAttrezzatureOperative(s.attrezzatureOperative);
           try { localStorage.setItem('CROCE_ORO_ATTREZZATURE', JSON.stringify(s.attrezzatureOperative)); } catch {}
         }
-        if (Array.isArray(s.movimentiMagazzino)) {
+        if (Array.isArray(s.movimentiMagazzino) && s.movimentiMagazzino.length > 0) {
           setMovimentiMagazzino(s.movimentiMagazzino);
           try { localStorage.setItem('CROCE_ORO_MOVIMENTI_MAG', JSON.stringify(s.movimentiMagazzino)); } catch {}
         }
-        if (Array.isArray(s.corsiFormazione)) {
+        if (Array.isArray(s.manutenzioniMezzi) && s.manutenzioniMezzi.length > 0) {
+          setManutenzioniMezzi(s.manutenzioniMezzi);
+          try { localStorage.setItem('CROCE_ORO_MANUTENZIONI', JSON.stringify(s.manutenzioniMezzi)); } catch {}
+        }
+        if (Array.isArray(s.corsiFormazione) && s.corsiFormazione.length > 0) {
           const corsiNorm = normalizzaCorsiFormazione(
             rimuoviCorsiLegacy(s.corsiFormazione),
             Array.isArray(s.sedi) && s.sedi.length > 0 ? s.sedi : sediAssociativeRef.current
           );
-          setCorsiFormazione(corsiNorm);
-          try { localStorage.setItem('CROCE_ORO_CORSI', JSON.stringify(corsiNorm)); } catch {}
+          if (corsiNorm.length > 0) {
+            setCorsiFormazione(corsiNorm);
+            try { localStorage.setItem('CROCE_ORO_CORSI', JSON.stringify(corsiNorm)); } catch {}
+          }
         }
-        if (Array.isArray(s.noteDiDebito)) {
+        if (Array.isArray(s.noteDiDebito) && s.noteDiDebito.length > 0) {
           setNoteDiDebito(s.noteDiDebito);
           try { localStorage.setItem('CROCE_ORO_NOTE_DEBITO', JSON.stringify(s.noteDiDebito)); } catch {}
         }
-        if (Array.isArray(s.tessereAssociative)) {
+        if (Array.isArray(s.tessereAssociative) && s.tessereAssociative.length > 0) {
           setTessereAssociative(s.tessereAssociative);
           try { localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(s.tessereAssociative)); } catch {}
         }
@@ -14788,15 +14847,15 @@ KM TOTALI: ${kmTot} KM`;
           setCostiServizio(s.costiServizio);
           try { localStorage.setItem('CROCE_ORO_COSTI_SERVIZIO', JSON.stringify(s.costiServizio)); } catch {}
         }
-        if (Array.isArray(s.altreEntrateUscite)) {
+        if (Array.isArray(s.altreEntrateUscite) && s.altreEntrateUscite.length > 0) {
           setAltreEntrateUscite(s.altreEntrateUscite);
           try { localStorage.setItem('CROCE_ORO_ALTRE_ENTRATE_USCITE', JSON.stringify(s.altreEntrateUscite)); } catch {}
         }
-        if (Array.isArray(s.costiGestione)) {
+        if (Array.isArray(s.costiGestione) && s.costiGestione.length > 0) {
           setCostiGestione(s.costiGestione);
           try { localStorage.setItem('CROCE_ORO_COSTI_GESTIONE', JSON.stringify(s.costiGestione)); } catch {}
         }
-        if (Array.isArray(s.ricevuteContabilita)) {
+        if (Array.isArray(s.ricevuteContabilita) && s.ricevuteContabilita.length > 0) {
           setRicevuteContabilita(s.ricevuteContabilita);
           try { localStorage.setItem('CROCE_ORO_RICEVUTE_CONTABILITA', JSON.stringify(s.ricevuteContabilita)); } catch {}
         }
@@ -17257,6 +17316,14 @@ KM TOTALI: ${kmTot} KM`;
           } catch {}
         }
       }),
+      realtime.on('MANUTENZIONI_UPDATED', (payload: any) => {
+        if (Array.isArray(payload?.manutenzioniMezzi)) {
+          setManutenzioniMezzi(payload.manutenzioniMezzi);
+          try {
+            localStorage.setItem('CROCE_ORO_MANUTENZIONI', JSON.stringify(payload.manutenzioniMezzi));
+          } catch {}
+        }
+      }),
       realtime.on('MANSIONI_CONFIG_UPDATED', (payload: any) => {
         if (payload && (Array.isArray(payload.catalogoMansioni) || Array.isArray(payload.categorieMansioni))) {
           applicaMansioniConfigDaSync(payload.catalogoMansioni, payload.categorieMansioni, payload.updatedAt);
@@ -17352,6 +17419,7 @@ KM TOTALI: ${kmTot} KM`;
           magazzinoVestiario: readLS('CROCE_ORO_MAG_VESTIARIO', MAGAZZINO_VESTIARIO_INIZIALE),
           attrezzatureOperative: readLS('CROCE_ORO_ATTREZZATURE', ATTREZZATURE_INIZIALI),
           movimentiMagazzino: readLS('CROCE_ORO_MOVIMENTI_MAG', MOVIMENTI_MAGAZZINO_INIZIALI),
+          manutenzioniMezzi: readLS('CROCE_ORO_MANUTENZIONI', MANUTENZIONI_INIZIALI),
           corsiFormazione: rimuoviCorsiLegacy(readLS('CROCE_ORO_CORSI', CORSI_FORMAZIONE_INIZIALI)),
           noteDiDebito: readLS('CROCE_ORO_NOTE_DEBITO', NOTE_DI_DEBITO_INIZIALI),
           tessereAssociative: readLS('CROCE_ORO_TESSERE', TESSERE_INIZIALI),
