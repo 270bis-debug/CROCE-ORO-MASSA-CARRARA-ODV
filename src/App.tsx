@@ -20022,23 +20022,29 @@ KM TOTALI: ${kmTot} KM`;
         )}
 
         {/* VISTA 10: ANAGRAFICA CONTATTI FORNITORI / CLIENTI / OFFICINE / DONATORI */}
-        {ruolo === 'admin' && adminSection === 'contatti' && (
-          <SezioneContatti
-            contatti={contatti}
-            onAggiornaContatti={handleAggiornaContatti}
-            indirizziCollezionati={indirizziCollezionati}
-            onAggiornaIndirizziCollezionati={handleAggiornaIndirizziCollezionati}
-            googleMapsApiKey={googleMapsApiKey}
-            mapsQuotaExceeded={mapsQuotaExceeded}
-            serviziArchivio={archivioPDF}
-            operatoreCorrente={utenteCentrale?.nome ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}` : 'Amministratore'}
-            isAdmin={isCentraleAdmin}
-            hasAccess={sezioniAbilitateUtente.includes('contatti')}
-            onNotificaRadio={aggiungiNotifica}
-            allowedSubtabs={isCentraleAdmin ? null : getAllowedSubtabsForDatabase(utenteCentraleLive, 'contatti')}
-            onApriNumeriUtili={() => setRubricaAperta(true)}
-          />
-        )}
+        {ruolo === 'admin' && adminSection === 'contatti' && (() => {
+          const volContattiCorr = utenteCentraleLive?.id ? volontari.find((v) => v.id === utenteCentraleLive.id) : undefined;
+          const caricaContattiCorr = (utenteCentraleLive?.caricaConsiglioDirettivo || volContattiCorr?.caricaConsiglioDirettivo || '').trim();
+          const isTesoriereContatti = isUtenteAdminOTesoriere(false, utenteCentraleLive || volContattiCorr, caricaContattiCorr);
+          return (
+            <SezioneContatti
+              contatti={contatti}
+              onAggiornaContatti={handleAggiornaContatti}
+              indirizziCollezionati={indirizziCollezionati}
+              onAggiornaIndirizziCollezionati={handleAggiornaIndirizziCollezionati}
+              googleMapsApiKey={googleMapsApiKey}
+              mapsQuotaExceeded={mapsQuotaExceeded}
+              serviziArchivio={archivioPDF}
+              operatoreCorrente={utenteCentrale?.nome ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}` : 'Amministratore'}
+              isAdmin={isCentraleAdmin}
+              isTesoriere={isTesoriereContatti}
+              hasAccess={sezioniAbilitateUtente.includes('contatti')}
+              onNotificaRadio={aggiungiNotifica}
+              allowedSubtabs={isCentraleAdmin ? null : getAllowedSubtabsForDatabase(utenteCentraleLive, 'contatti')}
+              onApriNumeriUtili={() => setRubricaAperta(true)}
+            />
+          );
+        })()}
         </Suspense>
         )}
 

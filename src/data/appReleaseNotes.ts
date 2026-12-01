@@ -52,6 +52,21 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.2',
+    dataPubblicazione: '2026-12-01',
+    oraPubblicazione: '22:15',
+    updatedAt: 1796159700000,
+    titolo: 'Novità Aggiornamento App v5.7.2 — Eliminazione Anagrafiche Contatti al Tesoriere',
+    priorita: 'Ordinaria',
+    changes: [
+      {
+        gruppoLabel: 'Contatti — Eliminazione Anagrafiche estesa al Tesoriere',
+        testo: 'Abilitata l\'eliminazione delle anagrafiche nella macrocategoria Contatti anche per il Tesoriere (oltre ad Amministratore e Presidente), con invio automatico della notifica all\'Amministratore ad ogni eliminazione.',
+        scopes: ['admin', 'direttivo', 'tesoreria'],
+      },
+    ],
+  },
+  {
     version: '5.7.1',
     dataPubblicazione: '2026-12-01',
     oraPubblicazione: '09:15',

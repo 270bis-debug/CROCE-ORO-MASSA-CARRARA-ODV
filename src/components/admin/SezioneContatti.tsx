@@ -47,6 +47,7 @@ interface SezioneContattiProps {
   serviziArchivio?: any[];
   operatoreCorrente?: string;
   isAdmin?: boolean;
+  isTesoriere?: boolean;
   hasAccess?: boolean; // Accesso autorizzato dall'amministratore
   onNotificaRadio?: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
   allowedSubtabs?: string[] | null;
@@ -63,11 +64,13 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
   serviziArchivio = [],
   operatoreCorrente = 'Amministratore',
   isAdmin = true,
+  isTesoriere = false,
   hasAccess = true,
   onNotificaRadio,
   allowedSubtabs = null,
   onApriNumeriUtili
 }) => {
+  const canDeleteAnagrafiche = Boolean(isAdmin || isTesoriere);
   // Filtro tipologia (include sottosezione Indirizzi Collezionati)
   const titoloDbContatti = useTitoloDatabase('contatti', 'Contatti Fornitori / Clienti / Ecc.');
   const nomiSubCustom = useNomiSottosezioniCustom();
@@ -95,6 +98,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
   // Modale Nuovo / Modifica Contatto
   const [modaleAperta, setModaleAperta] = useState(false);
   const [contattoInModifica, setContattoInModifica] = useState<ContattoEsterno | null>(null);
+  const [contattoDaEliminare, setContattoDaEliminare] = useState<ContattoEsterno | null>(null);
 
   // Campi Form Anagrafica
   const [formTipo, setFormTipo] = useState<TipoContattoEsterno>('fornitore');
@@ -453,23 +457,41 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
     setModaleAperta(false);
   };
 
-  // Eliminazione contatto (riservata admin)
+  // Eliminazione contatto (Amministratore, Presidente e Tesoriere — con notifica sempre inviata all'Amministratore)
   const handleEliminaContatto = (c: ContattoEsterno) => {
-    if (!isAdmin) {
-      mostraAvviso('Solo l\'Amministratore può eliminare anagrafiche dai contatti.');
+    if (!canDeleteAnagrafiche) {
+      mostraAvviso('Solo l\'Amministratore, il Presidente o il Tesoriere possono eliminare anagrafiche dai contatti.');
       return;
     }
-    if (!confirm(`Sei sicuro di voler eliminare definitivamente l'anagrafica "${c.ragioneSociale}"?`)) {
-      return;
-    }
+    setContattoDaEliminare(c);
+  };
 
+  const confermaEliminaContatto = () => {
+    if (!contattoDaEliminare || !canDeleteAnagrafiche) {
+      setContattoDaEliminare(null);
+      return;
+    }
+    const c = contattoDaEliminare;
     const rimasti = contatti.filter((item) => item.id !== c.id);
     onAggiornaContatti(rimasti);
+    if (!isAdmin) {
+      inviaNotificaModificaAdmin(
+        'contatti',
+        'Eliminazione Anagrafica Contatto',
+        `Eliminata anagrafica "${c.ragioneSociale}" (${c.tipo.toUpperCase()}${c.partitaIvaCodiceFiscale ? ` • P.IVA/CF: ${c.partitaIvaCodiceFiscale}` : ''}) da Tesoriere`,
+        operatoreCorrente
+      );
+    }
     onNotificaRadio?.(
       `🗑️ CONTATTI: Rimossa anagrafica "${c.ragioneSociale}" dall'archivio contatti da parte di ${operatoreCorrente}`,
       'sistema'
     );
-    mostraAvviso(`Anagrafica "${c.ragioneSociale}" rimossa.`);
+    mostraAvviso(
+      !isAdmin
+        ? `Anagrafica "${c.ragioneSociale}" rimossa (notifica inviata all'Amministratore).`
+        : `Anagrafica "${c.ragioneSociale}" rimossa.`
+    );
+    setContattoDaEliminare(null);
   };
 
   // Sincronizzazione automatica donatori dall'archivio servizi
@@ -1022,12 +1044,16 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
-                      {isAdmin && (
+                      {canDeleteAnagrafiche && (
                         <button
                           type="button"
                           onClick={() => handleEliminaContatto(c)}
                           className="p-1.5 rounded-lg bg-red-950/40 hover:bg-red-900 text-red-400 hover:text-white transition-colors cursor-pointer border border-red-500/30"
-                          title="Elimina Anagrafica (Amministratore)"
+                          title={
+                            isAdmin
+                              ? 'Elimina Anagrafica (Amministratore / Presidente)'
+                              : 'Elimina Anagrafica (Tesoriere — notifica inviata all\'Amministratore)'
+                          }
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1525,6 +1551,49 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modale Conferma Eliminazione Anagrafica */}
+      {contattoDaEliminare && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-slate-900 border border-red-500/40 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-black text-white uppercase tracking-wide">
+                  Conferma Eliminazione Anagrafica
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Sei sicuro di voler eliminare definitivamente l&apos;anagrafica{' '}
+                  <strong className="text-white">&quot;{contattoDaEliminare.ragioneSociale}&quot;</strong>?
+                </p>
+                {!isAdmin && (
+                  <p className="text-[11px] text-amber-300">
+                    Verrà inviata automaticamente una notifica all&apos;Amministratore.
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setContattoDaEliminare(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={confermaEliminaContatto}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase cursor-pointer"
+              >
+                Elimina Definitivamente
+              </button>
+            </div>
           </div>
         </div>
       )}
