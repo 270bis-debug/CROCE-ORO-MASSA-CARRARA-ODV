@@ -248,7 +248,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [formNotaCausale, setFormNotaCausale] = useState('Trasporto Sanitario Paziente');
   const [formNotaImporto, setFormNotaImporto] = useState(250.0);
   const [formNotaScadenza, setFormNotaScadenza] = useState(
-    addDaysISODate(formatISODateItaly(), 30)
+    addDaysISODate(formatISODateItaly(), 7)
   );
   const [formNotaMetodo, setFormNotaMetodo] = useState<string>(defaultMetodoNota);
   const [formNotaMetodiIds, setFormNotaMetodiIds] = useState<string[]>([]);
@@ -1451,7 +1451,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormNotaPecNonDisponibile(Boolean(nota.pecNonDisponibile));
     setFormNotaCausale(nota.causale || '');
     setFormNotaImporto(Number(nota.imponibileLordo ?? nota.importoTotale ?? 0));
-    setFormNotaScadenza(nota.scadenzaPagamento || addDaysISODate(formatISODateItaly(), 30));
+    setFormNotaScadenza(
+      nota.scadenzaPagamento || addDaysISODate(nota.dataEmissione || formatISODateItaly(), 7)
+    );
     setFormNotaRiferimento(nota.codiceServizioRiferimento || '');
     setFormServizioCollegatoId(nota.servizioCollegatoId || '');
     setFormKmPercorsiServizio(Number(nota.kmPercorsiServizio || 0));
@@ -3396,7 +3398,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 setFormNotaPecNonDisponibile(false);
                 setFormNotaCausale('Convenzione Trasporto Sanitario');
                 setFormNotaImporto(300.0);
-                setFormNotaScadenza(addDaysISODate(formatISODateItaly(), 30));
+                setFormNotaScadenza(addDaysISODate(formatISODateItaly(), 7));
                 setFormNotaMetodo('');
                 setFormNotaMetodiIds([]);
                 setFormNotaMetodoErrore(null);
@@ -7574,15 +7576,54 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-slate-400 font-bold mb-1">Scadenza Pagamento *</label>
-                  <input
-                    type="date"
-                    required
-                    value={formNotaScadenza}
-                    onChange={(e) => setFormNotaScadenza(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono focus:outline-none focus:border-purple-500"
-                  />
+                <div className="p-3.5 rounded-2xl bg-slate-950/90 border border-slate-700/80 space-y-2.5">
+                  {(() => {
+                    const notaInModifica = editingNotaId
+                      ? noteDiDebito.find((n) => n.id === editingNotaId)
+                      : undefined;
+                    const dataEmissioneRiferimento = notaInModifica?.dataEmissione || formatISODateItaly();
+                    const opzioniGiorniScadenza = [7, 15, 30, 60, 90];
+                    return (
+                      <>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <label className="text-slate-200 font-bold text-xs flex items-center gap-1.5">
+                            <CalendarClock className="w-4 h-4 text-purple-400" />
+                            <span>Scadenza Pagamento *</span>
+                          </label>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            Emissione: <strong className="text-slate-200">{dataEmissioneRiferimento}</strong> • Default 7 gg
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                          {opzioniGiorniScadenza.map((giorni) => {
+                            const dataCalcolata = addDaysISODate(dataEmissioneRiferimento, giorni);
+                            const isSelected = formNotaScadenza === dataCalcolata;
+                            return (
+                              <button
+                                key={giorni}
+                                type="button"
+                                onClick={() => setFormNotaScadenza(dataCalcolata)}
+                                className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold transition-all cursor-pointer active:scale-95 ${
+                                  isSelected
+                                    ? 'bg-purple-600 border-purple-400 text-white shadow-md shadow-purple-900/40'
+                                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-purple-500/60 hover:text-white'
+                                }`}
+                              >
+                                {giorni === 7 ? '7 gg (Default)' : `${giorni} giorni`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <input
+                          type="date"
+                          required
+                          value={formNotaScadenza}
+                          onChange={(e) => setFormNotaScadenza(e.target.value)}
+                          className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono focus:outline-none focus:border-purple-500"
+                        />
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* SELEZIONE OBBLIGATORIA METODI DI PAGAMENTO (MINIMO 1, UNO O PIU) */}

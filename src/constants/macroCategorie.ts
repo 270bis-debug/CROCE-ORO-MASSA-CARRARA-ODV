@@ -178,6 +178,7 @@ export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezion
     { id: 'candidature', numero: '2', titoloDefault: 'Gestione Candidature Turni' },
     { id: 'tipi_turno', numero: '3', titoloDefault: 'Tipi di Turni' },
     { id: 'strumenti', numero: '4', titoloDefault: 'Strumenti', adminOnly: true },
+    { id: 'link_monitor', numero: '5', titoloDefault: 'Link Monitor & Tabelloni Sezioni' },
   ],
   bacheca: [
     { id: 'elenco', numero: '1', titoloDefault: 'Consultazione Bacheca & Avvisi' },

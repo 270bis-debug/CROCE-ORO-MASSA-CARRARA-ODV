@@ -198,6 +198,126 @@ export interface ReportDataPDF {
   allertaMeteo?: string;
 }
 
+function hasValoreOrarioValido(val?: string | null): boolean {
+  const s = (val || '').trim();
+  return Boolean(s && s !== '-' && s.toLowerCase() !== 'non registrato');
+}
+
+function isTipoAnimaleVuotoONessuno(tipo?: string | null): boolean {
+  const s = (tipo || '').trim().toLowerCase();
+  return (
+    !s ||
+    s === 'nessuno' ||
+    s === 'nessun animale' ||
+    s === 'non recuperato' ||
+    s === 'nessun recupero' ||
+    s === 'n/d' ||
+    s === '-'
+  );
+}
+
+function testoIndicaStrutturaVeterinaria(text?: string | null): boolean {
+  const norm = (text || '').trim().toLowerCase();
+  if (!norm) return false;
+  return (
+    norm.includes('veterinari') ||
+    /\bvet\b/.test(norm) ||
+    norm.includes('clinica') ||
+    norm.includes('ambulatorio') ||
+    norm.includes('ospedale veterinario') ||
+    norm.includes('pronto soccorso vet') ||
+    norm.includes('dott.') ||
+    norm.includes('dr.') ||
+    /\bdr\s+/.test(norm) ||
+    norm.includes('medico vet')
+  );
+}
+
+/**
+ * Determina quali riquadri firma devono comparire sui PDF veterinari:
+ * - FIRMA PROPRIETARIO / INTESTATARIO ANIMALE: solo se un animale è stato recuperato/trasportato ED è di proprietà.
+ * - FIRMA MEDICO VETERINARIO / CLINICA: solo se un animale è stato recuperato/trasportato E la destinazione (o partenza) è una struttura veterinaria.
+ */
+function resolveFirmeAllegatoVeterinario(data: ReportDataPDF) {
+  const destData = data.datiDestinazione;
+  const tempi = data.tempi || {};
+  const coordDest = data.coordinateDestinazione || tempi.coordinateDestinazione;
+
+  const isNonProp = Boolean(
+    data.nonDiProprieta ||
+    destData?.animale?.nonDiProprieta ||
+    destData?.nonDiProprieta
+  );
+
+  const hasFirmaVetDest = Boolean(
+    destData?.strutturaVeterinaria?.destinazione?.firmaVeterinario ||
+    (destData?.strutturaVeterinaria?.tipoRuolo !== 'partenza' && destData?.strutturaVeterinaria?.firmaVeterinario)
+  );
+  const hasFirmaVetPartenza = Boolean(
+    destData?.strutturaVeterinaria?.partenza?.firmaVeterinario ||
+    (destData?.strutturaVeterinaria?.tipoRuolo === 'partenza' && destData?.strutturaVeterinaria?.firmaVeterinario)
+  );
+  const hasQualsiasiFirmaBordo = Boolean(
+    destData?.firmaProprietario ||
+    hasFirmaVetDest ||
+    hasFirmaVetPartenza
+  );
+
+  const hasTrasportoRegistrato = Boolean(
+    hasValoreOrarioValido(tempi.partenzaObiettivo) ||
+    hasValoreOrarioValido(tempi.arrivoDestinazione) ||
+    Boolean(coordDest)
+  );
+
+  const isMissioneConclusaSenzaTrasporto = Boolean(
+    (hasValoreOrarioValido(tempi.fineMissione) || hasValoreOrarioValido(tempi.rientro)) &&
+    !hasTrasportoRegistrato &&
+    !hasQualsiasiFirmaBordo
+  );
+
+  const hasAnimaleSpecificato = Boolean(
+    (Array.isArray(data.animaliCoinvolti) && data.animaliCoinvolti.length > 0) ||
+    !isTipoAnimaleVuotoONessuno(data.tipoAnimale || destData?.animale?.tipo)
+  );
+
+  const animaleRecuperatoOTrasportato =
+    !data.annullata &&
+    hasAnimaleSpecificato &&
+    !isMissioneConclusaSenzaTrasporto;
+
+  const isDestinazioneVet =
+    data.isStrutturaVeterinaria === true ||
+    hasFirmaVetDest ||
+    (data.isStrutturaVeterinaria !== false &&
+      (testoIndicaStrutturaVeterinaria(data.destinazione) ||
+        testoIndicaStrutturaVeterinaria(destData?.strutturaVeterinaria?.destinazione?.nomeStruttura) ||
+        (destData?.strutturaVeterinaria?.tipoRuolo !== 'partenza' &&
+          testoIndicaStrutturaVeterinaria(destData?.strutturaVeterinaria?.nomeStrutturaOVeterinario))));
+
+  const isPartenzaVet =
+    data.isStrutturaVeterinariaPartenza === true ||
+    hasFirmaVetPartenza ||
+    (data.isStrutturaVeterinariaPartenza !== false &&
+      (testoIndicaStrutturaVeterinaria(data.indirizzoIntervento) ||
+        testoIndicaStrutturaVeterinaria(destData?.strutturaVeterinaria?.partenza?.nomeStruttura) ||
+        (destData?.strutturaVeterinaria?.tipoRuolo === 'partenza' &&
+          testoIndicaStrutturaVeterinaria(destData?.strutturaVeterinaria?.nomeStrutturaOVeterinario))));
+
+  const isVetPartenza = Boolean(!isDestinazioneVet && isPartenzaVet);
+  const mostraFirmaProprietario = animaleRecuperatoOTrasportato && !isNonProp;
+  const mostraFirmaVeterinario = animaleRecuperatoOTrasportato && (isDestinazioneVet || isPartenzaVet);
+
+  return {
+    isNonProp,
+    animaleRecuperatoOTrasportato,
+    isDestinazioneVet,
+    isPartenzaVet,
+    isVetPartenza,
+    mostraFirmaProprietario,
+    mostraFirmaVeterinario
+  };
+}
+
 export function formattaDataEOraCompleta(dataString?: string, testoCompleto?: string): string {
   // 1. Estrae la data ufficiale registrata nel testo della scheda se presente
   let dataParte = '';
@@ -1106,7 +1226,8 @@ export function generaDocumentoPDF(data: ReportDataPDF): jsPDF {
         : data.regimeServizioVeterinario === 'privato'
         ? ' [DA PRIVATO]'
         : '';
-    const isNonProp = Boolean(data.nonDiProprieta || destData?.animale?.nonDiProprieta);
+    const firmeVetInfo = resolveFirmeAllegatoVeterinario(data);
+    const isNonProp = firmeVetInfo.isNonProp;
     const effChip = data.microchip || destData?.animale?.microchip || (data.noMicrochip || destData?.animale?.noMicrochip ? 'DICHIARATO ASSENTE (NO MICROCHIP)' : 'Non specificato');
 
     doc.setFontSize(8);
@@ -1241,156 +1362,178 @@ export function generaDocumentoPDF(data: ReportDataPDF): jsPDF {
 
     y2 += boxDonazioneH + 3.5;
 
-    // BOX 4: FIRME DIGITALI ACQUISITE SU DISPLAY BORDO MEZZO (BEN EVIDENTI)
-    const boxFirmeH = 76;
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(margin, y2, contentWidth, boxFirmeH, 1.5, 1.5, 'FD');
+    // BOX 4: FIRME DIGITALI ACQUISITE SU DISPLAY BORDO MEZZO (CONDIZIONALI)
+    // - Firma Proprietario: SOLO se un animale è stato recuperato/trasportato ED è di proprietà.
+    // - Firma Medico Veterinario / Clinica: SOLO se un animale è stato recuperato/trasportato E la destinazione/partenza è un veterinario.
+    const { mostraFirmaProprietario, mostraFirmaVeterinario, isVetPartenza } = firmeVetInfo;
+    const mostraSezioneFirme = mostraFirmaProprietario || mostraFirmaVeterinario;
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.8);
-    doc.setTextColor(30, 41, 59);
-    doc.text('4. FIRME DIGITALI ACQUISITE SU DISPLAY BORDO MEZZO', margin + 4, y2 + 5.5);
-    doc.line(margin + 4, y2 + 7.5, margin + contentWidth - 4, y2 + 7.5);
+    if (mostraSezioneFirme) {
+      const boxFirmeH = 76;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.roundedRect(margin, y2, contentWidth, boxFirmeH, 1.5, 1.5, 'FD');
 
-    const cardFirmaW = (contentWidth - 8) / 2;
-    const cardFirmaH = 63;
-    const firmaBoxY = y2 + 10;
-    const boxImgH = 38;
-
-    // 4a. Riquadro Firma Proprietario / Intestatario
-    const firmaPropX = margin + 3;
-    doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(51, 65, 85);
-    doc.setLineWidth(0.35);
-    doc.roundedRect(firmaPropX, firmaBoxY, cardFirmaW, cardFirmaH, 1.5, 1.5, 'FD');
-
-    // Testata Riquadro Firma Proprietario
-    doc.setFillColor(30, 41, 59);
-    doc.roundedRect(firmaPropX, firmaBoxY, cardFirmaW, 6.5, 1.5, 1.5, 'F');
-    doc.rect(firmaPropX, firmaBoxY + 3.5, cardFirmaW, 3, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(255, 255, 255);
-    doc.text("FIRMA PROPRIETARIO / INTESTATARIO ANIMALE", firmaPropX + 3, firmaBoxY + 4.8, { maxWidth: cardFirmaW - 6 });
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`Nominativo: ${nomeCompleto}`, firmaPropX + 3, firmaBoxY + 11.5, { maxWidth: cardFirmaW - 6 });
-
-    if (destData?.firmaProprietario) {
-      try {
-        doc.addImage(destData.firmaProprietario, 'PNG', firmaPropX + 3, firmaBoxY + 13, cardFirmaW - 6, boxImgH, undefined, 'FAST');
-        doc.setFillColor(16, 185, 129);
-        doc.roundedRect(firmaPropX + 3, firmaBoxY + cardFirmaH - 9, cardFirmaW - 6, 6, 1, 1, 'F');
-        doc.setTextColor(255, 255, 255);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6.2);
-        doc.text(
-          '[OK] SOTTOSCRITTO DIGITALMENTE A BORDO MEZZO',
-          firmaPropX + (cardFirmaW / 2),
-          firmaBoxY + cardFirmaH - 4.8,
-          { align: 'center', maxWidth: cardFirmaW - 10 }
-        );
-      } catch {
-        doc.setTextColor(148, 163, 184);
-        doc.text('(Firma acquisita digitalmente)', firmaPropX + (cardFirmaW / 2), firmaBoxY + 28, { align: 'center', maxWidth: cardFirmaW - 6 });
-      }
-    } else {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9);
-      doc.setTextColor(71, 85, 105);
-      doc.text('X', firmaPropX + 5, firmaBoxY + 36);
-      doc.setDrawColor(71, 85, 105);
-      doc.setLineDashPattern([2, 1], 0);
-      doc.line(firmaPropX + 9, firmaBoxY + 36, firmaPropX + cardFirmaW - 5, firmaBoxY + 36);
-      doc.setLineDashPattern([], 0);
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(6.5);
-      doc.setTextColor(100, 116, 139);
-      doc.text('SPAZIO RISERVATO ALLA FIRMA AUTOGRAFA', firmaPropX + (cardFirmaW / 2), firmaBoxY + 43, { align: 'center', maxWidth: cardFirmaW - 8 });
-      doc.setFontSize(5.8);
-      doc.text('Attestazione di presa in carico e regolarita del trasporto', firmaPropX + 3, firmaBoxY + cardFirmaH - 4, { maxWidth: cardFirmaW - 6 });
-    }
+      doc.setFontSize(8.8);
+      doc.setTextColor(30, 41, 59);
+      doc.text('4. FIRME DIGITALI ACQUISITE SU DISPLAY BORDO MEZZO', margin + 4, y2 + 5.5);
+      doc.line(margin + 4, y2 + 7.5, margin + contentWidth - 4, y2 + 7.5);
 
-    // 4b. Riquadro Firma Medico Veterinario / Clinica (Partenza o Ricevente)
-    const firmaVetX = margin + 3 + cardFirmaW + 2;
-    doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(51, 65, 85);
-    doc.setLineWidth(0.35);
-    doc.roundedRect(firmaVetX, firmaBoxY, cardFirmaW, cardFirmaH, 1.5, 1.5, 'FD');
+      const entrambeFirme = mostraFirmaProprietario && mostraFirmaVeterinario;
+      const cardFirmaW = entrambeFirme ? (contentWidth - 8) / 2 : Math.min(contentWidth - 10, 112);
+      const cardFirmaH = 63;
+      const firmaBoxY = y2 + 10;
+      const boxImgH = 38;
+      const singleCardX = margin + (contentWidth - cardFirmaW) / 2;
 
-    const isVetPartenza = Boolean(
-      data.isStrutturaVeterinariaPartenza ||
-      destData?.strutturaVeterinaria?.tipoRuolo === 'partenza' ||
-      (!data.isStrutturaVeterinaria && destData?.strutturaVeterinaria?.tipoRuolo !== 'destinazione' && data.indirizzoIntervento?.toLowerCase().includes('clinic'))
-    );
+      // 4a. Riquadro Firma Proprietario / Intestatario (solo se animale recuperato/trasportato e di proprietà)
+      if (mostraFirmaProprietario) {
+        const firmaPropX = entrambeFirme ? margin + 3 : singleCardX;
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(51, 65, 85);
+        doc.setLineWidth(0.35);
+        doc.roundedRect(firmaPropX, firmaBoxY, cardFirmaW, cardFirmaH, 1.5, 1.5, 'FD');
 
-    doc.setFillColor(30, 41, 59);
-    doc.roundedRect(firmaVetX, firmaBoxY, cardFirmaW, 6.5, 1.5, 1.5, 'F');
-    doc.rect(firmaVetX, firmaBoxY + 3.5, cardFirmaW, 3, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.4);
-    doc.setTextColor(255, 255, 255);
-    doc.text(
-      isVetPartenza
-        ? 'FIRMA MEDICO VETERINARIO / CLINICA DI PARTENZA'
-        : 'FIRMA MEDICO VETERINARIO / CLINICA RICEVENTE',
-      firmaVetX + 3,
-      firmaBoxY + 4.8,
-      { maxWidth: cardFirmaW - 6 }
-    );
-
-    const vetStruttura = destData?.strutturaVeterinaria?.nomeStrutturaOVeterinario || (isVetPartenza ? data.indirizzoIntervento : data.destinazione) || (isVetPartenza ? 'Clinica Veterinaria di Partenza' : 'Clinica Veterinaria Ricevente');
-    const vetDott = destData?.strutturaVeterinaria?.nomeVeterinario
-      ? ` (Dr. ${destData.strutturaVeterinaria.nomeVeterinario})`
-      : '';
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.setTextColor(15, 23, 42);
-    doc.text(sanitizeWinAnsi(`Presso: ${vetStruttura}${vetDott}`), firmaVetX + 3, firmaBoxY + 11.5, { maxWidth: cardFirmaW - 6 });
-
-    if (destData?.strutturaVeterinaria?.firmaVeterinario) {
-      try {
-        doc.addImage(destData.strutturaVeterinaria.firmaVeterinario, 'PNG', firmaVetX + 3, firmaBoxY + 13, cardFirmaW - 6, boxImgH, undefined, 'FAST');
-        doc.setFillColor(16, 185, 129);
-        doc.roundedRect(firmaVetX + 3, firmaBoxY + cardFirmaH - 9, cardFirmaW - 6, 6, 1, 1, 'F');
-        doc.setTextColor(255, 255, 255);
+        // Testata Riquadro Firma Proprietario
+        doc.setFillColor(30, 41, 59);
+        doc.roundedRect(firmaPropX, firmaBoxY, cardFirmaW, 6.5, 1.5, 1.5, 'F');
+        doc.rect(firmaPropX, firmaBoxY + 3.5, cardFirmaW, 3, 'F');
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6.0);
+        doc.setFontSize(7.5);
+        doc.setTextColor(255, 255, 255);
+        doc.text("FIRMA PROPRIETARIO / INTESTATARIO ANIMALE", firmaPropX + 3, firmaBoxY + 4.8, { maxWidth: cardFirmaW - 6 });
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.2);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`Nominativo: ${nomeCompleto}`, firmaPropX + 3, firmaBoxY + 11.5, { maxWidth: cardFirmaW - 6 });
+
+        if (destData?.firmaProprietario) {
+          try {
+            doc.addImage(destData.firmaProprietario, 'PNG', firmaPropX + 3, firmaBoxY + 13, cardFirmaW - 6, boxImgH, undefined, 'FAST');
+            doc.setFillColor(16, 185, 129);
+            doc.roundedRect(firmaPropX + 3, firmaBoxY + cardFirmaH - 9, cardFirmaW - 6, 6, 1, 1, 'F');
+            doc.setTextColor(255, 255, 255);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(6.2);
+            doc.text(
+              '[OK] SOTTOSCRITTO DIGITALMENTE A BORDO MEZZO',
+              firmaPropX + (cardFirmaW / 2),
+              firmaBoxY + cardFirmaH - 4.8,
+              { align: 'center', maxWidth: cardFirmaW - 10 }
+            );
+          } catch {
+            doc.setTextColor(148, 163, 184);
+            doc.text('(Firma acquisita digitalmente)', firmaPropX + (cardFirmaW / 2), firmaBoxY + 28, { align: 'center', maxWidth: cardFirmaW - 6 });
+          }
+        } else {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9);
+          doc.setTextColor(71, 85, 105);
+          doc.text('X', firmaPropX + 5, firmaBoxY + 36);
+          doc.setDrawColor(71, 85, 105);
+          doc.setLineDashPattern([2, 1], 0);
+          doc.line(firmaPropX + 9, firmaBoxY + 36, firmaPropX + cardFirmaW - 5, firmaBoxY + 36);
+          doc.setLineDashPattern([], 0);
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(6.5);
+          doc.setTextColor(100, 116, 139);
+          doc.text('SPAZIO RISERVATO ALLA FIRMA AUTOGRAFA', firmaPropX + (cardFirmaW / 2), firmaBoxY + 43, { align: 'center', maxWidth: cardFirmaW - 8 });
+          doc.setFontSize(5.8);
+          doc.text('Attestazione di presa in carico e regolarita del trasporto', firmaPropX + 3, firmaBoxY + cardFirmaH - 4, { maxWidth: cardFirmaW - 6 });
+        }
+      }
+
+      // 4b. Riquadro Firma Medico Veterinario / Clinica (solo se animale recuperato/trasportato e struttura veterinaria)
+      if (mostraFirmaVeterinario) {
+        const firmaVetX = entrambeFirme ? margin + 3 + cardFirmaW + 2 : singleCardX;
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(51, 65, 85);
+        doc.setLineWidth(0.35);
+        doc.roundedRect(firmaVetX, firmaBoxY, cardFirmaW, cardFirmaH, 1.5, 1.5, 'FD');
+
+        doc.setFillColor(30, 41, 59);
+        doc.roundedRect(firmaVetX, firmaBoxY, cardFirmaW, 6.5, 1.5, 1.5, 'F');
+        doc.rect(firmaVetX, firmaBoxY + 3.5, cardFirmaW, 3, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.4);
+        doc.setTextColor(255, 255, 255);
         doc.text(
           isVetPartenza
-            ? '[OK] PRESA IN CARICO SANITARIA CONVALIDATA'
-            : '[OK] PRESA IN CONSEGNA SANITARIA CONVALIDATA',
-          firmaVetX + (cardFirmaW / 2),
-          firmaBoxY + cardFirmaH - 4.8,
-          { align: 'center', maxWidth: cardFirmaW - 10 }
+            ? 'FIRMA MEDICO VETERINARIO / CLINICA DI PARTENZA'
+            : 'FIRMA MEDICO VETERINARIO / CLINICA RICEVENTE',
+          firmaVetX + 3,
+          firmaBoxY + 4.8,
+          { maxWidth: cardFirmaW - 6 }
         );
-      } catch {
-        doc.setTextColor(148, 163, 184);
-        doc.text('(Firma acquisita digitalmente)', firmaVetX + (cardFirmaW / 2), firmaBoxY + 28, { align: 'center', maxWidth: cardFirmaW - 6 });
+
+        const vetStruttura =
+          (isVetPartenza
+            ? destData?.strutturaVeterinaria?.partenza?.nomeStruttura
+            : destData?.strutturaVeterinaria?.destinazione?.nomeStruttura) ||
+          destData?.strutturaVeterinaria?.nomeStrutturaOVeterinario ||
+          (isVetPartenza ? data.indirizzoIntervento : data.destinazione) ||
+          (isVetPartenza ? 'Clinica Veterinaria di Partenza' : 'Clinica Veterinaria Ricevente');
+        const vetDottNome =
+          (isVetPartenza
+            ? destData?.strutturaVeterinaria?.partenza?.nomeVeterinario
+            : destData?.strutturaVeterinaria?.destinazione?.nomeVeterinario) ||
+          destData?.strutturaVeterinaria?.nomeVeterinario;
+        const vetDott = vetDottNome ? ` (Dr. ${vetDottNome})` : '';
+        const firmaVetImg =
+          (isVetPartenza
+            ? destData?.strutturaVeterinaria?.partenza?.firmaVeterinario
+            : destData?.strutturaVeterinaria?.destinazione?.firmaVeterinario) ||
+          destData?.strutturaVeterinaria?.firmaVeterinario;
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.2);
+        doc.setTextColor(15, 23, 42);
+        doc.text(sanitizeWinAnsi(`Presso: ${vetStruttura}${vetDott}`), firmaVetX + 3, firmaBoxY + 11.5, { maxWidth: cardFirmaW - 6 });
+
+        if (firmaVetImg) {
+          try {
+            doc.addImage(firmaVetImg, 'PNG', firmaVetX + 3, firmaBoxY + 13, cardFirmaW - 6, boxImgH, undefined, 'FAST');
+            doc.setFillColor(16, 185, 129);
+            doc.roundedRect(firmaVetX + 3, firmaBoxY + cardFirmaH - 9, cardFirmaW - 6, 6, 1, 1, 'F');
+            doc.setTextColor(255, 255, 255);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(6.0);
+            doc.text(
+              isVetPartenza
+                ? '[OK] PRESA IN CARICO SANITARIA CONVALIDATA'
+                : '[OK] PRESA IN CONSEGNA SANITARIA CONVALIDATA',
+              firmaVetX + (cardFirmaW / 2),
+              firmaBoxY + cardFirmaH - 4.8,
+              { align: 'center', maxWidth: cardFirmaW - 10 }
+            );
+          } catch {
+            doc.setTextColor(148, 163, 184);
+            doc.text('(Firma acquisita digitalmente)', firmaVetX + (cardFirmaW / 2), firmaBoxY + 28, { align: 'center', maxWidth: cardFirmaW - 6 });
+          }
+        } else {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9);
+          doc.setTextColor(71, 85, 105);
+          doc.text('X', firmaVetX + 5, firmaBoxY + 36);
+          doc.setDrawColor(71, 85, 105);
+          doc.setLineDashPattern([2, 1], 0);
+          doc.line(firmaVetX + 9, firmaBoxY + 36, firmaVetX + cardFirmaW - 5, firmaBoxY + 36);
+          doc.setLineDashPattern([], 0);
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(6.5);
+          doc.setTextColor(100, 116, 139);
+          doc.text('SPAZIO RISERVATO AL MEDICO VETERINARIO', firmaVetX + (cardFirmaW / 2), firmaBoxY + 43, { align: 'center', maxWidth: cardFirmaW - 8 });
+          doc.setFontSize(5.8);
+          doc.text("Attestazione di presa in consegna sanitaria dell'animale", firmaVetX + 3, firmaBoxY + cardFirmaH - 4, { maxWidth: cardFirmaW - 6 });
+        }
       }
-    } else {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9);
-      doc.setTextColor(71, 85, 105);
-      doc.text('X', firmaVetX + 5, firmaBoxY + 36);
-      doc.setDrawColor(71, 85, 105);
-      doc.setLineDashPattern([2, 1], 0);
-      doc.line(firmaVetX + 9, firmaBoxY + 36, firmaVetX + cardFirmaW - 5, firmaBoxY + 36);
-      doc.setLineDashPattern([], 0);
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(6.5);
-      doc.setTextColor(100, 116, 139);
-      doc.text('SPAZIO RISERVATO AL MEDICO VETERINARIO', firmaVetX + (cardFirmaW / 2), firmaBoxY + 43, { align: 'center', maxWidth: cardFirmaW - 8 });
-      doc.setFontSize(5.8);
-      doc.text("Attestazione di presa in consegna sanitaria dell'animale", firmaVetX + 3, firmaBoxY + cardFirmaH - 4, { maxWidth: cardFirmaW - 6 });
+
+      y2 += boxFirmeH + 3.5;
     }
 
-    y2 += boxFirmeH + 3.5;
-
-    // BOX 5: CERTIFICAZIONE TECNOLOGICA BORDO MEZZO E COORDINATE GPS
+    // BOX 5 (o 4 se nessun riquadro firma presente): CERTIFICAZIONE TECNOLOGICA BORDO MEZZO E COORDINATE GPS
     const boxGpsH = 18;
     doc.setFillColor(241, 245, 249);
     doc.setDrawColor(203, 213, 225);
@@ -1399,7 +1542,7 @@ export function generaDocumentoPDF(data: ReportDataPDF): jsPDF {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.2);
     doc.setTextColor(30, 41, 59);
-    doc.text('5. CERTIFICAZIONE TECNOLOGICA BORDO MEZZO E COORDINATE GPS', margin + 4, y2 + 4.8);
+    doc.text(`${mostraSezioneFirme ? '5' : '4'}. CERTIFICAZIONE TECNOLOGICA BORDO MEZZO E COORDINATE GPS`, margin + 4, y2 + 4.8);
     doc.line(margin + 4, y2 + 6.5, margin + contentWidth - 4, y2 + 6.5);
 
     doc.setFontSize(7.2);
@@ -2019,121 +2162,128 @@ export function generaVerbaleAnimaleNonProprietaPDF(data: ReportDataPDF): jsPDF 
 
   y += hCardFirma + 3;
 
-  // 6c. Firma Medico Veterinario / Clinica (Partenza o Ricevente)
-  doc.setFillColor(255, 255, 255);
-  doc.setDrawColor(51, 65, 85);
-  doc.setLineWidth(0.35);
-  doc.roundedRect(margin, y, colW, hCardFirma, 1.5, 1.5, 'FD');
-  doc.setFillColor(30, 41, 59);
-  doc.roundedRect(margin, y, colW, 5.5, 1.5, 1.5, 'F');
-  doc.rect(margin, y + 3, colW, 2.5, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.8);
-  doc.setTextColor(255, 255, 255);
-  doc.text(
-    isVetPartenzaBox
-      ? '3. FIRMA VETERINARIO / CLINICA PARTENZA'
-      : '3. FIRMA VETERINARIO / CLINICA RICEVENTE',
-    margin + 3,
-    y + 3.8,
-    { maxWidth: colW - 6 }
-  );
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(6.8);
-  doc.text(sanitizePdfText(`Presso: ${destStruttura}`), margin + 3, y + 9.5, { maxWidth: colW - 6 });
+  // 6c. Firma Medico Veterinario / Clinica (SOLO se animale recuperato/trasportato e destinazione/partenza è veterinario)
+  const firmeVerbaleInfo = resolveFirmeAllegatoVeterinario(data);
+  const mostraVetVerbale = firmeVerbaleInfo.mostraFirmaVeterinario;
 
-  if (destData?.strutturaVeterinaria?.firmaVeterinario) {
-    try {
-      doc.addImage(destData.strutturaVeterinaria.firmaVeterinario, 'PNG', margin + 3, y + 10.5, colW - 6, 11.5, undefined, 'FAST');
-      doc.setFillColor(16, 185, 129);
-      doc.roundedRect(margin + 3, y + hCardFirma - 4.5, colW - 6, 4, 0.5, 0.5, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(5.3);
-      doc.text(
-        isVetPartenzaBox
-          ? '[OK] PRESA IN CARICO SANITARIA CONVALIDATA'
-          : '[OK] PRESA IN CONSEGNA SANITARIA CONVALIDATA',
-        margin + 3 + (colW - 6) / 2,
-        y + hCardFirma - 1.8,
-        { align: 'center', maxWidth: colW - 8 }
-      );
-    } catch {
-      doc.text('X', margin + 4, y + 19);
-      doc.line(margin + 8, y + 19, margin + colW - 4, y + 19);
-    }
-  } else {
+  if (mostraVetVerbale) {
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(51, 65, 85);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(margin, y, colW, hCardFirma, 1.5, 1.5, 'FD');
+    doc.setFillColor(30, 41, 59);
+    doc.roundedRect(margin, y, colW, 5.5, 1.5, 1.5, 'F');
+    doc.rect(margin, y + 3, colW, 2.5, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text('X', margin + 4, y + 19);
-    doc.setDrawColor(71, 85, 105);
-    doc.setLineDashPattern([2, 1], 0);
-    doc.line(margin + 8, y + 19, margin + colW - 4, y + 19);
-    doc.setLineDashPattern([], 0);
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(5.6);
-    doc.setTextColor(100, 116, 139);
-    doc.text('Timbro e firma per presa in carico sanitaria', margin + 3, y + 24, { maxWidth: colW - 6 });
+    doc.setFontSize(6.8);
+    doc.setTextColor(255, 255, 255);
+    doc.text(
+      isVetPartenzaBox
+        ? '3. FIRMA VETERINARIO / CLINICA PARTENZA'
+        : '3. FIRMA VETERINARIO / CLINICA RICEVENTE',
+      margin + 3,
+      y + 3.8,
+      { maxWidth: colW - 6 }
+    );
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(6.8);
+    doc.text(sanitizePdfText(`Presso: ${destStruttura}`), margin + 3, y + 9.5, { maxWidth: colW - 6 });
+
+    if (destData?.strutturaVeterinaria?.firmaVeterinario) {
+      try {
+        doc.addImage(destData.strutturaVeterinaria.firmaVeterinario, 'PNG', margin + 3, y + 10.5, colW - 6, 11.5, undefined, 'FAST');
+        doc.setFillColor(16, 185, 129);
+        doc.roundedRect(margin + 3, y + hCardFirma - 4.5, colW - 6, 4, 0.5, 0.5, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.3);
+        doc.text(
+          isVetPartenzaBox
+            ? '[OK] PRESA IN CARICO SANITARIA CONVALIDATA'
+            : '[OK] PRESA IN CONSEGNA SANITARIA CONVALIDATA',
+          margin + 3 + (colW - 6) / 2,
+          y + hCardFirma - 1.8,
+          { align: 'center', maxWidth: colW - 8 }
+        );
+      } catch {
+        doc.text('X', margin + 4, y + 19);
+        doc.line(margin + 8, y + 19, margin + colW - 4, y + 19);
+      }
+    } else {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text('X', margin + 4, y + 19);
+      doc.setDrawColor(71, 85, 105);
+      doc.setLineDashPattern([2, 1], 0);
+      doc.line(margin + 8, y + 19, margin + colW - 4, y + 19);
+      doc.setLineDashPattern([], 0);
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(5.6);
+      doc.setTextColor(100, 116, 139);
+      doc.text('Timbro e firma per presa in carico sanitaria', margin + 3, y + 24, { maxWidth: colW - 6 });
+    }
   }
 
   // 6d. Firma / Visto Operatore Centrale Operativa
+  const centraleBoxX = mostraVetVerbale ? margin + colW + 6 : margin;
+  const centraleBoxW = mostraVetVerbale ? colW : contentWidth;
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(51, 65, 85);
   doc.setLineWidth(0.35);
-  doc.roundedRect(margin + colW + 6, y, colW, hCardFirma, 1.5, 1.5, 'FD');
+  doc.roundedRect(centraleBoxX, y, centraleBoxW, hCardFirma, 1.5, 1.5, 'FD');
   doc.setFillColor(30, 41, 59);
-  doc.roundedRect(margin + colW + 6, y, colW, 5.5, 1.5, 1.5, 'F');
-  doc.rect(margin + colW + 6, y + 3, colW, 2.5, 'F');
+  doc.roundedRect(centraleBoxX, y, centraleBoxW, 5.5, 1.5, 1.5, 'F');
+  doc.rect(centraleBoxX, y + 3, centraleBoxW, 2.5, 'F');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
   doc.setTextColor(255, 255, 255);
-  doc.text('4. VISTO CENTRALE OPERATIVA RADIO', margin + colW + 9, y + 3.8, { maxWidth: colW - 6 });
+  doc.text(`${mostraVetVerbale ? '4' : '3'}. VISTO CENTRALE OPERATIVA RADIO`, centraleBoxX + 3, y + 3.8, { maxWidth: centraleBoxW - 6 });
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(6.8);
-  doc.text('Centrale Emergenza Territoriale & Radio', margin + colW + 9, y + 9.5, { maxWidth: colW - 6 });
+  doc.text('Centrale Emergenza Territoriale & Radio', centraleBoxX + 3, y + 9.5, { maxWidth: centraleBoxW - 6 });
 
   if (data.firmaOperatoreCentrale) {
     try {
-      doc.addImage(data.firmaOperatoreCentrale, 'PNG', margin + colW + 9, y + 10.5, colW - 6, 11.5, undefined, 'FAST');
+      doc.addImage(data.firmaOperatoreCentrale, 'PNG', centraleBoxX + 3, y + 10.5, Math.min(centraleBoxW - 6, colW - 6), 11.5, undefined, 'FAST');
       doc.setFillColor(16, 185, 129);
-      doc.roundedRect(margin + colW + 9, y + hCardFirma - 4.5, colW - 6, 4, 0.5, 0.5, 'F');
+      doc.roundedRect(centraleBoxX + 3, y + hCardFirma - 4.5, centraleBoxW - 6, 4, 0.5, 0.5, 'F');
       doc.setTextColor(255, 255, 255);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(5.3);
       doc.text(
         '[OK] VISTO E FIRMA TELEMATICA CENTRALE REGISTRATA',
-        margin + colW + 6 + (colW / 2),
+        centraleBoxX + (centraleBoxW / 2),
         y + hCardFirma - 1.8,
-        { align: 'center', maxWidth: colW - 8 }
+        { align: 'center', maxWidth: centraleBoxW - 8 }
       );
     } catch {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(71, 85, 105);
-      doc.text('X', margin + colW + 10, y + 19);
+      doc.text('X', centraleBoxX + 4, y + 19);
       doc.setDrawColor(71, 85, 105);
       doc.setLineDashPattern([2, 1], 0);
-      doc.line(margin + colW + 14, y + 19, margin + contentWidth - 4, y + 19);
+      doc.line(centraleBoxX + 8, y + 19, centraleBoxX + centraleBoxW - 4, y + 19);
       doc.setLineDashPattern([], 0);
       doc.setFont('helvetica', 'italic');
       doc.setFontSize(5.6);
       doc.setTextColor(100, 116, 139);
-      doc.text('Visto di convalida e archiviazione telematica', margin + colW + 9, y + 24, { maxWidth: colW - 6 });
+      doc.text('Visto di convalida e archiviazione telematica', centraleBoxX + 3, y + 24, { maxWidth: centraleBoxW - 6 });
     }
   } else {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(71, 85, 105);
-    doc.text('X', margin + colW + 10, y + 19);
+    doc.text('X', centraleBoxX + 4, y + 19);
     doc.setDrawColor(71, 85, 105);
     doc.setLineDashPattern([2, 1], 0);
-    doc.line(margin + colW + 14, y + 19, margin + contentWidth - 4, y + 19);
+    doc.line(centraleBoxX + 8, y + 19, centraleBoxX + centraleBoxW - 4, y + 19);
     doc.setLineDashPattern([], 0);
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(5.6);
     doc.setTextColor(100, 116, 139);
-    doc.text('Visto di convalida e archiviazione telematica', margin + colW + 9, y + 24, { maxWidth: colW - 6 });
+    doc.text('Visto di convalida e archiviazione telematica', centraleBoxX + 3, y + 24, { maxWidth: centraleBoxW - 6 });
   }
 
   // --- FOOTER UFFICIALE ---

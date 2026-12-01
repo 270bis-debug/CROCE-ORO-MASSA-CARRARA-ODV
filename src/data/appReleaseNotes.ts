@@ -52,6 +52,31 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.3',
+    dataPubblicazione: '2026-12-01',
+    oraPubblicazione: '23:00',
+    updatedAt: 1796162400000,
+    titolo: 'Novità Aggiornamento App v5.7.3 — Link Monitor per Sezione & Firme Condizionali PDF',
+    priorita: 'Ordinaria',
+    changes: [
+      {
+        gruppoLabel: 'Calendario Turni — Nuova Sottosezione "Link Monitor & Tabelloni Sezioni"',
+        testo: 'Creata la nuova sottosezione dedicata nella macrocategoria Calendario Turni contenente il Link Diretto Modalità Monitor generale (spostato dal calendario) e un link diretto senza login per il tabellone turni di ciascuna singola sezione.',
+        scopes: ['admin', 'direttivo', 'centrale', 'turni'],
+      },
+      {
+        gruppoLabel: 'PDF Foglio di Viaggio — Riquadri Firma Proprietario e Veterinario Condizionali',
+        testo: 'Nel PDF generato, il riquadro "FIRMA PROPRIETARIO / INTESTATARIO ANIMALE" non viene più inserito se nessun animale è stato recuperato/trasportato o se l\'animale non è di proprietà; allo stesso modo "FIRMA MEDICO VETERINARIO / CLINICA RICEVENTE" viene omesso se nessun animale è stato recuperato/trasportato o se la destinazione non è una struttura veterinaria.',
+        scopes: ['admin', 'direttivo', 'centrale', 'volontario'],
+      },
+      {
+        gruppoLabel: 'PDF Nota di Debito — Impaginazione Multi-Riga Senza Sovrapposizioni',
+        testo: 'Corrette le larghezze colonna e il wrapping multi-riga nella tabella voci, nella Causale Generale, negli sconti e nelle coordinate di pagamento del PDF Nota di Debito, eliminando ogni sovrapposizione tra descrizione voce e colonna Q.TA.',
+        scopes: ['admin', 'direttivo', 'tesoreria'],
+      },
+    ],
+  },
+  {
     version: '5.7.2',
     dataPubblicazione: '2026-12-01',
     oraPubblicazione: '22:15',

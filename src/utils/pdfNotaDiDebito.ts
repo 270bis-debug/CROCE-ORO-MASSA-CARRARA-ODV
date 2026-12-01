@@ -56,11 +56,32 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   const colW = (contentWidth - 6) / 2;
   const boxInnerW = colW - 8;
 
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  const denomLines = doc.splitTextToSize(
+    sanitizeWinAnsi(info.denominazione || 'CROCE ORO MASSA CARRARA OdV').toUpperCase(),
+    boxInnerW
+  );
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.2);
+  doc.setFontSize(7.0);
   const sedeLegLines = doc.splitTextToSize(sanitizeWinAnsi(`Sede Legale: ${info.sedeLegale}`), boxInnerW);
   const sedeOpLines = doc.splitTextToSize(sanitizeWinAnsi(`Sede Operativa: ${info.sedeMassa}`), boxInnerW);
-  const mittenteH = 26 + sedeLegLines.length * 3.5 + sedeOpLines.length * 3.5 + 14;
+  const mittEmailLines = doc.splitTextToSize(sanitizeWinAnsi(`Email: ${info.email}`), boxInnerW);
+  const mittPecLines = doc.splitTextToSize(sanitizeWinAnsi(`PEC: ${info.pec}`), boxInnerW);
+  const mittenteH =
+    11.5 +
+    denomLines.length * 4.0 +
+    1.2 +
+    sedeLegLines.length * 3.5 +
+    0.8 +
+    sedeOpLines.length * 3.5 +
+    0.8 +
+    4.2 +
+    4.2 +
+    mittEmailLines.length * 3.6 +
+    0.8 +
+    mittPecLines.length * 3.6 +
+    4;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.0);
@@ -79,13 +100,21 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
     : nota.pecDestinatario
       ? `PEC: ${nota.pecDestinatario}`
       : '';
+  doc.setFont('helvetica', nota.emailNonDisponibile ? 'italic' : 'normal');
+  doc.setFontSize(7.2);
   const debEmailLines = emailLabel ? doc.splitTextToSize(sanitizeWinAnsi(emailLabel), boxInnerW) : [];
+  doc.setFont('helvetica', nota.pecNonDisponibile ? 'italic' : 'normal');
+  doc.setFontSize(7.2);
   const debPecLines = pecLabel ? doc.splitTextToSize(sanitizeWinAnsi(pecLabel), boxInnerW) : [];
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
   const debRifLines = nota.codiceServizioRiferimento
     ? doc.splitTextToSize(sanitizeWinAnsi(`Rif. Servizio / Codice: ${nota.codiceServizioRiferimento}`), boxInnerW)
     : [];
   const propImm = nota.datiProprietarioImmobile || nota.proprietarioImmobile;
   const hasPropImm = Boolean(propImm && (propImm.nomeCognome || propImm.codiceFiscale || propImm.indirizzoResidenza));
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.8);
   const propImmLines = hasPropImm
     ? doc.splitTextToSize(
         sanitizeWinAnsi(
@@ -96,15 +125,18 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
     : [];
 
   const destH =
-    12 +
+    11.5 +
     debNomeLines.length * 4.2 +
+    1.5 +
     debIndLines.length * 3.6 +
+    1.0 +
     debCfLines.length * 3.6 +
+    1.0 +
     (debEmailLines.length > 0 ? debEmailLines.length * 3.5 + 1.0 : 0) +
     (debPecLines.length > 0 ? debPecLines.length * 3.5 + 1.0 : 0) +
     (debRifLines.length > 0 ? debRifLines.length * 3.6 + 1.0 : 0) +
-    (propImmLines.length > 0 ? propImmLines.length * 3.4 + 3 : 0) +
-    8;
+    (propImmLines.length > 0 ? propImmLines.length * 3.4 + 1.5 : 0) +
+    5;
 
   const topBoxH = Math.max(46, mittenteH, destH);
 
@@ -124,10 +156,8 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.2);
   doc.setTextColor(15, 23, 42);
-  doc.text(sanitizeWinAnsi(info.denominazione || 'CROCE ORO MASSA CARRARA OdV').toUpperCase(), margin + 4, yM, {
-    maxWidth: boxInnerW
-  });
-  yM += 5;
+  doc.text(denomLines, margin + 4, yM);
+  yM += denomLines.length * 4.0 + 1.2;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.0);
@@ -136,13 +166,13 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   yM += sedeLegLines.length * 3.5 + 0.8;
   doc.text(sedeOpLines, margin + 4, yM);
   yM += sedeOpLines.length * 3.5 + 0.8;
-  doc.text(sanitizeWinAnsi(`Codice Fiscale / Partita IVA: ${info.codiceFiscale}`), margin + 4, yM);
+  doc.text(sanitizeWinAnsi(`Codice Fiscale / Partita IVA: ${info.codiceFiscale}`), margin + 4, yM, { maxWidth: boxInnerW });
   yM += 4.2;
-  doc.text(sanitizeWinAnsi(`Telefono: ${info.centraleTel}`), margin + 4, yM);
+  doc.text(sanitizeWinAnsi(`Telefono: ${info.centraleTel}`), margin + 4, yM, { maxWidth: boxInnerW });
   yM += 4.2;
-  doc.text(sanitizeWinAnsi(`Email: ${info.email}`), margin + 4, yM, { maxWidth: boxInnerW });
-  yM += 4.2;
-  doc.text(sanitizeWinAnsi(`PEC: ${info.pec}`), margin + 4, yM, { maxWidth: boxInnerW });
+  doc.text(mittEmailLines, margin + 4, yM);
+  yM += mittEmailLines.length * 3.6 + 0.8;
+  doc.text(mittPecLines, margin + 4, yM);
 
   // Box Destinatario (Debitore / Ente Intestatario)
   const colRightX = margin + colW + 6;
@@ -211,11 +241,31 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
     Array.isArray(nota.metodiPagamentoSelezionati) && nota.metodiPagamentoSelezionati.length > 0
       ? nota.metodiPagamentoSelezionati.map((m) => m.etichetta).filter(Boolean).join(' / ')
       : nota.metodoPagamento || 'Da concordare';
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.0);
   const metodoLines = doc.splitTextToSize(sanitizeWinAnsi(metodiRiepilogoHeader), contentWidth - 112);
+  doc.setFontSize(8.0);
+  const scadenzaLines = doc.splitTextToSize(sanitizeWinAnsi(nota.scadenzaPagamento || 'A vista'), 31);
   const haDatiServizioCollegato = Boolean(
     nota.servizioCollegatoId || nota.kmPercorsiServizio !== undefined || nota.oreImpiegoServizio !== undefined
   );
-  const protoBoxH = Math.max(15, 8 + metodoLines.length * 3.6 + (haDatiServizioCollegato ? 5.5 : 0));
+  const kmStr = nota.kmPercorsiServizio !== undefined ? `${nota.kmPercorsiServizio} KM` : '-';
+  const oreStr = nota.oreImpiegoServizio !== undefined ? `${nota.oreImpiegoServizio} ore` : '-';
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.8);
+  const rifServizioLines = haDatiServizioCollegato
+    ? doc.splitTextToSize(
+        sanitizeWinAnsi(
+          `Servizio Collegato: ${nota.codiceServizioRiferimento || nota.servizioCollegatoId || 'N/D'}   |   KM Percorsi: ${kmStr}   |   Ore Impiego: ${oreStr}`
+        ),
+        contentWidth - 8
+      )
+    : [];
+  const topRowLines = Math.max(1, metodoLines.length, scadenzaLines.length);
+  const protoBoxH = Math.max(
+    15,
+    9.5 + topRowLines * 3.6 + (rifServizioLines.length > 0 ? rifServizioLines.length * 3.5 + 2.2 : 1.5)
+  );
   ensureSpace(protoBoxH + 6);
 
   doc.setFillColor(241, 245, 249);
@@ -232,28 +282,20 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   doc.text('MODALITA DI PAGAMENTO SELEZIONATE', margin + 108, currentY + 5);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.0);
   doc.setTextColor(15, 23, 42);
-  doc.text(sanitizeWinAnsi(nota.numeroProgressivo), margin + 4, currentY + 10.2);
-  doc.text(sanitizeWinAnsi(nota.dataEmissione), margin + 38, currentY + 10.2);
-  doc.text(sanitizeWinAnsi(nota.scadenzaPagamento || 'A vista'), margin + 74, currentY + 10.2);
+  doc.text(sanitizeWinAnsi(nota.numeroProgressivo), margin + 4, currentY + 10.2, { maxWidth: 32 });
+  doc.text(sanitizeWinAnsi(nota.dataEmissione), margin + 38, currentY + 10.2, { maxWidth: 34 });
+  doc.text(scadenzaLines, margin + 74, currentY + 10.2);
   doc.setFontSize(7.0);
   doc.text(metodoLines, margin + 108, currentY + 10.2);
 
-  if (haDatiServizioCollegato) {
-    const rifY = currentY + 10.2 + Math.max(1, metodoLines.length) * 3.5 + 1.2;
+  if (rifServizioLines.length > 0) {
+    const rifY = currentY + 10.2 + topRowLines * 3.6 + 1.4;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.8);
     doc.setTextColor(109, 40, 217);
-    const kmStr = nota.kmPercorsiServizio !== undefined ? `${nota.kmPercorsiServizio} KM` : '-';
-    const oreStr = nota.oreImpiegoServizio !== undefined ? `${nota.oreImpiegoServizio} ore` : '-';
-    doc.text(
-      sanitizeWinAnsi(
-        `Servizio Collegato: ${nota.codiceServizioRiferimento || nota.servizioCollegatoId || 'N/D'}   |   KM Percorsi: ${kmStr}   |   Ore Impiego: ${oreStr}`
-      ),
-      margin + 4,
-      rifY
-    );
+    doc.text(rifServizioLines, margin + 4, rifY);
   }
 
   currentY += protoBoxH + 5;
@@ -262,47 +304,78 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   const voci = Array.isArray(nota.vociDettaglio) ? nota.vociDettaglio : [];
 
   if (voci.length > 0) {
-    // Causale riepilogativa in testata
+    // Causale riepilogativa in testata (imposta font e dimensione ESATTI prima di splitTextToSize)
     if (nota.causale) {
-      const causaleTopLines = doc.splitTextToSize(sanitizeWinAnsi(`Causale Generale: ${nota.causale}`), contentWidth - 8);
-      const cBoxH = causaleTopLines.length * 3.8 + 4;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.4);
+      const causaleTopLines = doc.splitTextToSize(sanitizeWinAnsi(`Causale Generale: ${nota.causale}`), contentWidth - 10);
+      const cBoxH = causaleTopLines.length * 3.9 + 4.8;
       ensureSpace(cBoxH + 14);
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(203, 213, 225);
       doc.roundedRect(margin, currentY, contentWidth, cBoxH, 1.5, 1.5, 'FD');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
+      doc.setFontSize(7.4);
       doc.setTextColor(15, 23, 42);
-      doc.text(causaleTopLines, margin + 4, currentY + 4.5);
-      currentY += cBoxH + 3;
+      doc.text(causaleTopLines, margin + 4, currentY + 4.8);
+      currentY += cBoxH + 3.5;
     }
+
+    // Geometria colonne rigorosamente non sovrapposte (contentWidth = 182mm):
+    // SIGLA: [2.5..20.0] (17.5mm) | DESCRIZIONE: [21.5..97.5] (76mm) | gutter 3.5mm
+    // Q.TA: [101.0..127.0] (26mm, right) | UNIT.: [130.0..153.0] (23mm, right) | TOTALE: [156.0..179.5] (23.5mm, right)
+    const colSiglaX = margin + 2.5;
+    const colSiglaW = 17.5;
+    const colDescX = margin + 21.5;
+    const colDescW = 76;
+    const colQtaRightX = margin + 127;
+    const colQtaW = 26;
+    const colUnitRightX = margin + 153;
+    const colTotRightX = margin + contentWidth - 2.5;
 
     const drawVociHeader = () => {
       doc.setFillColor(29, 26, 96);
-      doc.rect(margin, currentY, contentWidth, 7.5, 'F');
+      doc.rect(margin, currentY, contentWidth, 7.8, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.2);
+      doc.setFontSize(7.1);
       doc.setTextColor(255, 255, 255);
-      doc.text('SIGLA', margin + 3, currentY + 5);
-      doc.text('DESCRIZIONE VOCE / DETTAGLIO SIGLA', margin + 24, currentY + 5);
-      doc.text('Q.TA', margin + 122, currentY + 5, { align: 'right' });
-      doc.text('UNIT. (EUR)', margin + 150, currentY + 5, { align: 'right' });
-      doc.text('TOTALE (EUR)', margin + contentWidth - 3, currentY + 5, { align: 'right' });
-      currentY += 7.5;
+      doc.text('SIGLA', colSiglaX, currentY + 5.2);
+      doc.text('DESCRIZIONE VOCE / DETTAGLIO SIGLA', colDescX, currentY + 5.2);
+      doc.text('Q.TA', colQtaRightX, currentY + 5.2, { align: 'right' });
+      doc.text('UNIT. (EUR)', colUnitRightX, currentY + 5.2, { align: 'right' });
+      doc.text('TOTALE (EUR)', colTotRightX, currentY + 5.2, { align: 'right' });
+      currentY += 7.8;
     };
 
     ensureSpace(16);
     drawVociHeader();
 
     voci.forEach((v, idx) => {
+      const siglaTesto = sanitizeWinAnsi(
+        v.siglaBreve || v.sigla || (v.completamenteEditabile || v.editabile ? 'EDIT' : 'VOCE')
+      );
       const descBase = v.descrizioneVoce || v.descrizione || '';
       const descrCompleta = sanitizeWinAnsi(
         v.descrizioneSigla ? `${descBase} (${v.descrizioneSigla})` : descBase
       );
+      const qtaTesto = sanitizeWinAnsi(
+        `${Number(v.quantita || 0).toFixed(2).replace(/\.00$/, '')} ${v.unitaMisura || v.unita || ''}`.trim()
+      );
+
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(7.1);
+      const siglaLines = doc.splitTextToSize(siglaTesto, colSiglaW);
+
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.2);
-      const descLines = doc.splitTextToSize(descrCompleta, 92);
-      const rowH = Math.max(7.5, descLines.length * 3.8 + 3.2);
+      const descLines = doc.splitTextToSize(descrCompleta, colDescW);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.1);
+      const qtaLines = doc.splitTextToSize(qtaTesto, colQtaW);
+
+      const maxRowLines = Math.max(1, siglaLines.length, descLines.length, qtaLines.length);
+      const rowH = Math.max(8.2, maxRowLines * 3.8 + 3.6);
 
       if (currentY + rowH > safeBottomY) {
         doc.addPage();
@@ -315,29 +388,30 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
       doc.setDrawColor(226, 232, 240);
       doc.rect(margin, currentY, contentWidth, rowH, 'FD');
 
+      const textStartY = currentY + 4.8;
+
       doc.setFont('courier', 'bold');
-      doc.setFontSize(7.2);
+      doc.setFontSize(7.1);
       doc.setTextColor(29, 26, 96);
-      doc.text(sanitizeWinAnsi(v.siglaBreve || v.sigla || (v.completamenteEditabile || v.editabile ? 'EDIT' : 'VOCE')), margin + 3, currentY + 4.8, {
-        maxWidth: 19
-      });
+      doc.text(siglaLines, colSiglaX, textStartY);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.2);
       doc.setTextColor(15, 23, 42);
-      doc.text(descLines, margin + 24, currentY + 4.6);
+      doc.text(descLines, colDescX, textStartY);
 
       doc.setFont('helvetica', 'normal');
-      doc.text(
-        sanitizeWinAnsi(`${Number(v.quantita || 0).toFixed(2).replace(/\.00$/, '')} ${v.unitaMisura || v.unita || ''}`.trim()),
-        margin + 122,
-        currentY + 4.8,
-        { align: 'right' }
-      );
-      doc.text(`${Number(v.prezzoUnitario || 0).toFixed(2)}`, margin + 150, currentY + 4.8, { align: 'right' });
+      doc.setFontSize(7.1);
+      doc.setTextColor(15, 23, 42);
+      doc.text(qtaLines, colQtaRightX, textStartY, { align: 'right' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.text(`${Number(v.prezzoUnitario || 0).toFixed(2)}`, colUnitRightX, textStartY, { align: 'right' });
 
       doc.setFont('helvetica', 'bold');
-      doc.text(`${Number(v.totaleRiga ?? v.subtotale ?? 0).toFixed(2)}`, margin + contentWidth - 3, currentY + 4.8, { align: 'right' });
+      doc.setFontSize(7.2);
+      doc.text(`${Number(v.totaleRiga ?? v.subtotale ?? 0).toFixed(2)}`, colTotRightX, textStartY, { align: 'right' });
 
       currentY += rowH;
     });
@@ -398,7 +472,16 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   // 4b. Subtotale e Scontistica se presente
   const hasSconto = Boolean(nota.scontoImportoCalcolato && nota.scontoImportoCalcolato > 0);
   if (hasSconto || (voci.length > 0 && nota.imponibileLordo !== undefined)) {
-    const scontoBoxH = hasSconto ? 13 : 8;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    const scontoDesc = hasSconto
+      ? sanitizeWinAnsi(
+          nota.scontoDescrizione ||
+            (nota.scontoTipo === 'percentuale' ? `Sconto applicato (${nota.scontoValore || 0}%)` : 'Sconto applicato')
+        )
+      : '';
+    const scontoLines = hasSconto ? doc.splitTextToSize(scontoDesc, contentWidth - 48) : [];
+    const scontoBoxH = hasSconto ? Math.max(13, 8.5 + scontoLines.length * 3.8 + 1.5) : 8.5;
     ensureSpace(scontoBoxH + 16);
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
@@ -408,19 +491,16 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
     doc.setFontSize(7.5);
     doc.setTextColor(71, 85, 105);
     const imponibile = Number(nota.imponibileLordo ?? nota.importoTotale ?? 0);
-    doc.text('Imponibile / Subtotale Lordo:', margin + 6, currentY + 5);
+    doc.text('Imponibile / Subtotale Lordo:', margin + 6, currentY + 5.2);
     doc.setFont('helvetica', 'bold');
-    doc.text(`EUR ${imponibile.toFixed(2)}`, margin + contentWidth - 6, currentY + 5, { align: 'right' });
+    doc.text(`EUR ${imponibile.toFixed(2)}`, margin + contentWidth - 6, currentY + 5.2, { align: 'right' });
 
     if (hasSconto) {
       doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
       doc.setTextColor(185, 28, 28);
-      const scontoDesc = sanitizeWinAnsi(
-        nota.scontoDescrizione ||
-          (nota.scontoTipo === 'percentuale' ? `Sconto applicato (${nota.scontoValore || 0}%)` : 'Sconto applicato')
-      );
-      doc.text(scontoDesc, margin + 6, currentY + 10);
-      doc.text(`- EUR ${Number(nota.scontoImportoCalcolato || 0).toFixed(2)}`, margin + contentWidth - 6, currentY + 10, {
+      doc.text(scontoLines, margin + 6, currentY + 10.2);
+      doc.text(`- EUR ${Number(nota.scontoImportoCalcolato || 0).toFixed(2)}`, margin + contentWidth - 6, currentY + 10.2, {
         align: 'right'
       });
     }
@@ -532,14 +612,14 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   doc.setFontSize(7.0);
   const causaleBonificoLines = mostraCausaleBonifico ? doc.splitTextToSize(causaleBonificoText, contentWidth - 8) : [];
 
-  // Pre-calcola righe wrappate per ciascun metodo selezionato
+  // Pre-calcola righe wrappate con lo STESSO font bold usato in stampa
   const blocchiMetodiRender = righeMetodi.map((r, idx) => {
     const prefisso = righeMetodi.length > 1 ? `${idx + 1}) ` : '> ';
     const rigaTitolo = sanitizeWinAnsi(`${prefisso}${r.etichetta}`);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.4);
     const titoloLines = doc.splitTextToSize(rigaTitolo, contentWidth - 10);
-    doc.setFont('helvetica', 'normal');
+    doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.1);
     const coordLines = r.dettaglioCoord ? doc.splitTextToSize(sanitizeWinAnsi(r.dettaglioCoord), contentWidth - 14) : [];
     return { titoloLines, coordLines };

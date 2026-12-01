@@ -1077,6 +1077,17 @@ const VistaDedicataTabelloneSenzaLogin: React.FC<{
   initialVolontari: any[];
   initialMezzi: MezzoFlotta[];
 }> = ({ initialTurni, initialSedi, initialVolontari, initialMezzi }) => {
+  const lockedSedeId = useMemo(() => {
+    if (typeof window === 'undefined') return undefined;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = (params.get('sede') || params.get('sezione') || '').trim();
+      return raw || undefined;
+    } catch {
+      return undefined;
+    }
+  }, []);
+
   const [turni, setTurni] = useState<TurnoSedeOperativa[]>(() => {
     try {
       const saved = localStorage.getItem('CROCE_ORO_TURNI_SEDI');
@@ -1259,6 +1270,7 @@ const VistaDedicataTabelloneSenzaLogin: React.FC<{
           isAdmin={false}
           isStandalone={true}
           isMonitorMode={true}
+          lockedSedeId={lockedSedeId}
           onAggiornaTurni={handleAggiornaTurniDiretto}
           onRefreshAutomatico={ricaricaDati}
         />

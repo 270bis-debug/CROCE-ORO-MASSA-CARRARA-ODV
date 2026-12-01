@@ -475,6 +475,18 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         updatedAt: BASE_SEED_TS,
       },
       {
+        id: 'sys-contabilita-regola-nd-scadenza-pagamento',
+        macroId: 'contabilita',
+        tipo: 'regola',
+        titolo: 'Note di Debito: Termini di Scadenza Pagamento (Default 7gg o 15 / 30 / 60 / 90gg)',
+        descrizione: 'Ogni volta che viene emessa una Nota di Debito, l\'account emittente ha come scadenza predefinita 7 giorni dalla data di emissione, ma può cambiare il termine scegliendo tra 15, 30, 60 o 90 giorni (oppure impostando una data manuale).',
+        valore: 'Default 7gg • Opzioni: 7 / 15 / 30 / 60 / 90 giorni',
+        attiva: true,
+        predefinita: true,
+        soloAdminOPresidente: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
         id: 'sys-contabilita-regola-cancellazione-nd',
         macroId: 'contabilita',
         tipo: 'regola',

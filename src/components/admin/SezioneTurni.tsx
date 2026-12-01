@@ -40,7 +40,9 @@ import {
   Award,
   Star,
   Sliders,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Monitor,
+  Building2
 } from 'lucide-react';
 import { TurnoSedeOperativa, SedeAssociativaCompleta, RuoloTurno, CandidaturaTurno, MezzoFlotta, PropostaScambioTurno } from '../../types/adminTypes';
 import { MEZZI_FLOTTA_INIZIALI } from '../../data/adminMockData';
@@ -143,10 +145,11 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
     window.addEventListener('croceoro_mansioni_updated', syncMansioni);
     return () => window.removeEventListener('croceoro_mansioni_updated', syncMansioni);
   }, []);
-  const [vistaSottosezione, setVistaSottosezione] = useState<'calendario' | 'candidature' | 'tipi_turno' | 'strumenti'>(() => {
+  const [vistaSottosezione, setVistaSottosezione] = useState<'calendario' | 'candidature' | 'tipi_turno' | 'strumenti' | 'link_monitor'>(() => {
     if (!allowedSubtabs || allowedSubtabs.includes('calendario')) return 'calendario';
     if (allowedSubtabs.includes('candidature')) return 'candidature';
     if (allowedSubtabs.includes('tipi_turno')) return 'tipi_turno';
+    if (allowedSubtabs.includes('link_monitor')) return 'link_monitor';
     return 'calendario';
   });
   // Filtri
@@ -454,8 +457,47 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
 
   // Modale Tabellone Settimanale Completo
   const [mostraTabelloneSettimanaleModal, setMostraTabelloneSettimanaleModal] = useState(false);
-  const [linkCopiato, setLinkCopiato] = useState(false);
+  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
   const [inviandoPromemoria, setInviandoPromemoria] = useState(false);
+
+  const copiaLinkMonitor = (key: string, url: string, etichetta?: string) => {
+    const marcaCopiato = () => {
+      setCopiedLinkKey(key);
+      if (etichetta) {
+        mostraAvviso(`🔗 Link copiato negli appunti: ${etichetta}`);
+      }
+      setTimeout(() => {
+        setCopiedLinkKey((curr) => (curr === key ? null : curr));
+      }, 3000);
+    };
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(marcaCopiato).catch(() => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = url;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          marcaCopiato();
+        } catch {}
+      });
+    } else if (typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        marcaCopiato();
+      } catch {}
+    }
+  };
 
   const handleInviaPromemoriaDomani = async () => {
     setInviandoPromemoria(true);
@@ -478,9 +520,12 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
     }
   };
 
-  const urlTabelloneSenzaLogin = typeof window !== 'undefined'
-    ? `${window.location.origin}/?view=monitor-turni`
-    : 'https://croce-oro-massa-carrarra.vercel.app/?view=monitor-turni';
+  const baseOriginMonitor = typeof window !== 'undefined'
+    ? window.location.origin
+    : 'https://croce-oro-massa-carrarra.vercel.app';
+  const urlTabelloneSenzaLogin = `${baseOriginMonitor}/?view=monitor-turni`;
+  const buildUrlTabelloneSezione = (sedeId: string) =>
+    `${baseOriginMonitor}/?view=monitor-turni&sede=${encodeURIComponent(sedeId)}`;
 
   // Helper opzioni giorni della settimana
   const GIORNI_SETTIMANA = [
@@ -1755,7 +1800,7 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
       </div>
 
       {/* Navigazione Sottosezioni Database Calendario Turni */}
-      <div className={`grid grid-cols-2 ${puoGestireStrumentiTurni ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-1.5 sm:gap-2 pb-1`}>
+      <div className={`grid grid-cols-2 ${puoGestireStrumentiTurni ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-1.5 sm:gap-2 pb-1`}>
         {canShowSubtab('calendario') && (
           <button
             type="button"
@@ -1810,6 +1855,20 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
             <span className="break-words">4. {getTitoloSottosezione('turni', 'strumenti', 'Strumenti', nomiSubCustom)}</span>
           </button>
         )}
+        {canShowSubtab('link_monitor') && (
+          <button
+            type="button"
+            onClick={() => setVistaSottosezione('link_monitor')}
+            className={`w-full min-w-0 px-2.5 sm:px-3 py-2 rounded-xl border text-[10px] sm:text-xs font-black uppercase leading-tight transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5 ${
+              vistaSottosezione === 'link_monitor'
+                ? 'bg-cyan-500 text-slate-950 border-cyan-300 shadow-md shadow-cyan-500/20'
+                : 'bg-cyan-950/80 hover:bg-cyan-900/80 border-cyan-500/40 text-cyan-200'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5 shrink-0" />
+            <span className="break-words">5. {getTitoloSottosezione('turni', 'link_monitor', 'Link Monitor & Tabelloni Sezioni', nomiSubCustom)}</span>
+          </button>
+        )}
       </div>
 
       {/* Alert Notifica */}
@@ -1838,6 +1897,189 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
         />
       )}
 
+      {/* SOTTOSEZIONE 5: LINK MONITOR & TABELLONI SEZIONI (SENZA LOGIN OBBLIGATORIO) */}
+      {vistaSottosezione === 'link_monitor' && canShowSubtab('link_monitor') && (
+        <div className="space-y-5">
+          {/* BOX 1: LINK DIRETTO MODALITÀ MONITOR GENERALE (TUTTE LE SEZIONI) */}
+          <div className="bg-gradient-to-r from-slate-900 via-indigo-950/70 to-slate-900 p-4 sm:p-5 rounded-3xl border-2 border-indigo-500/60 shadow-xl space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/40 flex items-center justify-center shrink-0">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-indigo-950 text-indigo-300 border border-indigo-700/60">
+                      Tutte le Sezioni • Generale
+                    </span>
+                    <span className="text-sm font-bold text-white">
+                      Link Diretto Modalità Monitor (Senza Login Obbligatorio)
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Link dedicato per monitor di postazione e schermi TV: visualizza tutti i turni pubblicati di ogni sezione in Modalità Monitor (senza login, con scroll automatico e aggiornamento live).
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => copiaLinkMonitor('generale', urlTabelloneSenzaLogin, 'Modalità Monitor Generale')}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+                >
+                  {copiedLinkKey === 'generale' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedLinkKey === 'generale' ? 'Link Copiato!' : 'Copia Link'}</span>
+                </button>
+
+                <a
+                  href={urlTabelloneSenzaLogin}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 border border-slate-700 transition-all"
+                  title="Apri la Modalità Monitor Generale in una nuova scheda"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Apri Monitor</span>
+                </a>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 bg-slate-950/90 p-2.5 rounded-xl border border-slate-800 font-mono text-xs text-indigo-300">
+              <span className="text-slate-500 select-none text-[10px] uppercase font-bold shrink-0">URL:</span>
+              <input
+                type="text"
+                readOnly
+                value={urlTabelloneSenzaLogin}
+                className="bg-transparent border-none text-xs text-indigo-200 font-mono flex-1 focus:outline-none select-all truncate"
+              />
+            </div>
+            <p className="text-[10.5px] text-amber-400/90 italic">
+              🔒 Riservatezza: Questo link non è visibile nella schermata dei volontari né nei menu pubblici. È consultabile per monitor di postazione o condivisione interna ai responsabili di sede.
+            </p>
+          </div>
+
+          {/* BOX 2: LINK DIRETTI TABELLONE TURNI PER OGNI SINGOLA SEZIONE */}
+          <div className="bg-slate-900/90 p-4 sm:p-5 rounded-3xl border border-cyan-500/40 shadow-xl space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-cyan-500/15 text-cyan-300 border border-cyan-500/40 flex items-center justify-center shrink-0">
+                  <Monitor className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-sm sm:text-base font-black text-white uppercase tracking-wide">
+                    Link Diretti Tabellone Turni per Singola Sezione (Senza Login Obbligatorio)
+                  </h4>
+                  <p className="text-xs text-slate-400">
+                    Ogni link apre direttamente il tabellone turni settimanale filtrato esclusivamente su quella sezione, ideale per monitor TV di sede o condivisione con i responsabili locali.
+                  </p>
+                </div>
+              </div>
+              <span className="px-3 py-1 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 text-xs font-black uppercase self-start sm:self-center shrink-0">
+                {sedi.length} {sedi.length === 1 ? 'Sezione' : 'Sezioni'}
+              </span>
+            </div>
+
+            {sedi.length === 0 ? (
+              <div className="bg-slate-950 p-8 rounded-2xl border border-slate-800 text-center space-y-1.5">
+                <Building2 className="w-8 h-8 text-slate-600 mx-auto" />
+                <div className="text-sm font-bold text-slate-300">Nessuna sezione configurata</div>
+                <p className="text-xs text-slate-500">Aggiungi almeno una sede/sezione nel database Sedi per generare i link dedicati.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                {sedi.map((sede) => {
+                  const urlSezione = buildUrlTabelloneSezione(sede.id);
+                  const copyKey = `sede-${sede.id}`;
+                  const isCopied = copiedLinkKey === copyKey;
+                  const turniSedeCount = turni.filter(
+                    (t) => t.sedeId === sede.id || (t.sedeNome && t.sedeNome.toLowerCase() === sede.nome.toLowerCase())
+                  ).length;
+
+                  return (
+                    <div
+                      key={sede.id}
+                      className="bg-slate-950/90 p-4 rounded-2xl border border-slate-800 hover:border-cyan-500/50 transition-all space-y-3 flex flex-col justify-between"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Building2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                              <h5 className="text-sm font-black text-white truncate">{sede.nome}</h5>
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap mt-1 text-[11px] text-slate-400">
+                              {sede.tipologia && (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-cyan-300 font-bold text-[10px]">
+                                  {sede.tipologia}
+                                </span>
+                              )}
+                              {sede.comune && (
+                                <span className="flex items-center gap-1">
+                                  <MapPin className="w-3 h-3 text-slate-500" />
+                                  <span>{sede.comune}{sede.provincia ? ` (${sede.provincia})` : ''}</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col items-end gap-1 shrink-0 text-[10px] font-mono">
+                            <span className="px-2 py-0.5 rounded-md bg-indigo-950/80 border border-indigo-700/50 text-indigo-300 font-bold">
+                              {turniSedeCount} turn{turniSedeCount === 1 ? 'o' : 'i'}
+                            </span>
+                            {sede.mezziAssegnati && sede.mezziAssegnati.length > 0 && (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-700/40 text-amber-300 font-bold">
+                                🚑 {sede.mezziAssegnati.length} mezz{sede.mezziAssegnati.length === 1 ? 'o' : 'i'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800 font-mono text-[11px] text-cyan-200">
+                          <span className="text-slate-500 select-none text-[10px] uppercase font-bold shrink-0">URL:</span>
+                          <input
+                            type="text"
+                            readOnly
+                            value={urlSezione}
+                            className="bg-transparent border-none text-[11px] text-cyan-200 font-mono flex-1 focus:outline-none select-all truncate"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => copiaLinkMonitor(copyKey, urlSezione, sede.nome)}
+                          className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer ${
+                            isCopied
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-cyan-600 hover:bg-cyan-500 text-slate-950'
+                          }`}
+                        >
+                          {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{isCopied ? 'Link Copiato!' : 'Copia Link'}</span>
+                        </button>
+
+                        <a
+                          href={urlSezione}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 border border-slate-700 transition-all"
+                          title={`Apri il tabellone turni di ${sede.nome} in una nuova scheda`}
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>Apri Tabellone</span>
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* SOTTOSEZIONE 2: GESTIONE CANDIDATURE E SCAMBI (VISTA DEDICATA) */}
       {vistaSottosezione === 'candidature' &&
         canShowSubtab('candidature') &&
@@ -1855,6 +2097,7 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
       {/* PROPOSTE CESSIONE / SCAMBIO TURNO IN ATTESA APPROVAZIONE RESPONSABILE */}
       {vistaSottosezione !== 'tipi_turno' &&
         vistaSottosezione !== 'strumenti' &&
+        vistaSottosezione !== 'link_monitor' &&
         canShowSubtab('candidature') &&
         proposteScambioInAttesaResponsabile.length > 0 && (
         <div className="bg-gradient-to-r from-violet-950/90 via-slate-900 to-violet-950/90 p-4 rounded-3xl border-2 border-violet-500 shadow-xl space-y-3">
@@ -1927,75 +2170,8 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
         </div>
       )}
 
-      {/* BOX ESCLUSIVO AMMINISTRATORE: LINK DIRETTO AL TABELLONE TURNI SENZA LOGIN */}
-      {vistaSottosezione === 'calendario' && (
-      <div className="bg-gradient-to-r from-slate-900 via-indigo-950/70 to-slate-900 p-4 sm:p-5 rounded-3xl border-2 border-indigo-500/60 shadow-xl space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/40 flex items-center justify-center shrink-0">
-              <Lock className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-indigo-950 text-indigo-300 border border-indigo-700/60">
-                  Riservato Amministratore
-                </span>
-                <span className="text-sm font-bold text-white">
-                  Link Diretto Modalità Monitor (Senza Login Obbligatorio)
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Link dedicato per monitor di postazione e schermi TV: visualizza tutti i turni pubblicati di ogni sezione in Modalità Monitor (senza login, con scroll automatico e pulizia cache ogni 60s).
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                  navigator.clipboard.writeText(urlTabelloneSenzaLogin);
-                  setLinkCopiato(true);
-                  setTimeout(() => setLinkCopiato(false), 3000);
-                }
-              }}
-              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
-            >
-              {linkCopiato ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{linkCopiato ? 'Link Copiato!' : 'Copia Link'}</span>
-            </button>
-
-            <a
-              href={urlTabelloneSenzaLogin}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 border border-slate-700 transition-all"
-              title="Apri la Modalità Monitor in una nuova scheda"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Apri Monitor</span>
-            </a>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 bg-slate-950/90 p-2.5 rounded-xl border border-slate-800 font-mono text-xs text-indigo-300">
-          <span className="text-slate-500 select-none text-[10px] uppercase font-bold shrink-0">URL:</span>
-          <input
-            type="text"
-            readOnly
-            value={urlTabelloneSenzaLogin}
-            className="bg-transparent border-none text-xs text-indigo-200 font-mono flex-1 focus:outline-none select-all truncate"
-          />
-        </div>
-        <p className="text-[10.5px] text-amber-400/90 italic">
-          🔒 Riservatezza: Questo link non è visibile nella schermata dei volontari né nei menu pubblici. È consultabile solo dall'amministratore per monitor di postazione o condivisione interna ai responsabili di sede.
-        </p>
-      </div>
-      )}
-
       {/* BANNER NOTIFICA CANDIDATURE VOLONTARI IN ATTESA DI APPROVAZIONE */}
-      {vistaSottosezione !== 'tipi_turno' && vistaSottosezione !== 'strumenti' && canShowSubtab('candidature') && tutteCandidatureInAttesa.length > 0 && (
+      {vistaSottosezione !== 'tipi_turno' && vistaSottosezione !== 'strumenti' && vistaSottosezione !== 'link_monitor' && canShowSubtab('candidature') && tutteCandidatureInAttesa.length > 0 && (
         <div className="bg-gradient-to-r from-amber-950/90 via-slate-900 to-amber-950/90 p-4 rounded-3xl border-2 border-amber-500 shadow-xl space-y-3 animate-in fade-in">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3">

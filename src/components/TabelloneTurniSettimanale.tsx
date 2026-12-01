@@ -31,7 +31,9 @@ import {
   AlertCircle,
   Monitor,
   UserMinus,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { TurnoSedeOperativa, SedeAssociativaCompleta, MezzoFlotta, RuoloTurno, CandidaturaTurno, PropostaScambioTurno } from '../types/adminTypes';
 import { Volontario } from './DatabaseVolontariModal';
@@ -66,6 +68,7 @@ interface TabelloneTurniSettimanaleProps {
   isAdmin?: boolean;
   isStandalone?: boolean;
   isMonitorMode?: boolean;
+  lockedSedeId?: string;
   onChiudi?: () => void;
   onModificaTurno?: (turno: TurnoSedeOperativa) => void;
   onNuovoTurno?: (sedeId?: string, data?: string) => void;
@@ -102,6 +105,7 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
   isAdmin = false,
   isStandalone = false,
   isMonitorMode = false,
+  lockedSedeId,
   onChiudi,
   onModificaTurno,
   onNuovoTurno,
@@ -111,9 +115,23 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
   onRefreshAutomatico,
   onNotificaRadio
 }) => {
+  // Se è attivo un link dedicato a una singola sezione (?sede=...), risolviamo la sede bloccata
+  const sedeBloccata = useMemo(() => {
+    if (!lockedSedeId) return null;
+    const raw = lockedSedeId.trim();
+    if (!raw) return null;
+    const rawLow = raw.toLowerCase();
+    return (
+      sedi.find((s) => s.id === raw || s.id.toLowerCase() === rawLow) ||
+      sedi.find((s) => (s.codice || '').toLowerCase() === rawLow) ||
+      sedi.find((s) => s.nome.toLowerCase() === rawLow) ||
+      null
+    );
+  }, [sedi, lockedSedeId]);
+
   // Data di riferimento per i 7 giorni visualizzati (default oggi in Italia)
   const [dataRiferimentoStr, setDataRiferimentoStr] = useState<string>(() => formatISODateItaly());
-  const [filtroSedeId, setFiltroSedeId] = useState<string>('tutte');
+  const [filtroSedeId, setFiltroSedeId] = useState<string>(() => lockedSedeId?.trim() || 'tutte');
   const [filtroSoloMieiTurni, setFiltroSoloMieiTurni] = useState<boolean>(false);
   const [filtroFascia, setFiltroFascia] = useState<string>('tutte');
   const [ricercaVolontario, setRicercaVolontario] = useState<string>('');
@@ -171,8 +189,12 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
   }, [volontari]);
 
   // Sedi autorizzate per la visualizzazione dei tabelloni turni:
-  // In Modalità Monitor mostra SEMPRE tutte le sezioni e tutti i turni pubblicati senza esclusioni.
+  // Se è attivo un link dedicato per sezione (lockedSedeId), blocca rigidamente su quella singola sezione.
+  // Altrimenti in Modalità Monitor generale mostra SEMPRE tutte le sezioni e tutti i turni pubblicati.
   const sediAutorizzate = useMemo(() => {
+    if (lockedSedeId) {
+      return sedeBloccata ? [sedeBloccata] : [];
+    }
     if (isMonitorMode || isOperatoreCentraleOAdmin) return sedi;
     if (!volontarioAttivo) return sedi;
 
@@ -181,17 +203,31 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
       if (permesse.length > 0) return permesse;
     }
     return sedi;
-  }, [sedi, volontarioAttivo, isOperatoreCentraleOAdmin, isMonitorMode]);
+  }, [sedi, volontarioAttivo, isOperatoreCentraleOAdmin, isMonitorMode, lockedSedeId, sedeBloccata]);
 
-  // Se la sede selezionata non è più tra quelle autorizzate, seleziona la prima autorizzata
+  // Mantiene filtroSedeId sincronizzato con la sede bloccata dal link dedicato
   useEffect(() => {
+    if (lockedSedeId) {
+      const targetId = sedeBloccata?.id || lockedSedeId.trim();
+      if (targetId && filtroSedeId !== targetId) {
+        setFiltroSedeId(targetId);
+      }
+      return;
+    }
     if (filtroSedeId !== 'tutte' && sediAutorizzate.length > 0) {
       const esiste = sediAutorizzate.some((s) => s.id === filtroSedeId);
       if (!esiste) {
         setFiltroSedeId(sediAutorizzate[0].id);
       }
     }
-  }, [sediAutorizzate, filtroSedeId]);
+  }, [sediAutorizzate, filtroSedeId, lockedSedeId, sedeBloccata?.id]);
+
+  // Aggiorna il titolo scheda browser per i link dedicati per sezione (utile su TV / monitor di sede)
+  useEffect(() => {
+    if (isStandalone && sedeBloccata && typeof document !== 'undefined') {
+      document.title = `Tabellone Turni — ${sedeBloccata.nome} | Croce Oro`;
+    }
+  }, [isStandalone, sedeBloccata]);
 
   // ---------------------------------------------------------------------------
   // GESTIONE CANDIDATURA AUTONOMA VOLONTARIO & APPROVAZIONE CENTRALE
@@ -757,6 +793,59 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
   const boardScrollRef = useRef<HTMLDivElement | null>(null);
   const userInteractUntilRef = useRef<number>(0);
 
+  // Gestione visibilità barra controlli/filtri in Modalità Monitor:
+  // - Su monitor dedicato a singola sezione (lockedSedeId): la barra non figura mai.
+  // - Su monitor "Tutte le Sezioni • Generale" (isMonitorMode && !lockedSedeId):
+  //   compare inizialmente, poi si riduce automaticamente lasciando il pulsante compatto "ESPANDI".
+  const isMonitorSezioneDedicata = isMonitorMode && Boolean(lockedSedeId);
+  const isMonitorGenerale = isMonitorMode && !lockedSedeId;
+  const [controlliMonitorEspansi, setControlliMonitorEspansi] = useState<boolean>(true);
+  const autoCollapseControlliRef = useRef<number | null>(null);
+
+  const programmaRiduzioneControlliMonitor = (delayMs: number = 6000) => {
+    if (autoCollapseControlliRef.current !== null) {
+      window.clearTimeout(autoCollapseControlliRef.current);
+      autoCollapseControlliRef.current = null;
+    }
+    if (!isMonitorGenerale) return;
+    autoCollapseControlliRef.current = window.setTimeout(() => {
+      setControlliMonitorEspansi(false);
+      autoCollapseControlliRef.current = null;
+    }, delayMs);
+  };
+
+  const handleEspandiControlliMonitor = () => {
+    setControlliMonitorEspansi(true);
+    programmaRiduzioneControlliMonitor(10000);
+  };
+
+  const handleRiduciControlliMonitor = () => {
+    if (autoCollapseControlliRef.current !== null) {
+      window.clearTimeout(autoCollapseControlliRef.current);
+      autoCollapseControlliRef.current = null;
+    }
+    setControlliMonitorEspansi(false);
+  };
+
+  useEffect(() => {
+    if (!isMonitorGenerale) {
+      setControlliMonitorEspansi(true);
+      if (autoCollapseControlliRef.current !== null) {
+        window.clearTimeout(autoCollapseControlliRef.current);
+        autoCollapseControlliRef.current = null;
+      }
+      return;
+    }
+    setControlliMonitorEspansi(true);
+    programmaRiduzioneControlliMonitor(6000);
+    return () => {
+      if (autoCollapseControlliRef.current !== null) {
+        window.clearTimeout(autoCollapseControlliRef.current);
+        autoCollapseControlliRef.current = null;
+      }
+    };
+  }, [isMonitorGenerale]);
+
   const pulisciCacheESincronizza = () => {
     setUltimoAggiornamento(formatTimeItaly());
     // Pulizia automatica cache browser/SW senza perdere la sincronizzazione né ricaricare la pagina
@@ -860,8 +949,16 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
         if (!sedeConsentita) return false;
       }
 
-      // Filtro sede
-      if (filtroSedeId !== 'tutte' && t.sedeId !== filtroSedeId) return false;
+      // Filtro sede (se il link è dedicato a una sezione specifica, filtra rigidamente su quella sede)
+      if (lockedSedeId) {
+        const targetId = sedeBloccata?.id || lockedSedeId.trim();
+        const targetLow = targetId.toLowerCase();
+        const matchById = t.sedeId === targetId || (t.sedeId || '').toLowerCase() === targetLow;
+        const matchByNome = Boolean(sedeBloccata && (t.sedeNome || '').toLowerCase() === sedeBloccata.nome.toLowerCase());
+        if (!matchById && !matchByNome) return false;
+      } else if (filtroSedeId !== 'tutte' && t.sedeId !== filtroSedeId) {
+        return false;
+      }
 
       // Filtro fascia oraria
       if (filtroFascia !== 'tutte' && !t.fasciaOraria.toLowerCase().includes(filtroFascia.toLowerCase())) {
@@ -896,7 +993,7 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
 
       return true;
     });
-  }, [turni, primoGiornoStr, ultimoGiornoStr, filtroSedeId, filtroFascia, filtroSoloMieiTurni, volontarioLoggatoNome, ricercaVolontario, isOperatoreCentraleOAdmin, isMonitorMode, volontarioAttivo, sediAutorizzate, tipiTurno]);
+  }, [turni, primoGiornoStr, ultimoGiornoStr, filtroSedeId, filtroFascia, filtroSoloMieiTurni, volontarioLoggatoNome, ricercaVolontario, isOperatoreCentraleOAdmin, isMonitorMode, volontarioAttivo, sediAutorizzate, tipiTurno, lockedSedeId, sedeBloccata]);
 
   // Raggruppa i turni per giorno
   const turniPerGiorno = useMemo(() => {
@@ -1067,7 +1164,13 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
                   <span>Accesso Diretto H24</span>
                 </span>
               )}
-              {volontarioAttivo && !isOperatoreCentraleOAdmin && (
+              {lockedSedeId && (
+                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-700/60 flex items-center gap-1">
+                  <Building2 className="w-3 h-3 text-rose-400" />
+                  <span>Tabellone Sezione Dedicata</span>
+                </span>
+              )}
+              {volontarioAttivo && !isOperatoreCentraleOAdmin && !lockedSedeId && (
                 <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-600/50 flex items-center gap-1">
                   <ShieldCheck className="w-3 h-3 text-amber-400" />
                   <span>{sediAutorizzate.length} Sezion{sediAutorizzate.length === 1 ? 'e' : 'i'} autorizzat{sediAutorizzate.length === 1 ? 'a' : 'e'} da Centrale</span>
@@ -1075,10 +1178,12 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
               )}
             </div>
             <h2 className="text-lg sm:text-xl font-black text-white uppercase tracking-wide flex items-center gap-2 mt-0.5">
-              <span>Tabellone Turni per Sezione Territoriale</span>
+              <span>{sedeBloccata ? `Tabellone Turni — ${sedeBloccata.nome}` : 'Tabellone Turni per Sezione Territoriale'}</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Visualizzazione equipaggi, autisti, soccorritori e mezzi operativi assegnati per ciascuna sede della Croce Oro.
+              {sedeBloccata
+                ? `Visualizzazione equipaggi, autisti, soccorritori e mezzi operativi assegnati per ${sedeBloccata.nome}${sedeBloccata.comune ? ` (${sedeBloccata.comune})` : ''}.`
+                : 'Visualizzazione equipaggi, autisti, soccorritori e mezzi operativi assegnati per ciascuna sede della Croce Oro.'}
             </p>
           </div>
         </div>
@@ -1172,8 +1277,32 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
 
       {/* ------------------------------------------------------------- */}
       {/* BARRA CONTROLLI: SEZIONE (TUTTE VISIBILI), SETTIMANA, FILTRI  */}
+      {/* Nascosta sui monitor dedicati di singola sezione; auto-ridotta */}
+      {/* a pulsante compatto "ESPANDI" su Monitor Tutte le Sezioni.    */}
       {/* ------------------------------------------------------------- */}
-      <div className="bg-slate-900/70 p-2.5 sm:p-3.5 rounded-2xl border border-slate-800 space-y-2.5">
+      {!isMonitorSezioneDedicata && (
+        isMonitorGenerale && !controlliMonitorEspansi ? (
+          <div className="flex items-center justify-start">
+            <button
+              type="button"
+              onClick={handleEspandiControlliMonitor}
+              className="group inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/90 hover:bg-indigo-950/90 border border-indigo-500/50 hover:border-indigo-400 text-indigo-100 hover:text-white shadow-lg shadow-indigo-950/40 transition-all cursor-pointer active:scale-95"
+              title="Espandi selezione sezioni, settimana e filtri"
+            >
+              <Maximize2
+                className="w-4 h-4 text-cyan-300 group-hover:text-cyan-200 transition-colors shrink-0"
+                strokeWidth={2.5}
+              />
+              <span className="text-xs font-black uppercase tracking-wider">ESPANDI</span>
+            </button>
+          </div>
+        ) : (
+      <div
+        className="bg-slate-900/70 p-2.5 sm:p-3.5 rounded-2xl border border-slate-800 space-y-2.5"
+        onMouseMove={isMonitorGenerale ? () => programmaRiduzioneControlliMonitor(8000) : undefined}
+        onClick={isMonitorGenerale ? () => programmaRiduzioneControlliMonitor(8000) : undefined}
+        onKeyDown={isMonitorGenerale ? () => programmaRiduzioneControlliMonitor(8000) : undefined}
+      >
         
         {/* RIGA 1: SELETTORE SEZIONI TERRITORIALI (A CAPO AUTOMATICO, NESSUNA SEZIONE FUORI SCHERMO) */}
         <div className="flex flex-col gap-2">
@@ -1183,78 +1312,106 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
               <span>Sezione:</span>
             </label>
 
-            {/* Navigatore Settimana compatto */}
-            <div className="flex items-center justify-between sm:justify-end gap-1.5 bg-slate-950 px-2.5 py-1 rounded-xl border border-slate-800 shrink-0">
-              <button
-                type="button"
-                onClick={() => navigaSettimana(-1)}
-                className="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 transition-colors cursor-pointer"
-                title="Settimana precedente"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {/* Navigatore Settimana compatto */}
+              <div className="flex items-center justify-between sm:justify-end gap-1.5 bg-slate-950 px-2.5 py-1 rounded-xl border border-slate-800 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => navigaSettimana(-1)}
+                  className="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 transition-colors cursor-pointer"
+                  title="Settimana precedente"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
 
-              <div className="text-center px-1.5">
-                <span className="text-[11px] font-black text-indigo-300 block leading-tight">
-                  {giorniSettimana[0].dataObj.toLocaleDateString('it-IT', { day: '2-digit', month: 'short', timeZone: 'Europe/Rome' })} — {giorniSettimana[6].dataObj.toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Europe/Rome' })}
-                </span>
-                <span className="text-[9.5px] text-slate-400 font-mono">
-                  {primoGiornoStr} al {ultimoGiornoStr}
-                </span>
+                <div className="text-center px-1.5">
+                  <span className="text-[11px] font-black text-indigo-300 block leading-tight">
+                    {giorniSettimana[0].dataObj.toLocaleDateString('it-IT', { day: '2-digit', month: 'short', timeZone: 'Europe/Rome' })} — {giorniSettimana[6].dataObj.toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Europe/Rome' })}
+                  </span>
+                  <span className="text-[9.5px] text-slate-400 font-mono">
+                    {primoGiornoStr} al {ultimoGiornoStr}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => navigaSettimana(1)}
+                  className="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 transition-colors cursor-pointer"
+                  title="Settimana successiva"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={vaiAOggi}
+                  className="px-2 py-0.5 rounded-lg bg-indigo-900/70 hover:bg-indigo-800 text-indigo-200 text-[10.5px] font-bold border border-indigo-700/50 cursor-pointer ml-0.5"
+                >
+                  Oggi
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => navigaSettimana(1)}
-                className="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 transition-colors cursor-pointer"
-                title="Settimana successiva"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={vaiAOggi}
-                className="px-2 py-0.5 rounded-lg bg-indigo-900/70 hover:bg-indigo-800 text-indigo-200 text-[10.5px] font-bold border border-indigo-700/50 cursor-pointer ml-0.5"
-              >
-                Oggi
-              </button>
+              {isMonitorGenerale && (
+                <button
+                  type="button"
+                  onClick={handleRiduciControlliMonitor}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 text-[10.5px] font-bold uppercase tracking-wide transition-colors cursor-pointer shrink-0"
+                  title="Riduci riquadro controlli"
+                >
+                  <Minimize2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span>Riduci</span>
+                </button>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 w-full">
-            {sediAutorizzate.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setFiltroSedeId('tutte')}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
-                  filtroSedeId === 'tutte'
-                    ? 'bg-rose-600 text-white shadow-md shadow-rose-900/40'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
-                }`}
-              >
-                {isMonitorMode ? `Tutte le Sezioni (${sediAutorizzate.length})` : `Tutte le Sedi Autorizzate (${sediAutorizzate.length})`}
-              </button>
-            )}
-            {sediAutorizzate.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setFiltroSedeId(s.id)}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                  filtroSedeId === s.id
-                    ? 'bg-rose-600 text-white shadow-md shadow-rose-900/40'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
-                }`}
-              >
-                <span>{s.nome}</span>
-                {s.mezziAssegnati.length > 0 && (
+            {lockedSedeId ? (
+              <div className="px-3 py-1 rounded-xl text-[11px] font-black bg-rose-600 text-white shadow-md shadow-rose-900/40 flex items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{sedeBloccata ? sedeBloccata.nome : `Sezione (${lockedSedeId})`}</span>
+                {sedeBloccata && sedeBloccata.mezziAssegnati.length > 0 && (
                   <span className="text-[9.5px] px-1.5 py-0.2 rounded-full bg-slate-950/60 font-mono text-amber-300 shrink-0">
-                    🚑 {s.mezziAssegnati.length}
+                    🚑 {sedeBloccata.mezziAssegnati.length}
                   </span>
                 )}
-              </button>
-            ))}
+              </div>
+            ) : (
+              <>
+                {sediAutorizzate.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setFiltroSedeId('tutte')}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                      filtroSedeId === 'tutte'
+                        ? 'bg-rose-600 text-white shadow-md shadow-rose-900/40'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
+                    }`}
+                  >
+                    {isMonitorMode ? `Tutte le Sezioni (${sediAutorizzate.length})` : `Tutte le Sedi Autorizzate (${sediAutorizzate.length})`}
+                  </button>
+                )}
+                {sediAutorizzate.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setFiltroSedeId(s.id)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                      filtroSedeId === s.id
+                        ? 'bg-rose-600 text-white shadow-md shadow-rose-900/40'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
+                    }`}
+                  >
+                    <span>{s.nome}</span>
+                    {s.mezziAssegnati.length > 0 && (
+                      <span className="text-[9.5px] px-1.5 py-0.2 rounded-full bg-slate-950/60 font-mono text-amber-300 shrink-0">
+                        🚑 {s.mezziAssegnati.length}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </>
+            )}
           </div>
         </div>
 
@@ -1330,6 +1487,8 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
         </div>
 
       </div>
+        )
+      )}
 
       {/* ------------------------------------------------------------- */}
       {/* BANNER AGGIORNAMENTO AUTOMATICO OGNI MINUTO (SENZA INTERFERENZE) */}
