@@ -25,7 +25,7 @@ function parseFirebaseConfigObject(parsed: any): FirebaseAppletConfig | null {
   return { apiKey, projectId, firestoreDatabaseId };
 }
 
-function getFirebaseConfig(): FirebaseAppletConfig {
+export function getFirebaseConfig(): FirebaseAppletConfig {
   if (cachedFirebaseConfig) return cachedFirebaseConfig;
 
   // 1. Caricamento statico tracciato automaticamente dal bundler serverless Vercel (@vercel/nft)

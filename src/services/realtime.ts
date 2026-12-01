@@ -100,7 +100,7 @@ import {
   normalizzaListaTelefoniServizio,
   salvaTelefoniServizio,
 } from '../utils/telefoniServizioStore';
-import { buildPinResetHash } from '../utils/hashReset';
+import { buildPinResetHash, sha256Hex } from '../utils/hashReset';
 import {
   loadRaspberryDisplayConfig,
   saveRaspberryDisplayConfigLocal,
@@ -759,11 +759,11 @@ class RealtimeService {
         }
         const effectiveId = isUsableVolId(parsedId) ? parsedId : id;
         if (effectiveId && parsedId === effectiveId) {
-          if (typeof parsed.pinHash === 'string' && parsed.pinHash.trim().length === 64) {
-            extraHashes.push(parsed.pinHash.trim().toLowerCase());
-          }
           if (typeof parsed.pin === 'string' && /^\d{4}$/.test(parsed.pin.trim())) {
             extraHashes.push(buildPinResetHash(effectiveId, parsed.pin.trim()));
+          }
+          if (typeof parsed.pinHash === 'string' && parsed.pinHash.trim().length === 64) {
+            extraHashes.push(parsed.pinHash.trim().toLowerCase());
           }
         }
         if (!nome) {
@@ -781,9 +781,18 @@ class RealtimeService {
       } catch {}
     };
 
-    // 2. Sessione Volontario attivo o Operatore di Centrale loggato via PIN (es. da smartphone senza Google Auth)
-    readSessionObj('CROCE_ORO_VOLONTARIO_LOGGATO');
-    readSessionObj('CROCE_ORO_UTENTE_CENTRALE');
+    // 2. Sessione attiva: se in modalità Centrale/Portale, dai precedenza a CROCE_ORO_UTENTE_CENTRALE
+    let profiloScelto = '';
+    try {
+      profiloScelto = String(localStorage.getItem('CROCE_ORO_PROFILO_SCELTO') || '').trim();
+    } catch {}
+    if (profiloScelto === 'admin') {
+      readSessionObj('CROCE_ORO_UTENTE_CENTRALE');
+      readSessionObj('CROCE_ORO_VOLONTARIO_LOGGATO');
+    } else {
+      readSessionObj('CROCE_ORO_VOLONTARIO_LOGGATO');
+      readSessionObj('CROCE_ORO_UTENTE_CENTRALE');
+    }
 
     if (!id) {
       try {
@@ -5101,8 +5110,8 @@ class RealtimeService {
         if (rawCentrale) {
           const parsed = JSON.parse(rawCentrale);
           const cleanPin = typeof parsed?.pin === 'string' ? parsed.pin.trim() : '';
-          if (parsed?.isAdmin && /^\d{4,16}$/.test(cleanPin)) {
-            const adminHash = buildPinResetHash('vol-admin', cleanPin);
+          if (parsed?.isAdmin && cleanPin.length >= 4 && cleanPin.length <= 16) {
+            const adminHash = sha256Hex(`pin:vol-admin:${cleanPin}`);
             if (adminHash) {
               headers['X-Croce-Oro-Admin-Pin-Hash'] = adminHash;
             }
@@ -5191,13 +5200,19 @@ class RealtimeService {
         }
       }
 
+      // Se il server Vercel non ha ancora Postgres collegato, informa chiaramente l'utente
+      const effectiveError =
+        this.pinSyncStorageMode === 'unconfigured'
+          ? 'Su Vercel manca ancora il database Postgres collegato (Vercel → Storage → Create Database → Neon Postgres + Redeploy).'
+          : json?.error;
+
       this.pinSyncActive = false;
       this.recomputeConnectionStatus();
       return {
         active: false,
         storageMode: this.pinSyncStorageMode,
         accessLevel: this.pinSyncAccessLevel,
-        error: json?.error,
+        error: effectiveError,
       };
     } catch (err: any) {
       return {

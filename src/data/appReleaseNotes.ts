@@ -52,6 +52,21 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.1',
+    dataPubblicazione: '2026-12-01',
+    oraPubblicazione: '09:15',
+    updatedAt: 1796112900000,
+    titolo: 'Novità Aggiornamento App v5.7.1 — Fix Riconoscimento PIN su Vercel',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Risolto "PIN non riconosciuto sul server" su Vercel',
+        testo: 'Allineato il calcolo crittografico del PIN tra app e server Vercel, corretto il caricamento della rubrica di verifica su Vercel Serverless e data priorità al profilo Centrale/Dirigente attivo rispetto a eventuali sessioni volontario precedenti.',
+        scopes: ['centrale', 'admin', 'direttivo', 'tesoreria', 'mezzi', 'magazzino', 'turni', 'soci'],
+      },
+    ],
+  },
+  {
     version: '5.7.0',
     dataPubblicazione: '2026-11-30',
     oraPubblicazione: '18:05',

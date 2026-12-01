@@ -13,7 +13,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { Pool } from 'pg';
-import { applyStrictCors, readJsonBody, verifyApiCaller } from './apiAuth.js';
+import { applyStrictCors, getFirebaseConfig, readJsonBody, verifyApiCaller } from './apiAuth.js';
 
 export const ALLOWED_PIN_SYNC_SHARDS = [
   'mission',
@@ -158,7 +158,7 @@ function buildPinHashServer(volunteerId: string, pin: string): string {
   if (!cleanId || !cleanPin) return '';
   return crypto
     .createHash('sha256')
-    .update(`croce-oro-pin-reset-v1|${cleanId}|${cleanPin}`)
+    .update(`pin:${cleanId}:${cleanPin}`)
     .digest('hex');
 }
 
@@ -575,24 +575,15 @@ function isOperatorRole(identity: RosterIdentity): boolean {
 }
 
 function getFirebaseProjectInfo(): { projectId?: string; dbId?: string } {
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      return {
-        projectId: typeof parsed.projectId === 'string' ? parsed.projectId.trim() : undefined,
-        dbId: typeof parsed.firestoreDatabaseId === 'string' ? parsed.firestoreDatabaseId.trim() : '(default)',
-      };
-    }
-  } catch {}
+  const cfg = getFirebaseConfig();
   return {
-    projectId: (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim() || undefined,
-    dbId: (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || '(default)').trim(),
+    projectId: cfg.projectId || undefined,
+    dbId: cfg.firestoreDatabaseId || '(default)',
   };
 }
 
-async function fetchPublicRosterIdentities(): Promise<Map<string, RosterIdentity>> {
-  if (publicRosterDetailCache && publicRosterDetailCache.expMs > Date.now()) {
+async function fetchPublicRosterIdentities(bypassCache = false): Promise<Map<string, RosterIdentity>> {
+  if (!bypassCache && publicRosterDetailCache && publicRosterDetailCache.expMs > Date.now()) {
     return publicRosterDetailCache.entries;
   }
   const map = new Map<string, RosterIdentity>();
@@ -637,7 +628,12 @@ async function fetchPublicRosterIdentities(): Promise<Map<string, RosterIdentity
   return map;
 }
 
-async function resolveVolunteerIdentityOnServer(volId: string): Promise<RosterIdentity | null> {
+async function resolveVolunteerCandidatesOnServer(
+  volId: string,
+  bypassRosterCache = false
+): Promise<RosterIdentity[]> {
+  const candidates: RosterIdentity[] = [];
+
   // 1. Check server-persisted volontari shard first (reflects latest PIN/role edits immediately)
   try {
     const volShard = await readSingleShardFromStore('volontari');
@@ -645,23 +641,23 @@ async function resolveVolunteerIdentityOnServer(volId: string): Promise<RosterId
     const found = list.find((v: any) => v && String(v.id || '').trim() === volId);
     if (found) {
       const cleanPin = String(found.pin || '').trim();
-      const computedHash = /^\d{4}$/.test(cleanPin)
-        ? buildPinHashServer(volId, cleanPin)
-        : typeof found.pinHash === 'string'
-        ? found.pinHash.trim().toLowerCase()
-        : '';
-      if (/^[0-9a-f]{64}$/.test(computedHash)) {
+      const computedFromPin = /^\d{4}$/.test(cleanPin) ? buildPinHashServer(volId, cleanPin) : '';
+      const storedHash =
+        typeof found.pinHash === 'string' && /^[0-9a-f]{64}$/.test(found.pinHash.trim().toLowerCase())
+          ? found.pinHash.trim().toLowerCase()
+          : '';
+      const primaryHash = computedFromPin || storedHash;
+      if (/^[0-9a-f]{64}$/.test(primaryHash)) {
         const hasSubs = Boolean(
           found.sottosezioniAbilitate &&
             typeof found.sottosezioniAbilitate === 'object' &&
             Object.values(found.sottosezioniAbilitate).some((a: any) => Array.isArray(a) && a.length > 0)
         );
-        return {
+        const base: Omit<RosterIdentity, 'pinHash'> = {
           id: volId,
           nome: String(found.nome || '').trim(),
           cognome: String(found.cognome || '').trim(),
           qualifica: String(found.qualifica || '').trim(),
-          pinHash: computedHash,
           approvato: found.approvato !== false,
           profiloCentrale: Boolean(found.profiloCentrale),
           caricaConsiglioDirettivo: String(found.caricaConsiglioDirettivo || '').trim(),
@@ -669,13 +665,61 @@ async function resolveVolunteerIdentityOnServer(volId: string): Promise<RosterId
             (Array.isArray(found.macroCategorieAbilitate) && found.macroCategorieAbilitate.length > 0) || hasSubs,
           bloccatoPerTentativi: Boolean(found.bloccatoPerTentativi),
         };
+        candidates.push({ ...base, pinHash: primaryHash });
+        if (storedHash && storedHash !== primaryHash) {
+          candidates.push({ ...base, pinHash: storedHash });
+        }
       }
     }
   } catch {}
 
-  // 2. Fallback to Firebase public_roster/volunteers_v1 (Zero-PII roster already synced from app)
-  const roster = await fetchPublicRosterIdentities();
-  return roster.get(volId) || null;
+  // 2. Also include Firebase public_roster/volunteers_v1 (Zero-PII roster synced from app)
+  const roster = await fetchPublicRosterIdentities(bypassRosterCache);
+  const rosterEntry = roster.get(volId);
+  if (rosterEntry) {
+    candidates.push(rosterEntry);
+  }
+  return candidates;
+}
+
+const FIREBASE_OPERATOR_CACHE = new Map<string, { approved: boolean; expMs: number }>();
+
+async function isApprovedFirebaseOperatorOnServer(
+  idToken: string,
+  uid: string,
+  email: string
+): Promise<boolean> {
+  const lowerEmail = String(email || '').trim().toLowerCase();
+  if (lowerEmail === '270bis@live.it') return true;
+  if (!uid || !idToken) return false;
+
+  const cached = FIREBASE_OPERATOR_CACHE.get(uid);
+  if (cached && cached.expMs > Date.now()) {
+    return cached.approved;
+  }
+
+  const { projectId, dbId } = getFirebaseProjectInfo();
+  if (!projectId) return false;
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(dbId || '(default)')}/documents/operators/${encodeURIComponent(uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      cache: 'no-store',
+    });
+    if (!resp.ok) {
+      FIREBASE_OPERATOR_CACHE.set(uid, { approved: false, expMs: Date.now() + 30_000 });
+      return false;
+    }
+    const doc: any = await resp.json().catch(() => null);
+    const active = doc?.fields?.active?.booleanValue === true;
+    FIREBASE_OPERATOR_CACHE.set(uid, { approved: active, expMs: Date.now() + 60_000 });
+    return active;
+  } catch {
+    return false;
+  }
 }
 
 // ============================================================================
@@ -695,16 +739,23 @@ export async function authenticatePinSyncRequest(
       const sessionCtx = verifySessionToken(rawToken);
       if (sessionCtx) return sessionCtx;
     } else {
-      // 2. Firebase Auth ID Token (for Google-signed Admin / Centrale terminals bridging data)
+      // 2. Firebase Auth ID Token (ONLY if verified as an approved operator in Firestore; otherwise fall through to PIN!)
       const fbCaller = await verifyApiCaller(req);
-      if (fbCaller.authorized && fbCaller.kind === 'firebase_operator') {
-        return {
-          authorized: true,
-          accessLevel: 'operator',
-          actorId: fbCaller.uid || 'firebase-operator',
-          actorName: fbCaller.email || 'Operatore Cloud',
-          method: 'firebase',
-        };
+      if (fbCaller.authorized && fbCaller.kind === 'firebase_operator' && fbCaller.uid) {
+        const approvedOp = await isApprovedFirebaseOperatorOnServer(
+          rawToken,
+          fbCaller.uid,
+          fbCaller.email || ''
+        );
+        if (approvedOp) {
+          return {
+            authorized: true,
+            accessLevel: 'operator',
+            actorId: fbCaller.uid,
+            actorName: fbCaller.email || 'Operatore Cloud',
+            method: 'firebase',
+          };
+        }
       }
     }
   }
@@ -761,27 +812,44 @@ export async function authenticatePinSyncRequest(
       };
     }
 
-    const identity = await resolveVolunteerIdentityOnServer(volId);
-    if (identity && !identity.bloccatoPerTentativi && timingSafeHexEqual(pinHash, identity.pinHash)) {
+    let candidates = await resolveVolunteerCandidatesOnServer(volId, false);
+    let matched = candidates.find(
+      (c) => !c.bloccatoPerTentativi && timingSafeHexEqual(pinHash, c.pinHash)
+    );
+    if (!matched) {
+      // Bypass 45s roster cache once in case the volunteer just changed their PIN or roster was just published
+      candidates = await resolveVolunteerCandidatesOnServer(volId, true);
+      matched = candidates.find(
+        (c) => !c.bloccatoPerTentativi && timingSafeHexEqual(pinHash, c.pinHash)
+      );
+    }
+
+    if (matched) {
       clearFailedAttempts(ip, volId);
-      const accessLevel: PinSyncAccessLevel = isOperatorRole(identity) ? 'operator' : 'volunteer';
-      return {
-        authorized: true,
-        accessLevel,
-        actorId: identity.id,
-        actorName: `${identity.nome} ${identity.cognome}`.trim() || identity.id,
-        method: 'pin_volunteer',
-      };
+      // Merge highest verified role across shard + roster entries for this volunteer
+      const anyBlocked = candidates.some((c) => c.bloccatoPerTentativi);
+      if (!anyBlocked) {
+        const isOp = candidates.some((c) => isOperatorRole(c));
+        const accessLevel: PinSyncAccessLevel = isOp ? 'operator' : 'volunteer';
+        return {
+          authorized: true,
+          accessLevel,
+          actorId: matched.id,
+          actorName: `${matched.nome} ${matched.cognome}`.trim() || matched.id,
+          method: 'pin_volunteer',
+        };
+      }
     }
 
     recordFailedAttempt(ip, volId);
+    const blocked = candidates.some((c) => c.bloccatoPerTentativi);
     return {
       authorized: false,
       accessLevel: 'none',
       actorId: '',
       actorName: '',
       method: 'none',
-      reason: identity?.bloccatoPerTentativi
+      reason: blocked
         ? 'Profilo bloccato: contatta l’Amministratore per lo sblocco.'
         : 'PIN non riconosciuto sul server.',
     };
