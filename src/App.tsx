@@ -6735,6 +6735,21 @@ export default function App() {
     });
   }, []);
 
+  // Protezione anti-sovrascrittura & Avviso immediato se un salvataggio Cloud fallisce o resta solo locale
+  const [cloudSaveStatus, setCloudSaveStatus] = useState(() => realtime.getCloudSaveStatus());
+  const [cloudSaveBannerCompatto, setCloudSaveBannerCompatto] = useState(false);
+  useEffect(() => {
+    setCloudSaveStatus(realtime.getCloudSaveStatus());
+    return realtime.on('cloud_save_status', (st: any) => {
+      if (st && typeof st === 'object') {
+        setCloudSaveStatus(st);
+        if (st.hasUnsavedLocalChanges && (st.hasError || st.isMissingCloudBackend)) {
+          setCloudSaveBannerCompatto(false);
+        }
+      }
+    });
+  }, []);
+
   const operatoreAuditNome = useMemo(() => {
     if (utenteCentraleLive?.nome) return `${utenteCentraleLive.nome} ${utenteCentraleLive.cognome || ''}`.trim();
     if (volontarioLoggatoCorrente?.nome) return `${volontarioLoggatoCorrente.nome} ${volontarioLoggatoCorrente.cognome || ''}`.trim();
@@ -30835,6 +30850,94 @@ KM TOTALI: ${kmTot} KM`;
           )}
         </div>
       )}
+
+      {/* BANNER AVVISO IMMEDIATO SALVATAGGIO CLOUD NON RIUSCITO / MODIFICHE PROTETTE IN LOCALE */}
+      {ruolo !== null &&
+        !isInFrameSimulazioneDispositivo &&
+        cloudSaveStatus.hasUnsavedLocalChanges &&
+        (cloudSaveStatus.hasError || cloudSaveStatus.isMissingCloudBackend) && (
+          cloudSaveBannerCompatto ? (
+            <button
+              type="button"
+              onClick={() => setCloudSaveBannerCompatto(false)}
+              className={`fixed bottom-14 right-3 z-[141] px-3 py-1.5 rounded-xl border shadow-xl text-[11px] font-black flex items-center gap-1.5 cursor-pointer active:scale-95 ${
+                cloudSaveStatus.hasError
+                  ? 'bg-rose-950/95 border-rose-500/80 text-rose-100'
+                  : 'bg-amber-950/95 border-amber-500/80 text-amber-100'
+              }`}
+              title="Mostra dettagli modifiche protette in locale in attesa di salvataggio Cloud"
+            >
+              <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${cloudSaveStatus.hasError ? 'text-rose-400' : 'text-amber-400'}`} />
+              <span>{cloudSaveStatus.dirtyShards.length} mod. locali non su Cloud</span>
+            </button>
+          ) : (
+            <div
+              className={`fixed bottom-14 left-1/2 -translate-x-1/2 z-[141] max-w-[95vw] w-[620px] p-3 rounded-2xl shadow-2xl border-2 flex flex-col gap-2 text-xs ${
+                cloudSaveStatus.hasError
+                  ? 'bg-rose-950/95 border-rose-500/80 text-rose-100'
+                  : 'bg-amber-950/95 border-amber-500/80 text-amber-100'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      cloudSaveStatus.hasError ? 'text-rose-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-black uppercase tracking-wide text-[11px]">
+                      {cloudSaveStatus.isQuotaExceeded
+                        ? 'Quota Giornaliera Firebase Raggiunta — Modifiche Protette in Locale'
+                        : cloudSaveStatus.hasError
+                        ? 'Salvataggio Cloud Non Riuscito — Modifiche Protette in Locale'
+                        : 'Salvataggio Solo Locale — Cloud Non Collegato'}
+                    </div>
+                    <p className="text-[11px] opacity-90 leading-snug">
+                      Sezioni protette ({cloudSaveStatus.dirtyShards.length}):{' '}
+                      <strong className="text-white">
+                        {cloudSaveStatus.dirtyShards.map((d) => d.label).join(', ')}
+                      </strong>
+                      . Le modifiche restano al sicuro sul dispositivo e non verranno sovrascritte al riavvio.
+                    </p>
+                    {cloudSaveStatus.lastError && (
+                      <p className="text-[10.5px] opacity-80 leading-snug">{cloudSaveStatus.lastError}</p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCloudSaveBannerCompatto(true)}
+                  className="p-1 rounded-lg bg-slate-900/60 hover:bg-slate-800 text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                  title="Riduci avviso"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={cloudSaveStatus.isSaving}
+                  onClick={() => {
+                    realtime.retryDirtyLocalShards().catch(() => {});
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-black uppercase flex items-center gap-1.5 cursor-pointer active:scale-95"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSaveStatus.isSaving ? 'animate-spin' : ''}`} />
+                  <span>{cloudSaveStatus.isSaving ? 'Invio...' : 'Riprova Salvataggio Cloud'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalConnessioneAperta(true)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-600 text-slate-100 text-[11px] font-bold uppercase flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CloudUpload className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>Stato Cloud / Postgres</span>
+                </button>
+              </div>
+            </div>
+          )
+        )}
 
       {/* BANNER NOTIFICA AGGIORNAMENTO DISPONIBILE */}
       {!isInFrameSimulazioneDispositivo && <BannerAggiornamentoPWA />}

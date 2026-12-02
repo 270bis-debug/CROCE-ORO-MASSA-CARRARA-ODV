@@ -20,7 +20,7 @@ import {
   KeyRound,
   Database
 } from 'lucide-react';
-import { realtime, ConnectionInfo } from '../services/realtime';
+import { realtime, ConnectionInfo, CloudSaveStatus } from '../services/realtime';
 import type { ApprovedOperatorRecord, OperatorRequestRecord } from '../services/firebase';
 import { getConfiguredPublicUrl, scaricaPaginaHtmlResetPinPubblica } from '../utils/publicUrl';
 
@@ -61,6 +61,9 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
     version?: number;
   }>({ checked: false, exists: false, count: 0 });
   const [publishingRoster, setPublishingRoster] = useState(false);
+  const [cloudSaveStatus, setCloudSaveStatus] = useState<CloudSaveStatus>(() => realtime.getCloudSaveStatus());
+  const [retryingDirty, setRetryingDirty] = useState(false);
+  const [confirmDiscardDirty, setConfirmDiscardDirty] = useState(false);
 
   const loadPublicRosterStatus = async () => {
     try {
@@ -129,12 +132,18 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
   };
 
   useEffect(() => {
+    setCloudSaveStatus(realtime.getCloudSaveStatus());
+    const unsub = realtime.on('cloud_save_status', (st: CloudSaveStatus) => {
+      if (st && typeof st === 'object') setCloudSaveStatus(st);
+    });
     if (isOpen) {
+      setConfirmDiscardDirty(false);
       loadPublicRosterStatus();
       if (info.firebaseIsAdmin) {
         loadAdminOperators();
       }
     }
+    return unsub;
   }, [isOpen, info.firebaseIsAdmin]);
 
   if (!isOpen) return null;
@@ -463,6 +472,90 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
               </p>
             </div>
           </div>
+
+          {/* Protezione Anti-Sovrascrittura: Modifiche Locali in Attesa di Salvataggio Cloud */}
+          {cloudSaveStatus.hasUnsavedLocalChanges && (
+            <div
+              className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                cloudSaveStatus.hasError
+                  ? 'bg-rose-950/50 border-rose-500/50 text-rose-100'
+                  : 'bg-amber-950/40 border-amber-500/50 text-amber-100'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <ShieldCheck className={`w-4 h-4 shrink-0 mt-0.5 ${cloudSaveStatus.hasError ? 'text-rose-400' : 'text-amber-400'}`} />
+                <div className="space-y-1 flex-1">
+                  <div className="font-black text-xs uppercase">
+                    {cloudSaveStatus.dirtyShards.length} sezion{cloudSaveStatus.dirtyShards.length === 1 ? 'e' : 'i'} protett{cloudSaveStatus.dirtyShards.length === 1 ? 'a' : 'e'} in locale (non ancora su Cloud)
+                  </div>
+                  <p className="text-[11px] opacity-90 leading-snug">
+                    Aree coinvolte: <strong>{cloudSaveStatus.dirtyShards.map((d) => d.label).join(', ')}</strong>.
+                    Al riavvio o aggiornamento dell&apos;app queste modifiche <strong>non verranno sovrascritte</strong> dai dati vecchi del server.
+                  </p>
+                  {cloudSaveStatus.lastError && (
+                    <p className="text-[10.5px] opacity-85">{cloudSaveStatus.lastError}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={retryingDirty}
+                  onClick={async () => {
+                    setRetryingDirty(true);
+                    setAuthMsg(null);
+                    try {
+                      const res = await realtime.retryDirtyLocalShards();
+                      if (res.failed.length === 0 && res.saved.length > 0) {
+                        setAuthMsg(`✅ Tutte le modifiche locali (${res.saved.length} sezioni) sono state salvate sul Cloud!`);
+                      } else if (res.saved.length > 0) {
+                        setAuthMsg(`⚠️ Salvate ${res.saved.length} sezioni; ${res.failed.length} restano protette in locale (${res.reason || 'verifica connessione'}).`);
+                      } else {
+                        setAuthMsg(`⚠️ ${res.reason || 'Salvataggio Cloud non ancora disponibile. Le modifiche restano protette in locale.'}`);
+                      }
+                    } finally {
+                      setRetryingDirty(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-black uppercase flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span>{retryingDirty ? 'Salvataggio...' : 'Salva Modifiche Locali sul Cloud Ora'}</span>
+                </button>
+
+                {!confirmDiscardDirty ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscardDirty(true)}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[10.5px] font-bold cursor-pointer"
+                  >
+                    Scarta locali e carica dal Cloud
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setConfirmDiscardDirty(false);
+                        await realtime.discardDirtyLocalShardsAndPullFromCloud();
+                        setAuthMsg('Dati ricaricati dal Cloud.');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-black cursor-pointer"
+                    >
+                      Conferma Scarta Locali
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDiscardDirty(false)}
+                      className="px-2 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-[10.5px] font-bold cursor-pointer"
+                    >
+                      Annulla
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Sezione Sincronizzazione Cloud Solo con PIN (senza Google e senza Email/Password) */}
           <div className="bg-slate-950/90 p-3.5 rounded-2xl border border-emerald-500/35 space-y-3">

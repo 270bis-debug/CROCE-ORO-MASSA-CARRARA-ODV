@@ -411,6 +411,61 @@ const ALL_SHARD_IDS: SyncShardId[] = [
   'config',
 ];
 
+export type DirtyShardReason =
+  | 'no_cloud_session'
+  | 'quota_exceeded'
+  | 'network_or_write_error'
+  | 'pending_sync';
+
+export interface DirtyLocalShardRecord {
+  shardId: SyncShardId;
+  updatedAt: number;
+  reason: DirtyShardReason;
+  lastError?: string;
+  attempts: number;
+}
+
+export interface CloudSaveStatus {
+  dirtyShards: Array<{
+    shardId: SyncShardId;
+    label: string;
+    updatedAt: number;
+    reason: DirtyShardReason;
+    lastError?: string;
+  }>;
+  hasUnsavedLocalChanges: boolean;
+  hasError: boolean;
+  isQuotaExceeded: boolean;
+  isMissingCloudBackend: boolean;
+  isSaving: boolean;
+  lastError: string | null;
+}
+
+const SHARD_LABELS_IT: Record<SyncShardId, string> = {
+  mission: 'Centrale & Missione',
+  volontari: 'Volontari & Anagrafiche',
+  servizi: 'Contabilità & Servizi',
+  turni: 'Calendario Turni',
+  bacheca: 'Bacheca & Giornale',
+  magazzino: 'Magazzino & Manutenzioni',
+  timbrature: 'Timbrature & Presenze',
+  indirizzi: 'Contatti & Indirizzi',
+  checklists: 'Checklist Mezzi',
+  config: 'Sedi, Mezzi & Impostazioni',
+};
+
+const PERSISTENT_DATA_SHARDS = new Set<SyncShardId>([
+  'volontari',
+  'servizi',
+  'turni',
+  'bacheca',
+  'magazzino',
+  'timbrature',
+  'indirizzi',
+  'checklists',
+  'config',
+]);
+
 export interface ConnectionInfo {
   connected: boolean;
   status: 'connected' | 'connecting' | 'polling' | 'disconnected' | 'auth_required';
@@ -617,9 +672,16 @@ class RealtimeService {
   // URL Cloud Run predefinito per app Android / Play Store (TWA / WebView / Capacitor)
   private readonly DEFAULT_CLOUD_URL = 'https://ais-pre-hbtv34atqqzbpmvu75qbfi-778684122016.europe-west2.run.app';
 
+  // === PROTEZIONE ANTI-SOVRASCRITTURA & MONITOR SALVATAGGI CLOUD ===
+  private readonly DIRTY_SHARDS_STORAGE_KEY = 'CROCE_ORO_DIRTY_LOCAL_SHARDS_V1';
+  private dirtyLocalShards: Partial<Record<SyncShardId, DirtyLocalShardRecord>> = {};
+  private dirtyStatusNotifyTimer: any = null;
+  private isRetryingDirtyShards = false;
+
   constructor() {
     capturePublicUrlIfApplicable();
     this.loadOfflineQueueFromStorage();
+    this.loadDirtyLocalShardsFromStorage();
     this.initFirebaseRealtime();
     this.connect();
     this.startFallbackPolling();
@@ -815,6 +877,298 @@ class RealtimeService {
       orarioInizio,
       pinHashes,
     };
+  }
+
+  private isQuotaErrorMessage(msg?: string): boolean {
+    const low = String(msg || '').toLowerCase();
+    return (
+      low.includes('resource-exhausted') ||
+      low.includes('quota') ||
+      low.includes('too many requests') ||
+      low.includes('429')
+    );
+  }
+
+  private persistDirtyLocalShards() {
+    if (typeof window === 'undefined') return;
+    try {
+      const entries = Object.values(this.dirtyLocalShards).filter(Boolean);
+      if (entries.length === 0) {
+        localStorage.removeItem(this.DIRTY_SHARDS_STORAGE_KEY);
+      } else {
+        localStorage.setItem(this.DIRTY_SHARDS_STORAGE_KEY, JSON.stringify(this.dirtyLocalShards));
+      }
+    } catch {}
+  }
+
+  private hydrateDirtyShardFromLocalStorage(shardId: SyncShardId) {
+    if (typeof window === 'undefined') return;
+    const readJson = (key: string): any => {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const setIfArray = (stateKey: string, lsKey: string) => {
+      const val = readJson(lsKey);
+      if (Array.isArray(val)) this.cloudState[stateKey] = val;
+    };
+    switch (shardId) {
+      case 'volontari': {
+        setIfArray('volontari', 'CROCE_ORO_VOLONTARI_DB');
+        setIfArray('volontariEliminatiIds', 'CROCE_ORO_VOLONTARI_ELIMINATI');
+        break;
+      }
+      case 'turni': {
+        const t = readJson('CROCE_ORO_TURNI_SEDI');
+        if (Array.isArray(t)) this.cloudState.turni = normalizzaTurniSedi(t);
+        break;
+      }
+      case 'servizi': {
+        const srv = readServiziArchivioFromLocalStorage();
+        if (srv.length > 0) this.cloudState.serviziArchivio = srv;
+        setIfArray('codiciEliminati', 'CROCE_ORO_CODICI_ELIMINATI');
+        setIfArray('corsiFormazione', 'CROCE_ORO_CORSI');
+        setIfArray('noteDiDebito', 'CROCE_ORO_NOTE_DEBITO');
+        setIfArray('ricevuteContabilita', 'CROCE_ORO_RICEVUTE_CONTABILITA');
+        setIfArray('tessereAssociative', 'CROCE_ORO_TESSERE');
+        setIfArray('altreEntrateUscite', 'CROCE_ORO_ALTRE_ENTRATE_USCITE');
+        setIfArray('costiGestione', 'CROCE_ORO_COSTI_GESTIONE');
+        break;
+      }
+      case 'bacheca': {
+        setIfArray('bacheca', 'CROCE_ORO_BACHECA_COMUNICAZIONI');
+        setIfArray('bachecaEliminatiIds', 'CROCE_ORO_BACHECA_ELIMINATI');
+        setIfArray('giornaleBordo', 'CROCE_ORO_GIORNALE_BORDO');
+        break;
+      }
+      case 'magazzino': {
+        setIfArray('magazzinoParti', 'CROCE_ORO_MAGAZZINO_PARTI_MEZZI');
+        setIfArray('magazzinoMezzi', 'CROCE_ORO_MAGAZZINO_MEZZI');
+        setIfArray('magazzinoVestiario', 'CROCE_ORO_MAG_VESTIARIO');
+        setIfArray('attrezzatureOperative', 'CROCE_ORO_ATTREZZATURE');
+        setIfArray('movimentiMagazzino', 'CROCE_ORO_MOVIMENTI_MAG');
+        setIfArray('manutenzioniMezzi', 'CROCE_ORO_MANUTENZIONI');
+        break;
+      }
+      case 'timbrature': {
+        setIfArray('timbrature', 'CROCE_ORO_TIMBRATURE');
+        setIfArray('luoghiTimbratura', 'CROCE_ORO_LUOGHI_TIMBRATURA');
+        break;
+      }
+      case 'indirizzi': {
+        setIfArray('contatti', 'CROCE_ORO_CONTATTI_ESTERNI');
+        setIfArray('indirizziCollezionati', 'CROCE_ORO_INDIRIZZI_COLLEZIONATI');
+        break;
+      }
+      case 'checklists': {
+        setIfArray('checklistsTemplates', 'CROCE_ORO_CHECKLISTS_TEMPLATES');
+        setIfArray('checklistsCompilate', 'CROCE_ORO_CHECKLISTS_COMPILATE');
+        break;
+      }
+      case 'config': {
+        const sedi = readJson('CROCE_ORO_SEDI_COMPLETE');
+        if (Array.isArray(sedi)) this.cloudState.sedi = normalizzaListaSediAssociative(sedi);
+        setIfArray('mezziFlotta', 'CROCE_ORO_MEZZI_FLOTTA');
+        setIfArray('costiServizio', 'CROCE_ORO_COSTI_SERVIZIO');
+        const impMacro = readJson('CROCE_ORO_IMPOSTAZIONI_MACRO_CATEGORIE_V1');
+        if (impMacro && typeof impMacro === 'object') {
+          this.cloudState.impostazioniMacroCategorie = impMacro;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private loadDirtyLocalShardsFromStorage() {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(this.DIRTY_SHARDS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      const maxAgeMs = 7 * 24 * 3600 * 1000;
+      const now = Date.now();
+      const restored: Partial<Record<SyncShardId, DirtyLocalShardRecord>> = {};
+      for (const sid of ALL_SHARD_IDS) {
+        const rec = (parsed as any)[sid];
+        if (!rec || typeof rec !== 'object') continue;
+        const ts = Number(rec.updatedAt || 0);
+        if (!ts || now - ts > maxAgeMs) continue;
+        restored[sid] = {
+          shardId: sid,
+          updatedAt: ts,
+          reason: rec.reason || 'no_cloud_session',
+          lastError: typeof rec.lastError === 'string' ? rec.lastError : undefined,
+          attempts: Number(rec.attempts || 0),
+        };
+        this.hydrateDirtyShardFromLocalStorage(sid);
+        this.pendingInitialWrites.add(sid);
+      }
+      this.dirtyLocalShards = restored;
+      this.persistDirtyLocalShards();
+    } catch {
+      this.dirtyLocalShards = {};
+    }
+  }
+
+  private markShardDirtyLocal(shardId: SyncShardId, reason: DirtyShardReason, lastError?: string, immediateNotify = false) {
+    if (!PERSISTENT_DATA_SHARDS.has(shardId)) return;
+    const prev = this.dirtyLocalShards[shardId];
+    this.dirtyLocalShards[shardId] = {
+      shardId,
+      updatedAt: Date.now(),
+      reason,
+      lastError: lastError ?? prev?.lastError,
+      attempts: reason === 'pending_sync' ? (prev?.attempts || 0) : (prev?.attempts || 0) + 1,
+    };
+    this.persistDirtyLocalShards();
+    if (immediateNotify || reason !== 'pending_sync') {
+      this.emitCloudSaveStatus();
+    } else {
+      if (this.dirtyStatusNotifyTimer) clearTimeout(this.dirtyStatusNotifyTimer);
+      this.dirtyStatusNotifyTimer = setTimeout(() => {
+        this.dirtyStatusNotifyTimer = null;
+        this.emitCloudSaveStatus();
+      }, 2500);
+    }
+  }
+
+  private markShardCloudSynced(shardId: SyncShardId) {
+    if (!this.dirtyLocalShards[shardId]) return;
+    delete this.dirtyLocalShards[shardId];
+    this.persistDirtyLocalShards();
+    this.emitCloudSaveStatus();
+  }
+
+  public getCloudSaveStatus(): CloudSaveStatus {
+    const records = Object.values(this.dirtyLocalShards)
+      .filter((r): r is DirtyLocalShardRecord => Boolean(r))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+
+    const hasError = records.some(
+      (r) => r.reason === 'quota_exceeded' || r.reason === 'network_or_write_error'
+    );
+    const isQuotaExceeded = records.some((r) => r.reason === 'quota_exceeded');
+    const isMissingCloudBackend = records.some((r) => r.reason === 'no_cloud_session');
+    const lastErrRec = records.find((r) => r.lastError);
+
+    return {
+      dirtyShards: records.map((r) => ({
+        shardId: r.shardId,
+        label: SHARD_LABELS_IT[r.shardId] || r.shardId,
+        updatedAt: r.updatedAt,
+        reason: r.reason,
+        lastError: r.lastError,
+      })),
+      hasUnsavedLocalChanges: records.length > 0,
+      hasError,
+      isQuotaExceeded,
+      isMissingCloudBackend,
+      isSaving: this.isRetryingDirtyShards || records.some((r) => r.reason === 'pending_sync'),
+      lastError: lastErrRec?.lastError || null,
+    };
+  }
+
+  private emitCloudSaveStatus() {
+    this.emit('cloud_save_status', this.getCloudSaveStatus());
+  }
+
+  public async retryDirtyLocalShards(): Promise<{
+    saved: SyncShardId[];
+    failed: SyncShardId[];
+    reason?: string;
+  }> {
+    const dirtyIds = Object.keys(this.dirtyLocalShards) as SyncShardId[];
+    if (dirtyIds.length === 0) return { saved: [], failed: [] };
+
+    this.isRetryingDirtyShards = true;
+    this.emitCloudSaveStatus();
+
+    const saved: SyncShardId[] = [];
+    const failed: SyncShardId[] = [];
+    let reason: string | undefined;
+
+    try {
+      // Se non siamo autenticati su Google Firebase, tenta di attivare Postgres PIN Cloud Sync
+      if (!this.firebaseSession.isAuthorized && !this.pinSyncActive && this.hasLocalPinSession()) {
+        const pinRes = await this.activatePinCloudSync(false);
+        if (!pinRes.active && pinRes.error) {
+          reason = pinRes.error;
+        }
+      }
+
+      const canWriteFirestore = Boolean(this.firebaseSession.isAuthorized);
+      const canWritePinSync = Boolean(this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured');
+
+      if (!canWriteFirestore && !canWritePinSync) {
+        const msg =
+          reason ||
+          (this.pinSyncStorageMode === 'unconfigured'
+            ? 'Accesso solo PIN senza database Postgres collegato su Vercel (collega Neon Postgres oppure attiva Cloud Sync Google).'
+            : 'Nessun canale Cloud attivo (accedi con Cloud Sync Google oppure collega Postgres su Vercel).');
+        dirtyIds.forEach((sid) => this.markShardDirtyLocal(sid, 'no_cloud_session', msg, true));
+        return { saved: [], failed: dirtyIds, reason: msg };
+      }
+
+      for (const sid of dirtyIds) {
+        this.hydrateDirtyShardFromLocalStorage(sid);
+        let okAny = false;
+        let lastErr = '';
+
+        if (canWritePinSync) {
+          const okPin = await this.flushShardToPinSync(sid);
+          if (okPin) okAny = true;
+        }
+        if (canWriteFirestore) {
+          try {
+            await this.flushShardToFirestore(sid);
+            okAny = true;
+          } catch (err: any) {
+            lastErr = err?.message || `Errore scrittura Cloud (${sid})`;
+          }
+        }
+
+        if (okAny) {
+          this.markShardCloudSynced(sid);
+          saved.push(sid);
+        } else {
+          const errReason: DirtyShardReason = this.isQuotaErrorMessage(lastErr)
+            ? 'quota_exceeded'
+            : 'network_or_write_error';
+          this.markShardDirtyLocal(
+            sid,
+            errReason,
+            lastErr || 'Salvataggio sul cloud non riuscito. Le modifiche restano protette in locale.',
+            true
+          );
+          failed.push(sid);
+          if (!reason && lastErr) reason = lastErr;
+        }
+      }
+    } finally {
+      this.isRetryingDirtyShards = false;
+      this.emitCloudSaveStatus();
+    }
+
+    return { saved, failed, reason };
+  }
+
+  public async discardDirtyLocalShardsAndPullFromCloud(): Promise<void> {
+    this.dirtyLocalShards = {};
+    this.pendingInitialWrites.clear();
+    this.persistDirtyLocalShards();
+    this.emitCloudSaveStatus();
+    if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+      await this.pullPinSyncShards(true).catch(() => {});
+    }
+    if (this.firebaseSession.isAuthorized) {
+      await Promise.all(ALL_SHARD_IDS.map((sid) => this.refreshShardFromServer(sid).catch(() => {})));
+    }
   }
 
   private loadOfflineQueueFromStorage() {
@@ -1089,13 +1443,24 @@ class RealtimeService {
     const wakeTransport = () => {
       this.ensureConnected();
       const now = Date.now();
-      if (this.firebaseSession.isAuthorized && now - this.lastVolontariRefreshAt > 15000) {
+      // Riduciamo le letture forzate al ritorno in primo piano (10 min) perché onSnapshot è già live
+      const refreshCooldownMs = this.firestoreActive || this.publicRosterUnsub ? 600_000 : 30_000;
+      if (this.firebaseSession.isAuthorized && now - this.lastVolontariRefreshAt > refreshCooldownMs) {
         this.lastVolontariRefreshAt = now;
         this.refreshShardFromServer('volontari').catch(() => {});
         this.reconcileCompletedPinResets().catch(() => {});
-      } else if (!this.firebaseSession.isAuthorized && now - this.lastVolontariRefreshAt > 15000) {
+      } else if (!this.firebaseSession.isAuthorized && now - this.lastVolontariRefreshAt > refreshCooldownMs) {
         this.lastVolontariRefreshAt = now;
         this.refreshPublicVolunteerRoster().catch(() => {});
+      }
+      // Su ritorno in primo piano, se Postgres PIN Sync è attivo aggiorna subito ed eventualmente reinvia shard locali in sospeso
+      if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+        void this.pullPinSyncShards(false);
+      }
+      if (Object.keys(this.dirtyLocalShards).length > 0 && navigator.onLine !== false) {
+        if (this.firebaseSession.isAuthorized || (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured')) {
+          void this.retryDirtyLocalShards();
+        }
       }
     };
 
@@ -1536,8 +1901,8 @@ class RealtimeService {
       const hasLiveSedi = Array.isArray(this.cloudState.sedi) && this.cloudState.sedi.length > 0;
       const liveListenerActive = Boolean(this.publicBoardUnsub || (this.firebaseSession.isAuthorized && this.shardLoadedFromCloud['turni']));
 
-      // Se il listener real-time Firestore è già attivo e i dati sono recenti (< 5 min), evita letture ridondanti dal server
-      if (!force && liveListenerActive && (hasLiveTurni || hasLiveSedi) && now - this.lastPublicBoardRefreshAt < 300_000) {
+      // Se il listener real-time Firestore è già attivo e i dati sono recenti (< 15 min), evita letture ridondanti dal server
+      if (!force && liveListenerActive && (hasLiveTurni || hasLiveSedi) && now - this.lastPublicBoardRefreshAt < 900_000) {
         return {
           ok: true,
           turniCount: Array.isArray(this.cloudState.turni) ? this.cloudState.turni.length : 0,
@@ -1554,9 +1919,7 @@ class RealtimeService {
         ]);
         const t = Array.isArray(this.cloudState.turni) ? this.cloudState.turni : [];
         const s = Array.isArray(this.cloudState.sedi) ? this.cloudState.sedi : [];
-        if (t.length > 0 || s.length > 0) {
-          syncPublicBoardFirestore(t, s).catch(() => {});
-        }
+        // Non esegue scritture di eco su public_board durante una semplice lettura refreshPublicBoard (risparmia quota scritture)
         return { ok: true, turniCount: t.length, sediCount: s.length };
       }
 
@@ -1957,7 +2320,7 @@ class RealtimeService {
       const liveListenerActive = Boolean(
         this.publicRaspberryUnsub || (this.firebaseSession.isAuthorized && this.shardLoadedFromCloud['bacheca'])
       );
-      if (!force && liveListenerActive && now - this.lastPublicRaspberryRefreshAt < 180_000) {
+      if (!force && liveListenerActive && now - this.lastPublicRaspberryRefreshAt < 600_000) {
         return {
           ok: true,
           sediCount: Array.isArray(this.cloudState.sedi) ? this.cloudState.sedi.length : 0,
@@ -2207,13 +2570,13 @@ class RealtimeService {
         this.attachRadioAudioRingListeners();
       }
     } else if (this.radioAudioRingUnsubscribers.length > 0 && !this.radioAudioRingDetachTimer) {
-      // Finestra di grazia di 45s dopo la chiusura di tutti i canali radio per non perdere pacchetti finali o riaperture ravvicinate
+      // Finestra di grazia compatta (15s) dopo la chiusura dei canali radio per staccare prima i 4 listener audio e risparmiare quota letture
       this.radioAudioRingDetachTimer = setTimeout(() => {
         this.radioAudioRingDetachTimer = null;
         if (!this.isAnyRadioChannelActive()) {
           this.detachRadioAudioRingListeners();
         }
-      }, 45_000);
+      }, 15_000);
     }
   }
 
@@ -3857,9 +4220,13 @@ class RealtimeService {
           if (exists && docData) {
             const incomingVer = typeof docData.version === 'number' ? docData.version : 1;
             const payload = docData.payload && typeof docData.payload === 'object' ? docData.payload : {};
-            const hadPendingWrite = isFirstSnapshot && this.pendingInitialWrites.has(shardId);
-            if (hadPendingWrite) {
+            const hasDirtyLocal = Boolean(this.dirtyLocalShards[shardId]);
+            const hadPendingWrite = (isFirstSnapshot && this.pendingInitialWrites.has(shardId)) || hasDirtyLocal;
+            if (isFirstSnapshot && this.pendingInitialWrites.has(shardId)) {
               this.pendingInitialWrites.delete(shardId);
+            }
+            if (hasDirtyLocal) {
+              this.hydrateDirtyShardFromLocalStorage(shardId);
             }
 
             if (incomingVer > this.shardVersions[shardId]) {
@@ -3962,34 +4329,8 @@ class RealtimeService {
                 this.scheduleShardWrite('config', { publicAppUrl: pubOrigin });
               }
             }
-            if (
-              this.firebaseSession.isAuthorized &&
-              Array.isArray(this.cloudState.volontari) &&
-              this.cloudState.volontari.length > 0
-            ) {
-              syncPublicVolunteerRosterFirestore(
-                this.cloudState.volontari,
-                this.cloudState.volontariEliminatiIds
-              ).catch(() => {});
-            }
-            if (
-              this.firebaseSession.isAuthorized &&
-              ((Array.isArray(this.cloudState.turni) && this.cloudState.turni.length > 0) ||
-                (Array.isArray(this.cloudState.sedi) && this.cloudState.sedi.length > 0))
-            ) {
-              syncPublicBoardFirestore(
-                Array.isArray(this.cloudState.turni) ? this.cloudState.turni : [],
-                Array.isArray(this.cloudState.sedi) ? this.cloudState.sedi : []
-              ).catch(() => {});
-            }
-            if (
-              this.firebaseSession.isAuthorized &&
-              ((Array.isArray(this.cloudState.bacheca) && this.cloudState.bacheca.length > 0) ||
-                (Array.isArray(this.cloudState.sedi) && this.cloudState.sedi.length > 0))
-            ) {
-              // force=false: scrive public_raspberry solo se la firma dei dati è realmente cambiata (evita broadcast inutili ad ogni reload PC)
-              this.publishRaspberryBoardNow(undefined, false).catch(() => {});
-            }
+            // Evita di riscrivere i mirror pubblici (public_roster / public_board / public_raspberry) ad ogni reload PC:
+            // vengono già aggiornati automaticamente quando uno shard viene realmente modificato e salvato.
             if (this.pendingBachecaAcksQueue.length > 0) {
               this.applyPendingBachecaAcks(this.pendingBachecaAcksQueue).catch(() => {});
             }
@@ -3998,6 +4339,10 @@ class RealtimeService {
             }
             if (this.pendingVolunteerOpsQueue.length > 0) {
               this.applyPendingVolunteerOps(this.pendingVolunteerOpsQueue).catch(() => {});
+            }
+            // Se c'erano modifiche locali salvate prima del login cloud, caricale subito sul cloud senza sovrascriverle
+            if (Object.keys(this.dirtyLocalShards).length > 0) {
+              void this.retryDirtyLocalShards();
             }
             this.emit('cloud_shards_ready', { shardExists: { ...this.shardExists } });
           }
@@ -4198,10 +4543,11 @@ class RealtimeService {
         volontariEliminatiIds: deletedIds,
       });
       if (this.firebaseSession.isAuthorized) {
-        this.reconcileCompletedPinResets()
-          .then(() => syncPinResetProfilesFirestore(mergedVols, this.pinResetProfilesReconciling))
-          .catch(() => {});
-        syncPublicVolunteerRosterFirestore(mergedVols, deletedIds).catch(() => {});
+        if (!isRemoteLiveDelta) {
+          this.reconcileCompletedPinResets().catch(() => {});
+        }
+        // Evita scritture di eco su public_roster / pin_reset da parte di ogni client in ascolto:
+        // la pubblicazione viene già eseguita dal client che salva lo shard in flushShardToFirestore.
         if (this.pendingVolunteerActivitiesQueue.length > 0) {
           const queuedActs = [...this.pendingVolunteerActivitiesQueue];
           this.pendingVolunteerActivitiesQueue = [];
@@ -4236,12 +4582,6 @@ class RealtimeService {
       const turniNorm = normalizzaTurniSedi(payload.turni);
       this.cloudState.turni = turniNorm;
       this.emit('TURNI_UPDATED', { turni: turniNorm });
-      if (this.firebaseSession.isAuthorized) {
-        syncPublicBoardFirestore(
-          turniNorm,
-          Array.isArray(this.cloudState.sedi) ? this.cloudState.sedi : []
-        ).catch(() => {});
-      }
       if (this.firebaseSession.isAuthorized && this.pendingShiftSignupsQueue.length > 0) {
         const queued = [...this.pendingShiftSignupsQueue];
         this.pendingShiftSignupsQueue = [];
@@ -4272,11 +4612,6 @@ class RealtimeService {
           bachecaEliminatiIds: deletedIds,
           notificheBachecaRecenti: this.cloudState.notificheBachecaRecenti || [],
         });
-        // Garantisce che anche i post già presenti su Firestore siano subito pubblicati su public_raspberry/display_v1
-        // così tutti gli smartphone volontari senza Google Auth li visualizzano istantaneamente
-        if (this.firebaseSession.isAuthorized && mergedBacheca.length > 0) {
-          this.publishRaspberryBoardNow({ bacheca: mergedBacheca }, true).catch(() => {});
-        }
       } else if (Array.isArray(payload.notificheBachecaRecenti)) {
         this.emit('BACHECA_UPDATED', {
           bacheca: prevBachecaBeforeAssign,
@@ -4355,12 +4690,6 @@ class RealtimeService {
           const luoghiNorm = normalizzaListaLuoghiTimbratura(this.cloudState.luoghiTimbratura, sediNorm);
           this.cloudState.luoghiTimbratura = luoghiNorm;
           this.emit('LUOGHI_TIMBRATURA_UPDATED', { luoghi: luoghiNorm });
-        }
-        if (this.firebaseSession.isAuthorized) {
-          syncPublicBoardFirestore(
-            Array.isArray(this.cloudState.turni) ? this.cloudState.turni : [],
-            sediNorm
-          ).catch(() => {});
         }
       }
       if (Array.isArray(payload.radioGroups)) {
@@ -5044,16 +5373,41 @@ class RealtimeService {
   private scheduleShardWrite(shardId: SyncShardId, patch: Record<string, any>) {
     Object.assign(this.cloudState, patch);
 
+    const hasFirestoreWriter = Boolean(this.firebaseSession.isAuthorized);
+    const hasPinSyncWriter = Boolean(this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured');
+
+    // Registra lo shard come modificato localmente per proteggerlo da sovrascritture cloud finché il salvataggio non è confermato
+    if (PERSISTENT_DATA_SHARDS.has(shardId)) {
+      if (hasFirestoreWriter || hasPinSyncWriter) {
+        this.markShardDirtyLocal(shardId, 'pending_sync', undefined, false);
+      } else {
+        const msg =
+          this.pinSyncStorageMode === 'unconfigured'
+            ? 'Accesso solo PIN senza database Postgres su Vercel: modifica protetta in locale finché non colleghi Postgres o Cloud Sync Google.'
+            : 'Cloud Sync non collegato: modifica protetta in locale e non ancora inviata al server.';
+        this.markShardDirtyLocal(shardId, 'no_cloud_session', msg, true);
+      }
+    }
+
     // Sincronizza sempre anche sul backend PIN Cloud Sync quando attivo (funziona senza Google!)
-    if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+    if (hasPinSyncWriter) {
       this.schedulePinSyncShardWrite(shardId);
-    } else if (!this.firebaseSession.isAuthorized && this.hasLocalPinSession()) {
+    } else if (!hasFirestoreWriter && this.hasLocalPinSession()) {
       void this.activatePinCloudSync(false).then((res) => {
-        if (res.active) this.schedulePinSyncShardWrite(shardId);
+        if (res.active) {
+          this.schedulePinSyncShardWrite(shardId);
+        } else if (PERSISTENT_DATA_SHARDS.has(shardId)) {
+          this.markShardDirtyLocal(
+            shardId,
+            'no_cloud_session',
+            res.error || 'Accesso solo PIN: collega Neon Postgres su Vercel oppure attiva Cloud Sync Google.',
+            true
+          );
+        }
       });
     }
 
-    if (!this.firebaseSession.isAuthorized) return;
+    if (!hasFirestoreWriter) return;
 
     // Se il primo snapshot di questo shard non è ancora arrivato da Firestore, accoda con sicurezza
     if (!this.shardLoadedFromCloud[shardId]) {
@@ -5069,7 +5423,8 @@ class RealtimeService {
       delete this.shardRetryTimers[shardId];
     }
 
-    const delayMs = shardId === 'volontari' || shardId === 'mission' || shardId === 'servizi' ? 30 : 120;
+    // Coalescing intelligente: raggruppa le modifiche ravvicinate in una singola scrittura Firestore (risparmia 50-70% scritture)
+    const delayMs = shardId === 'mission' ? 180 : 600;
     this.shardDirtyTimers[shardId] = setTimeout(() => {
       delete this.shardDirtyTimers[shardId];
       this.flushShardToFirestoreWithRetry(shardId);
@@ -5172,6 +5527,10 @@ class RealtimeService {
         this.pinSyncActive = true;
         this.startPinSyncPolling();
         this.recomputeConnectionStatus();
+        // Se ci sono modifiche locali in sospeso prima di attivare PIN Sync, caricale subito su Postgres prima del pull
+        if (Object.keys(this.dirtyLocalShards).length > 0) {
+          void this.retryDirtyLocalShards();
+        }
         if (forcePull) {
           await this.pullPinSyncShards(true);
         }
@@ -5239,12 +5598,13 @@ class RealtimeService {
 
   private startPinSyncPolling() {
     if (this.pinSyncPollTimer || typeof window === 'undefined') return;
+    // Polling alleggerito ogni 15 secondi (riduce ~70% le chiamate Vercel/Postgres; ritorno in primo piano forza già un pull immediato)
     this.pinSyncPollTimer = setInterval(() => {
       if (!this.pinSyncActive || this.pinSyncStorageMode === 'unconfigured') return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       void this.pullPinSyncShards(false);
-    }, 4500);
+    }, 15_000);
   }
 
   public async pullPinSyncShards(fullRefresh = false): Promise<{
@@ -5286,6 +5646,13 @@ class RealtimeService {
         const prevVer = Number(this.pinSyncShardVersions[sid] || 0);
         if (!fullRefresh && incomingVer <= prevVer) continue;
         this.pinSyncShardVersions[sid] = incomingVer;
+        // Protezione anti-sovrascrittura: se questo dispositivo ha modifiche locali non ancora salvate su Postgres,
+        // NON sostituirle con i dati vecchi del server, ma rilancia il salvataggio delle modifiche locali!
+        if (this.dirtyLocalShards[sid]) {
+          this.hydrateDirtyShardFromLocalStorage(sid);
+          this.schedulePinSyncShardWrite(sid);
+          continue;
+        }
         const isLiveDelta = prevVer > 0;
         this.applyCloudShardPayload(sid, entry.payload, isLiveDelta);
         updatedShards.push(sid);
@@ -5303,7 +5670,7 @@ class RealtimeService {
     if (this.pinSyncWriteTimers[shardId]) {
       clearTimeout(this.pinSyncWriteTimers[shardId]);
     }
-    const delayMs = shardId === 'servizi' || shardId === 'volontari' || shardId === 'mission' ? 120 : 280;
+    const delayMs = shardId === 'mission' ? 200 : 500;
     this.pinSyncWriteTimers[shardId] = setTimeout(() => {
       delete this.pinSyncWriteTimers[shardId];
       void this.flushShardToPinSync(shardId);
@@ -5333,10 +5700,26 @@ class RealtimeService {
         if (typeof json.version === 'number') {
           this.pinSyncShardVersions[shardId] = json.version;
         }
+        // Salvataggio confermato su Postgres: libera lo stato dirty locale (se non ci sono errori Firestore pendenti)
+        if (!this.firebaseSession.isAuthorized) {
+          this.markShardCloudSynced(shardId);
+        }
         return true;
       }
+      const errMsg = json?.error || `Errore salvataggio server PIN (${resp.status})`;
+      if (!this.firebaseSession.isAuthorized) {
+        this.markShardDirtyLocal(shardId, 'network_or_write_error', errMsg, true);
+      }
       return false;
-    } catch {
+    } catch (err: any) {
+      if (!this.firebaseSession.isAuthorized) {
+        this.markShardDirtyLocal(
+          shardId,
+          'network_or_write_error',
+          err?.message || 'Errore di rete durante il salvataggio su Postgres.',
+          true
+        );
+      }
       return false;
     }
   }
@@ -5417,16 +5800,19 @@ class RealtimeService {
     this.flushShardToFirestore(shardId)
       .then(() => {
         this.shardRetryCounts[shardId] = 0;
+        this.markShardCloudSynced(shardId);
         if (this.lastError && this.lastError.includes(shardId)) {
           this.lastError = null;
           this.recomputeConnectionStatus();
         }
       })
       .catch((err) => {
-        console.warn(`[Realtime] Scrittura Firestore shard ${shardId} non riuscita (tentativo ${attempt + 1}):`, err?.message);
-        this.lastError = err?.message || `Errore scrittura cloud (${shardId})`;
+        const errMsg = err?.message || `Errore scrittura cloud (${shardId})`;
+        console.warn(`[Realtime] Scrittura Firestore shard ${shardId} non riuscita (tentativo ${attempt + 1}):`, errMsg);
+        this.lastError = errMsg;
         this.recomputeConnectionStatus();
-        if (attempt < 2 && this.firebaseSession.isAuthorized) {
+        const isQuota = this.isQuotaErrorMessage(errMsg);
+        if (!isQuota && attempt < 2 && this.firebaseSession.isAuthorized) {
           const backoffMs = attempt === 0 ? 1500 : 4500;
           if (this.shardRetryTimers[shardId]) {
             clearTimeout(this.shardRetryTimers[shardId]);
@@ -5435,6 +5821,17 @@ class RealtimeService {
             delete this.shardRetryTimers[shardId];
             this.flushShardToFirestoreWithRetry(shardId, attempt + 1);
           }, backoffMs);
+        } else {
+          // Tutti i tentativi falliti o quota Firebase esaurita: segnala subito all'utente e mantieni protetto in locale!
+          const friendlyMsg = isQuota
+            ? 'Quota giornaliera Firebase raggiunta: le modifiche restano protette in locale sul dispositivo.'
+            : `Salvataggio Cloud non riuscito (${errMsg}): le modifiche restano protette in locale.`;
+          this.markShardDirtyLocal(
+            shardId,
+            isQuota ? 'quota_exceeded' : 'network_or_write_error',
+            friendlyMsg,
+            true
+          );
         }
       });
   }
@@ -5666,6 +6063,7 @@ class RealtimeService {
     );
     this.shardExists[shardId] = true;
     this.shardVersions[shardId] = newVer;
+    this.markShardCloudSynced(shardId);
     if (shardId === 'volontari' && Array.isArray(payload?.volontari)) {
       syncPinResetProfilesFirestore(payload.volontari, this.pinResetProfilesReconciling).catch(() => {});
       syncPublicVolunteerRosterFirestore(payload.volontari, payload.volontariEliminatiIds).catch(() => {});
@@ -5690,7 +6088,8 @@ class RealtimeService {
       if (shardId === 'bacheca' && Array.isArray(payload?.bacheca)) overrides.bacheca = payload.bacheca;
       if (shardId === 'config' && Array.isArray(payload?.sedi)) overrides.sedi = payload.sedi;
       if (shardId === 'timbrature' && Array.isArray(payload?.timbrature)) overrides.timbrature = payload.timbrature;
-      this.publishRaspberryBoardNow(overrides, shardId === 'bacheca').catch(() => {});
+      // force=false: pubblica su public_raspberry solo se la firma dei dati è realmente cambiata
+      this.publishRaspberryBoardNow(overrides, false).catch(() => {});
     }
   }
 
