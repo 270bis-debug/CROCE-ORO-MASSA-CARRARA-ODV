@@ -87,9 +87,20 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
     [formMezzoSigla, tuttiMetodiPagamento]
   );
 
+  const prevModalOpenRef = React.useRef(false);
+  const prevMezzoSiglaRef = React.useRef(formMezzoSigla);
   React.useEffect(() => {
-    if (!modaleRifornimentoAperta) return;
-    setFormMetodo(getMetodoPagamentoCarburantePerMezzo(formMezzoSigla, tuttiMetodiPagamento));
+    if (!modaleRifornimentoAperta) {
+      prevModalOpenRef.current = false;
+      return;
+    }
+    const justOpened = !prevModalOpenRef.current;
+    const vehicleChanged = prevMezzoSiglaRef.current !== formMezzoSigla;
+    prevModalOpenRef.current = true;
+    prevMezzoSiglaRef.current = formMezzoSigla;
+    if (justOpened || vehicleChanged) {
+      setFormMetodo(getMetodoPagamentoCarburantePerMezzo(formMezzoSigla, tuttiMetodiPagamento));
+    }
   }, [modaleRifornimentoAperta, formMezzoSigla, tuttiMetodiPagamento]);
 
   // Calcola statistiche flotta e per singolo mezzo

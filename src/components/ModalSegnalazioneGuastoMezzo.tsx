@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Wrench,
   AlertTriangle,
@@ -90,8 +90,14 @@ export const ModalSegnalazioneGuastoMezzo: React.FC<ModalSegnalazioneGuastoMezzo
   const [errore, setErrore] = useState<string | null>(null);
   const [salvata, setSalvata] = useState<SegnalazioneGuastoMezzo | null>(null);
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!aperta) return;
+    if (!aperta) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setMezzoSigla(siglaIniziale);
     const mz = mezziFlotta.find((m) => m.sigla === siglaIniziale);
     setKmMezzo(mz?.chilometraggioAttuale ? String(mz.chilometraggioAttuale) : '');

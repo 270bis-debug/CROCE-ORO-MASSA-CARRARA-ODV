@@ -52,6 +52,21 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.7',
+    dataPubblicazione: '2026-12-03',
+    oraPubblicazione: '14:35',
+    updatedAt: 1796304900000,
+    titolo: 'Novità Aggiornamento App v5.7.7 — Fix Azzeramento Campi su Rifornimento Rapido & Segnalazione Guasti',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Terminale Bordo Mezzo & Gestione Mezzi',
+        testo: 'Risolto il bug che azzerava automaticamente dopo un secondo i campi compilati o selezionati nelle schermate Rifornimento Rapido da Turno, Segnalazione Guasto/Sinistro e Rifornimenti Consumi Mezzi durante la sincronizzazione in background della flotta.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'mezzi'],
+      },
+    ],
+  },
+  {
     version: '5.7.6',
     dataPubblicazione: '2026-12-03',
     oraPubblicazione: '14:15',

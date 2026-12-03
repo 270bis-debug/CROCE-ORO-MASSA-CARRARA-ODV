@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Fuel,
   X,
@@ -96,8 +96,14 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     [mezzoSigla, tuttiMetodiPagamento]
   );
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!aperta) return;
+    if (!aperta) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setMezzoSigla(siglaIniziale);
     setData(formatISODateItaly());
     setOrario(formatTimeItaly(undefined, false));
@@ -105,6 +111,7 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     setChilometraggio(mz?.chilometraggioAttuale ? String(mz.chilometraggioAttuale) : '');
     setLitri('');
     setCostoTotale('');
+    setTipoCarburante('Gasolio / Diesel');
     setMetodoPagamento(getMetodoPagamentoCarburantePerMezzo(siglaIniziale, tuttiMetodiPagamento));
     setDistributore('');
     setNote('');
