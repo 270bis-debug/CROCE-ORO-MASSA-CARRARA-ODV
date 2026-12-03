@@ -404,6 +404,9 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
                     onChange={(e) => setMetodoPagamento(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none"
                   >
+                    {metodiPagamentoAttivi.length === 0 && (
+                      <option value="">Nessun metodo configurato</option>
+                    )}
                     {metodiPagamentoAttivi.map((m) => (
                       <option key={m.id} value={m.nome}>
                         {m.nome}{m.codiceCarta ? ` (${m.codiceCarta})` : ''}{m.mezzoSiglaAssegnato ? ` — ${m.mezzoSiglaAssegnato}` : ''}

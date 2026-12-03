@@ -243,10 +243,6 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
   };
 
   const handleToggleAttivo = (m: MetodoPagamentoCarburante) => {
-    if (m.attivo && attiviCount <= 1) {
-      setErroreForm('Deve rimanere almeno un sistema di pagamento attivo nei moduli di rifornimento.');
-      return;
-    }
     setErroreForm(null);
     const next = metodi.map((item) =>
       item.id === m.id
@@ -283,11 +279,6 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
   };
 
   const handleElimina = (m: MetodoPagamentoCarburante) => {
-    if (metodi.length <= 1) {
-      setErroreForm('Impossibile eliminare l\'unico metodo di pagamento rimasto.');
-      setConfirmDeleteId(null);
-      return;
-    }
     setErroreForm(null);
     const next = metodi.filter((item) => item.id !== m.id);
     persistiESincronizza(next, `🗑️ Metodo "${m.nome}" eliminato dall'elenco (lo storico rifornimenti resta intatto).`);
@@ -583,7 +574,11 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
         </div>
 
         <div className="divide-y divide-slate-800/80">
-          {metodi.map((m, idx) => {
+          {metodi.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-400">
+              Nessun sistema di pagamento carburante memorizzato. Aggiungine uno nuovo dal modulo qui sopra.
+            </div>
+          ) : metodi.map((m, idx) => {
             const isEditing = editingId === m.id;
             const stats = statsPerMetodo.get(m.nome.trim().toLowerCase());
 
@@ -916,8 +911,7 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(m.id)}
-                          disabled={metodi.length <= 1}
-                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 border border-slate-700 hover:border-rose-700 text-slate-400 hover:text-rose-400 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 border border-slate-700 hover:border-rose-700 text-slate-400 hover:text-rose-400 cursor-pointer transition-colors"
                           title="Elimina metodo"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

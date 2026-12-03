@@ -168,7 +168,7 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
       chilometraggio: kmNum,
       distributore: formDistributore.trim(),
       volontarioNome: operatoreCorrente,
-      metodoPagamento: formMetodo,
+      metodoPagamento: formMetodo || 'Non specificato',
       tipoCarburante: formTipoCarburante,
       note: formNote.trim() || undefined
     };
@@ -510,7 +510,11 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
         </div>
 
         <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-          {rifornimenti.map((r) => (
+          {rifornimenti.length === 0 ? (
+            <div className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
+              Nessun rifornimento carburante registrato.
+            </div>
+          ) : rifornimenti.map((r) => (
             <div
               key={r.id}
               className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs"
@@ -768,6 +772,9 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                     onChange={(e) => setFormMetodo(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-400"
                   >
+                    {metodiPagamentoAttivi.length === 0 && (
+                      <option value="">Nessun metodo configurato</option>
+                    )}
                     {metodiPagamentoAttivi.map((m) => (
                       <option key={m.id} value={m.nome}>
                         {m.nome}{m.codiceCarta ? ` (${m.codiceCarta})` : ''}{m.mezzoSiglaAssegnato ? ` — ${m.mezzoSiglaAssegnato}` : ''}

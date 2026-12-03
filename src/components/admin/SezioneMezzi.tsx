@@ -60,7 +60,6 @@ import {
 import { MonitoraggioFlotta } from './MonitoraggioFlotta';
 import { SezioneConsumiMezzi } from './SezioneConsumiMezzi';
 import { RifornimentoCarburante } from '../../types/consumiTypes';
-import { RIFORNIMENTI_INIZIALI } from '../../data/rifornimentiMockData';
 import { GestioneChecklistMezzi } from './GestioneChecklistMezzi';
 import { SezioneTipologieMezzo } from './SezioneTipologieMezzo';
 import { SezionePagamentiCarburante } from './SezionePagamentiCarburante';
@@ -270,10 +269,7 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   }, [regolaNotifica]);
 
   // Registro Rifornimenti Carburante (sincronizzato con rifornimentiStore + Cloud)
-  const [rifornimenti, setRifornimenti] = useState<RifornimentoCarburante[]>(() => {
-    const stored = getRifornimentiMezzi();
-    return stored.length > 0 ? stored : RIFORNIMENTI_INIZIALI;
-  });
+  const [rifornimenti, setRifornimenti] = useState<RifornimentoCarburante[]>(() => getRifornimentiMezzi());
 
   // Registro Segnalazioni Guasti, Danni & Sinistri Mezzi (con foto e PDF)
   const [guastiMezzi, setGuastiMezzi] = useState<SegnalazioneGuastoMezzo[]>(() => getSegnalazioniGuastiMezzi());
@@ -285,8 +281,7 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
 
   useEffect(() => {
     const onRifUpdate = () => {
-      const updated = getRifornimentiMezzi();
-      setRifornimenti(updated.length > 0 ? updated : RIFORNIMENTI_INIZIALI);
+      setRifornimenti(getRifornimentiMezzi());
     };
     const onGuastiUpdate = () => setGuastiMezzi(getSegnalazioniGuastiMezzi());
     window.addEventListener(RIFORNIMENTI_UPDATED_EVENT, onRifUpdate);

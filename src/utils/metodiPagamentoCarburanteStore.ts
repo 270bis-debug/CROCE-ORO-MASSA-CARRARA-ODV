@@ -148,17 +148,19 @@ export function getMetodiPagamentoCarburanteUpdatedAt(): number {
 }
 
 export function getMetodiPagamentoCarburante(): MetodoPagamentoCarburante[] {
-  if (typeof window === 'undefined') return METODI_PAGAMENTO_CARBURANTE_DEFAULT;
+  if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(METODI_PAGAMENTO_CARBURANTE_STORAGE_KEY);
-    if (raw) {
+    if (raw !== null) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const norm = normalizzaMetodiPagamentoCarburante(parsed);
-        if (norm.length > 0) return norm;
+      if (Array.isArray(parsed)) {
+        return normalizzaMetodiPagamentoCarburante(parsed);
       }
     }
   } catch {}
+  if (getMetodiPagamentoCarburanteUpdatedAt() > 0) {
+    return [];
+  }
   return METODI_PAGAMENTO_CARBURANTE_DEFAULT.map((m) => ({ ...m }));
 }
 
@@ -171,7 +173,7 @@ export function getMetodiPagamentoCarburanteAttivi(lista?: MetodoPagamentoCarbur
 export function getMetodoPagamentoCarburantePredefinito(lista?: MetodoPagamentoCarburante[]): string {
   const attivi = getMetodiPagamentoCarburanteAttivi(lista);
   const def = attivi.find((m) => m.predefinito) || attivi[0];
-  return def?.nome || 'Carta Carburante Eni';
+  return def?.nome || '';
 }
 
 export function getMetodoOggettoPerMezzo(
@@ -200,11 +202,10 @@ export function salvaMetodiPagamentoCarburante(
   updatedAt?: number
 ): { lista: MetodoPagamentoCarburante[]; updatedAt: number } {
   const ts = typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : Date.now();
-  const norm = normalizzaMetodiPagamentoCarburante(lista).map((m) => ({
+  const finalList = normalizzaMetodiPagamentoCarburante(lista).map((m) => ({
     ...m,
     updatedAt: m.updatedAt || ts,
   }));
-  const finalList = norm.length > 0 ? norm : METODI_PAGAMENTO_CARBURANTE_DEFAULT.map((m) => ({ ...m, updatedAt: ts }));
 
   if (typeof window !== 'undefined') {
     try {
@@ -227,11 +228,16 @@ export function mergeMetodiPagamentoCarburanteCloud(
       ? remoteUpdatedAt
       : 0;
 
-  if (!Array.isArray(remoteList) || remoteList.length === 0) {
+  if (!Array.isArray(remoteList)) {
     return { lista: getMetodiPagamentoCarburante(), updatedAt: localTs };
   }
 
-  if (localTs > 0 && incomingTs > 0 && localTs > incomingTs) {
+  // Ignora uno snapshot cloud vuoto non inizializzato (ts=0) se non contiene nulla
+  if (remoteList.length === 0 && incomingTs === 0) {
+    return { lista: getMetodiPagamentoCarburante(), updatedAt: localTs };
+  }
+
+  if (localTs > 0 && (incomingTs === 0 || localTs > incomingTs)) {
     return { lista: getMetodiPagamentoCarburante(), updatedAt: localTs };
   }
 

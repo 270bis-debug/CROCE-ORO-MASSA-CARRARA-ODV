@@ -52,6 +52,26 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.9',
+    dataPubblicazione: '2026-12-03',
+    oraPubblicazione: '17:30',
+    updatedAt: 1796315400000,
+    titolo: 'Novità Aggiornamento App v5.7.9 — Fix Cancellazione Definitiva Rifornimenti & Schede Carburante',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Consumi & Rifornimenti Carburante',
+        testo: 'Risolto definitivamente il problema per cui cancellando l’ultimo rifornimento in archivio ricompariva dopo un secondo: rimosso il ripristino automatico dei dati di prova e resa autorevole la sincronizzazione cloud delle eliminazioni anche fino a zero registrazioni.',
+        scopes: ['admin', 'direttivo', 'mezzi', 'tesoreria'],
+      },
+      {
+        gruppoLabel: 'Sistemi di Pagamento Carburante',
+        testo: 'Sbloccata la rimozione anche dell’ultima scheda/sistema di pagamento carburante memorizzata: l’elenco può restare completamente vuoto senza mai ripristinare in automatico i metodi predefiniti eliminati.',
+        scopes: ['admin', 'direttivo', 'mezzi'],
+      },
+    ],
+  },
+  {
     version: '5.7.8',
     dataPubblicazione: '2026-12-03',
     oraPubblicazione: '14:55',

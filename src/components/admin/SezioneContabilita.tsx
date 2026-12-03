@@ -91,7 +91,6 @@ import {
   ProspettoAnnualeCommercialista,
   RigaProspettoMensile
 } from '../../utils/prospettoCommercialista';
-import { RIFORNIMENTI_INIZIALI } from '../../data/rifornimentiMockData';
 import { RifornimentoCarburante } from '../../types/consumiTypes';
 import { getRifornimentiMezzi, RIFORNIMENTI_UPDATED_EVENT } from '../../utils/rifornimentiStore';
 import { addDaysISODate, formatISODateItaly, getCurrentYearItaly } from '../../utils/italianTime';

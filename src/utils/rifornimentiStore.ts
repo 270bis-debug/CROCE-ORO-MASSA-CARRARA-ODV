@@ -1,6 +1,5 @@
 import { RifornimentoCarburante } from '../types/consumiTypes';
 import { VoceCostoGestione } from '../types/adminTypes';
-import { RIFORNIMENTI_INIZIALI } from '../data/rifornimentiMockData';
 
 const STORAGE_KEY = 'CROCE_ORO_RIFORNIMENTI_MEZZI';
 const UPDATED_AT_KEY = 'CROCE_ORO_RIFORNIMENTI_UPDATED_AT';
@@ -10,12 +9,12 @@ const MAX_RIFORNIMENTI = 350;
 export function getRifornimentiMezzi(): RifornimentoCarburante[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
+    if (raw !== null) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
     }
   } catch {}
-  return RIFORNIMENTI_INIZIALI;
+  return [];
 }
 
 export function getRifornimentiUpdatedAt(): number {
@@ -43,25 +42,50 @@ export function salvaRifornimentiMezzi(
   return { lista: ordered, updatedAt };
 }
 
+/**
+ * Applica lo stato autorevole dei rifornimenti proveniente dal cloud/server.
+ * Rispetta rigorosamente le eliminazioni (incluso array vuoto `[]`) confrontando il timestamp:
+ * se i dati locali sono più recenti, vengono preservati; altrimenti la lista cloud sostituisce quella locale
+ * senza mai riesumare rifornimenti eliminati o record demo.
+ */
 export function mergeRifornimentiCloud(
   remoti: RifornimentoCarburante[],
   remoteUpdatedAt: number = 0
 ): { lista: RifornimentoCarburante[]; updatedAt: number } {
+  const localTs = getRifornimentiUpdatedAt();
+  const incomingTs =
+    typeof remoteUpdatedAt === 'number' && Number.isFinite(remoteUpdatedAt) && remoteUpdatedAt > 0
+      ? remoteUpdatedAt
+      : 0;
+
+  if (!Array.isArray(remoti)) {
+    return { lista: getRifornimentiMezzi(), updatedAt: localTs };
+  }
+
+  // Non sovrascrivere modifiche/cancellazioni locali più recenti
+  if (localTs > 0 && (incomingTs === 0 || localTs > incomingTs)) {
+    return { lista: getRifornimentiMezzi(), updatedAt: localTs };
+  }
+
+  const dedup = new Map<string, RifornimentoCarburante>();
+  for (const r of remoti) {
+    if (r?.id) dedup.set(r.id, r);
+  }
+  const nextTs = incomingTs || Date.now();
+  return salvaRifornimentiMezzi(Array.from(dedup.values()), nextTs);
+}
+
+/**
+ * Aggiunge o aggiorna un singolo rifornimento arrivato dalla coda operativa di un volontario.
+ */
+export function aggiungiRifornimentoDaCodaVolontario(
+  item: RifornimentoCarburante,
+  ts: number = Date.now()
+): { lista: RifornimentoCarburante[]; updatedAt: number } {
   const locali = getRifornimentiMezzi();
-  const byId = new Map<string, RifornimentoCarburante>();
-  for (const r of locali) {
-    if (r?.id) byId.set(r.id, r);
-  }
-  for (const r of remoti || []) {
-    if (!r?.id) continue;
-    const prev = byId.get(r.id);
-    if (!prev || Number(r.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
-      byId.set(r.id, r);
-    }
-  }
-  const merged = Array.from(byId.values());
-  const nextTs = Math.max(getRifornimentiUpdatedAt(), remoteUpdatedAt || Date.now());
-  return salvaRifornimentiMezzi(merged, nextTs);
+  if (!item?.id) return { lista: locali, updatedAt: getRifornimentiUpdatedAt() };
+  const next = [item, ...locali.filter((r) => r?.id !== item.id)];
+  return salvaRifornimentiMezzi(next, Math.max(getRifornimentiUpdatedAt(), ts));
 }
 
 /**

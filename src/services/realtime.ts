@@ -270,6 +270,7 @@ import {
 } from '../utils/reintegroMagazzinoStore';
 import {
   mergeRifornimentiCloud,
+  aggiungiRifornimentoDaCodaVolontario,
   getRifornimentiUpdatedAt,
 } from '../utils/rifornimentiStore';
 import {
@@ -3782,16 +3783,17 @@ class RealtimeService {
           case 'rifornimento': {
             const item = parsed.record || parsed;
             if (item && item.id) {
-              const merged = mergeRifornimentiCloud([item], Date.now());
-              this.cloudState.rifornimentiMezzi = merged;
-              this.cloudState.rifornimentiUpdatedAt = Date.now();
-              this.scheduleShardWrite('magazzino', {
-                rifornimentiMezzi: merged,
-                rifornimentiUpdatedAt: this.cloudState.rifornimentiUpdatedAt,
+              const saved = aggiungiRifornimentoDaCodaVolontario(item, Date.now());
+              this.cloudState.rifornimentiMezzi = saved.lista;
+              this.cloudState.rifornimentiUpdatedAt = saved.updatedAt;
+              this.scheduleShardWrite('config', {
+                rifornimentiMezzi: saved.lista.slice(0, 180),
+                rifornimentiUpdatedAt: saved.updatedAt,
               });
               this.emit('RIFORNIMENTI_MEZZI_UPDATED', {
-                rifornimenti: merged,
-                updatedAt: this.cloudState.rifornimentiUpdatedAt,
+                rifornimenti: saved.lista,
+                lista: saved.lista,
+                updatedAt: saved.updatedAt,
               });
               appliedCount++;
             }
@@ -4994,19 +4996,22 @@ class RealtimeService {
       }
       if (Array.isArray(payload.rifornimentiMezzi)) {
         const incomingTs = typeof payload.rifornimentiUpdatedAt === 'number' ? payload.rifornimentiUpdatedAt : 0;
-        if (incomingTs >= getRifornimentiUpdatedAt()) {
+        if (incomingTs >= getRifornimentiUpdatedAt() && (incomingTs > 0 || payload.rifornimentiMezzi.length > 0)) {
           const merged = mergeRifornimentiCloud(payload.rifornimentiMezzi, incomingTs);
           this.cloudState.rifornimentiMezzi = merged.lista;
           this.cloudState.rifornimentiUpdatedAt = merged.updatedAt;
           this.emit('RIFORNIMENTI_MEZZI_UPDATED', merged);
         }
       }
-      if (Array.isArray(payload.metodiPagamentoCarburante) && payload.metodiPagamentoCarburante.length > 0) {
+      if (Array.isArray(payload.metodiPagamentoCarburante)) {
         const incomingTs =
           typeof payload.metodiPagamentoCarburanteUpdatedAt === 'number'
             ? payload.metodiPagamentoCarburanteUpdatedAt
             : 0;
-        if (incomingTs >= getMetodiPagamentoCarburanteUpdatedAt()) {
+        if (
+          incomingTs >= getMetodiPagamentoCarburanteUpdatedAt() &&
+          (incomingTs > 0 || payload.metodiPagamentoCarburante.length > 0)
+        ) {
           const merged = mergeMetodiPagamentoCarburanteCloud(payload.metodiPagamentoCarburante, incomingTs);
           this.cloudState.metodiPagamentoCarburante = merged.lista;
           this.cloudState.metodiPagamentoCarburanteUpdatedAt = merged.updatedAt;
@@ -6889,6 +6894,10 @@ class RealtimeService {
               this.cloudState.metodiPagamentoCustom = payload.metodi;
               if (payload.updatedAt) this.cloudState.metodiPagamentoCustomUpdatedAt = payload.updatedAt;
               applicaMetodiPagamentoDaSync(payload.metodi, payload.updatedAt);
+            } else if (payload.type === 'RIFORNIMENTI_MEZZI_UPDATED' && Array.isArray(payload.lista || payload.rifornimenti)) {
+              const merged = mergeRifornimentiCloud(payload.lista || payload.rifornimenti, payload.updatedAt);
+              this.cloudState.rifornimentiMezzi = merged.lista;
+              this.cloudState.rifornimentiUpdatedAt = merged.updatedAt;
             } else if (payload.type === 'METODI_PAGAMENTO_CARBURANTE_UPDATED' && Array.isArray(payload.lista)) {
               const merged = mergeMetodiPagamentoCarburanteCloud(payload.lista, payload.updatedAt);
               this.cloudState.metodiPagamentoCarburante = merged.lista;
@@ -7113,7 +7122,19 @@ class RealtimeService {
     if (Array.isArray(this.cloudState.metodiPagamentoCustom)) {
       applicaMetodiPagamentoDaSync(this.cloudState.metodiPagamentoCustom, this.cloudState.metodiPagamentoCustomUpdatedAt);
     }
-    if (Array.isArray(this.cloudState.metodiPagamentoCarburante) && this.cloudState.metodiPagamentoCarburante.length > 0) {
+    if (
+      Array.isArray(this.cloudState.rifornimentiMezzi) &&
+      (this.cloudState.rifornimentiMezzi.length > 0 || (this.cloudState.rifornimentiUpdatedAt || 0) > 0)
+    ) {
+      mergeRifornimentiCloud(
+        this.cloudState.rifornimentiMezzi,
+        this.cloudState.rifornimentiUpdatedAt
+      );
+    }
+    if (
+      Array.isArray(this.cloudState.metodiPagamentoCarburante) &&
+      (this.cloudState.metodiPagamentoCarburante.length > 0 || (this.cloudState.metodiPagamentoCarburanteUpdatedAt || 0) > 0)
+    ) {
       mergeMetodiPagamentoCarburanteCloud(
         this.cloudState.metodiPagamentoCarburante,
         this.cloudState.metodiPagamentoCarburanteUpdatedAt
