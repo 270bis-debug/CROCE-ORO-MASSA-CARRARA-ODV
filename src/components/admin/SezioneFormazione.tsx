@@ -1064,7 +1064,7 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
         if (data?.success && data?.count > 0) {
           const elenco = daInviare.map((a) => `${a.volontarioNome} (${a.tipologia || 'Brevetto'}: ${a.scadenzaBrevetto})`).join(', ');
           onNotificaRadio?.(
-            `📧 NOTIFICA SCADENZA BREVETTI INVIATA: Email trasmessa a formazione@croceoro.oeg e presidenza@croceoro.org per: ${elenco}.`,
+            `📧 NOTIFICA SCADENZA BREVETTI INVIATA: Email trasmessa a formazione@croceoro.org e presidenza@croceoro.org per: ${elenco}.`,
             'allarme'
           );
         }
@@ -2008,7 +2008,7 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                   `Invio manuale riepilogo scadenziario attestati e brevetti (${attestatiInScadenza30Gg.length} nominativi)`,
                   true
                 );
-                mostraAvviso(`✓ Notifica scadenze inviata con successo a formazione@croceoro.oeg e presidenza@croceoro.org (${attestatiInScadenza30Gg.length} brevetti).`);
+                mostraAvviso(`✓ Notifica scadenze inviata con successo a formazione@croceoro.org e presidenza@croceoro.org (${attestatiInScadenza30Gg.length} brevetti).`);
               }}
               className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 disabled:opacity-50 text-white font-black text-xs uppercase flex items-center gap-1.5 shadow-lg transition-transform active:scale-95 cursor-pointer shrink-0"
             >
@@ -2025,7 +2025,7 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-0.5 rounded-full bg-indigo-950 border border-indigo-700/60 text-indigo-300 font-mono text-[11px] font-bold">
-                Ufficio Formazione: formazione@croceoro.oeg
+                Ufficio Formazione: formazione@croceoro.org
               </span>
               <span className="px-2.5 py-0.5 rounded-full bg-purple-950 border border-purple-700/60 text-purple-300 font-mono text-[11px] font-bold">
                 Presidenza: presidenza@croceoro.org
@@ -2219,10 +2219,10 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                                       `Avviso scadenza attestato per ${partecipante.volontarioNome}`,
                                       true
                                     );
-                                    mostraAvviso(`✓ Notifica inviata a formazione@croceoro.oeg e presidenza@croceoro.org per ${partecipante.volontarioNome}.`);
+                                    mostraAvviso(`✓ Notifica inviata a formazione@croceoro.org e presidenza@croceoro.org per ${partecipante.volontarioNome}.`);
                                   }}
                                   className="px-2 py-1 rounded-lg bg-indigo-950 hover:bg-indigo-900 disabled:opacity-50 text-indigo-300 border border-indigo-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                                  title="Invia email di avviso scadenza a formazione@croceoro.oeg e presidenza@croceoro.org"
+                                  title="Invia email di avviso scadenza a formazione@croceoro.org e presidenza@croceoro.org"
                                 >
                                   <Mail className="w-3 h-3 text-indigo-400" />
                                   <span>Invia Email</span>

@@ -52,6 +52,36 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.8',
+    dataPubblicazione: '2026-12-03',
+    oraPubblicazione: '14:55',
+    updatedAt: 1796306100000,
+    titolo: 'Novità Aggiornamento App v5.7.8 — Notifiche Email Dettagliate per Scadenze Mezzi, Attestati, Fiscale ODV e Operatività',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Notifiche Email Automatiche & Scadenziari',
+        testo: 'Risolto definitivamente il testo generico nelle email automatiche inviate dal portale online: ogni notifica ora riporta in modo chiaro in oggetto e tabella il dettaglio completo dell’evento.',
+        scopes: ['admin', 'direttivo', 'mezzi', 'formazione', 'tesoreria', 'turni'],
+      },
+      {
+        gruppoLabel: 'Scadenze Flotta Mezzi & Ricambi',
+        testo: 'Le email di scadenza mezzi indicano sigla, targa, modello, tipo di scadenza (Assicurazione, Bollo, Revisione, Tagliando, Collaudo), data, giorni rimanenti/scaduti, sede e officina, inviate correttamente a mezzi@croceoro.org e presidenza@croceoro.org.',
+        scopes: ['admin', 'direttivo', 'mezzi'],
+      },
+      {
+        gruppoLabel: 'Corsi, Brevetti & Scadenze Fiscali ODV',
+        testo: 'Le notifiche di scadenza attestati/brevetti (formazione@croceoro.org e presidenza@croceoro.org) e le scadenze fiscali ODV includono ora nominativo volontario, corso, numero attestato, adempimento fiscale, normativa e giorni mancanti.',
+        scopes: ['admin', 'direttivo', 'formazione', 'tesoreria'],
+      },
+      {
+        gruppoLabel: 'Turni, Compleanni, Guasti & Audit',
+        testo: 'Aggiunti modelli dedicati e instradamento mirato dei destinatari anche per turni scoperti, promemoria turni, compleanni, segnalazioni guasti, reintegro magazzino, convocazioni/sondaggi, cauzioni e modifiche amministrative.',
+        scopes: ['admin', 'direttivo', 'turni', 'mezzi', 'magazzino', 'tesoreria'],
+      },
+    ],
+  },
+  {
     version: '5.7.7',
     dataPubblicazione: '2026-12-03',
     oraPubblicazione: '14:35',

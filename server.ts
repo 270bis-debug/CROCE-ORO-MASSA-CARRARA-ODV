@@ -12292,10 +12292,9 @@ async function startServer() {
         ultimoStatoNotificaAttestati.set(item.uniqueKey, { scaglione: item.scaglione, timestamp: ora });
       });
 
-      // Destinatari: formazione@croceoro.oeg (come da richiesta utente), formazione@croceoro.org e presidenza@croceoro.org
+      // Destinatari: formazione@croceoro.org e presidenza@croceoro.org
       const destinatari = Array.from(new Set([
         'formazione@croceoro.org',
-        'formazione@croceoro.oeg',
         'presidenza@croceoro.org'
       ]));
 
