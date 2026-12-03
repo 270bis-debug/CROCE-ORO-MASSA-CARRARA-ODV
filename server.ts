@@ -9326,17 +9326,29 @@ async function startServer() {
   // Garantisce il download nativo su Android (Download Manager), iOS, PWA e iframe
   app.post('/api/download-pdf', (req, res) => {
     try {
-      const { pdfBase64, filename } = req.body;
-      if (!pdfBase64) {
+      const { pdfBase64, filename } = req.body || {};
+      if (!pdfBase64 || typeof pdfBase64 !== 'string') {
         return res.status(400).send('Dati PDF mancanti');
       }
-      const cleanB64 = String(pdfBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s/g, '');
+      const cleanB64 = pdfBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
+        return res.status(400).send('Formato base64 non valido');
+      }
       const buffer = Buffer.from(cleanB64, 'base64');
-      const safeName = (filename || 'Attestato.pdf').replace(/[^a-zA-Z0-9_.-]/g, '_');
+      if (buffer.length < 8 || buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return res.status(400).send('Il file non è un documento PDF valido');
+      }
+      const rawSafe = String(filename || 'Documento.pdf')
+        .replace(/[^a-zA-Z0-9_.-]/g, '_')
+        .replace(/^\.+/, '')
+        .slice(0, 120);
+      const safeName = rawSafe.toLowerCase().endsWith('.pdf') ? rawSafe : `${rawSafe || 'Documento'}.pdf`;
 
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
       res.setHeader('Content-Length', buffer.length);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
       res.send(buffer);
     } catch (err: any) {
       console.error('Errore endpoint /api/download-pdf:', err);

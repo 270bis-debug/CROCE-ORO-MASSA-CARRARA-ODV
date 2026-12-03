@@ -241,6 +241,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [formNotaDebitore, setFormNotaDebitore] = useState('Azienda USL Toscana Nord Ovest');
   const [formNotaPiva, setFormNotaPiva] = useState('02198590503');
   const [formNotaIndirizzo, setFormNotaIndirizzo] = useState('Via Monterotondo 49, Livorno (LI)');
+  const [formNotaTelefono, setFormNotaTelefono] = useState('');
   const [formNotaEmail, setFormNotaEmail] = useState('');
   const [formNotaEmailNonDisponibile, setFormNotaEmailNonDisponibile] = useState(false);
   const [formNotaPec, setFormNotaPec] = useState('');
@@ -590,6 +591,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [formRicIntestatario, setFormRicIntestatario] = useState('');
   const [formRicCfPiva, setFormRicCfPiva] = useState('');
   const [formRicIndirizzo, setFormRicIndirizzo] = useState('');
+  const [formRicTelefono, setFormRicTelefono] = useState('');
   const [formRicEmail, setFormRicEmail] = useState('');
   const [formRicEmailNonDisponibile, setFormRicEmailNonDisponibile] = useState(false);
   const [formRicPec, setFormRicPec] = useState('');
@@ -1196,6 +1198,16 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     ].filter(Boolean).join(' ');
     setFormNotaCausale(descServ);
 
+    const telSrvNota =
+      srv.datiDestinazione?.proprietario?.telefono?.trim() ||
+      srv.datiProprietarioCentrale?.telefono?.trim() ||
+      srv.datiDestinazione?.donazione?.donatoreAltro?.telefono?.trim() ||
+      srv.telefono?.trim() ||
+      '';
+    if (telSrvNota) {
+      setFormNotaTelefono(telSrvNota);
+    }
+
     if (srv.proprietarioImmobile && (srv.proprietarioImmobile.nomeCognome || srv.proprietarioImmobile.codiceFiscale || srv.proprietarioImmobile.indirizzoResidenza)) {
       setFormProprietarioImmobile({
         nomeCognome: srv.proprietarioImmobile.nomeCognome || '',
@@ -1448,6 +1460,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormNotaDebitore(nota.debitoreIntestatario || '');
     setFormNotaPiva(nota.partitaIvaCodiceFiscale || '');
     setFormNotaIndirizzo(nota.indirizzoDebitore || '');
+    setFormNotaTelefono(nota.telefonoDebitore || '');
     setFormNotaEmail(nota.emailDestinatario || '');
     setFormNotaEmailNonDisponibile(Boolean(nota.emailNonDisponibile));
     setFormNotaPec(nota.pecDestinatario || '');
@@ -1554,6 +1567,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       debitoreIntestatario: formNotaDebitore.trim(),
       partitaIvaCodiceFiscale: formNotaPiva.trim(),
       indirizzoDebitore: formNotaIndirizzo.trim(),
+      telefonoDebitore: formNotaTelefono.trim() || undefined,
       emailDestinatario: formNotaEmailNonDisponibile ? undefined : emailPulita,
       emailNonDisponibile: formNotaEmailNonDisponibile,
       pecDestinatario: formNotaPecNonDisponibile ? undefined : pecPulita,
@@ -1708,6 +1722,16 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       '';
     if (indirizzoSuggerito) {
       setFormRicIndirizzo(indirizzoSuggerito);
+    }
+
+    const telefonoSuggerito =
+      propDest?.telefono?.trim() ||
+      srv.datiProprietarioCentrale?.telefono?.trim() ||
+      srv.datiDestinazione?.donazione?.donatoreAltro?.telefono?.trim() ||
+      srv.telefono?.trim() ||
+      '';
+    if (telefonoSuggerito) {
+      setFormRicTelefono(telefonoSuggerito);
     }
 
     const emailProp = propDest?.email?.trim() || srv.datiDestinazione?.donazione?.donatoreAltro?.email?.trim() || '';
@@ -1869,6 +1893,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormRicIntestatario('');
     setFormRicCfPiva('');
     setFormRicIndirizzo('');
+    setFormRicTelefono('');
     setFormRicEmail('');
     setFormRicEmailNonDisponibile(false);
     setFormRicPec('');
@@ -1891,6 +1916,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormRicIntestatario(r.intestatario || '');
     setFormRicCfPiva(r.codiceFiscalePartitaIva || '');
     setFormRicIndirizzo(r.indirizzoIntestatario || '');
+    setFormRicTelefono(r.telefonoIntestatario || '');
     setFormRicEmail(r.emailDestinatario || '');
     setFormRicEmailNonDisponibile(Boolean(r.emailNonDisponibile));
     setFormRicPec(r.pecDestinatario || '');
@@ -1971,6 +1997,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       intestatario,
       codiceFiscalePartitaIva: formRicCfPiva.trim().toUpperCase(),
       indirizzoIntestatario: formRicIndirizzo.trim(),
+      telefonoIntestatario: formRicTelefono.trim() || undefined,
       emailDestinatario: formRicEmailNonDisponibile ? undefined : emailPulita,
       emailNonDisponibile: formRicEmailNonDisponibile,
       pecDestinatario: formRicPecNonDisponibile ? undefined : pecPulita,
@@ -3658,6 +3685,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 setFormNotaDebitore('Azienda USL Toscana Nord Ovest');
                 setFormNotaPiva('02198590503');
                 setFormNotaIndirizzo('Via Monterotondo 49, Livorno (LI)');
+                setFormNotaTelefono('');
                 setFormNotaEmail('');
                 setFormNotaEmailNonDisponibile(false);
                 setFormNotaPec('');
@@ -3911,6 +3939,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                         <td className="py-3 px-4">
                           <div className="font-bold text-white text-sm">{n.debitoreIntestatario}</div>
                           <div className="text-[11px] text-slate-400 font-mono">P.IVA/CF: {n.partitaIvaCodiceFiscale}</div>
+                          {n.telefonoDebitore && (
+                            <div className="text-[10px] text-emerald-300 font-mono">Tel: {n.telefonoDebitore}</div>
+                          )}
                           <div className="mt-1 flex flex-wrap gap-1.5 text-[10px]">
                             {n.emailNonDisponibile ? (
                               <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-600/50 text-amber-300 font-semibold">
@@ -5977,6 +6008,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             (r.numeroProgressivo || '').toLowerCase().includes(q) ||
             (r.intestatario || '').toLowerCase().includes(q) ||
             (r.codiceFiscalePartitaIva || '').toLowerCase().includes(q) ||
+            (r.telefonoIntestatario || '').toLowerCase().includes(q) ||
             (r.emailDestinatario || '').toLowerCase().includes(q) ||
             (r.pecDestinatario || '').toLowerCase().includes(q) ||
             (r.causale || '').toLowerCase().includes(q) ||
@@ -6310,6 +6342,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                               )}
                               {r.indirizzoIntestatario && (
                                 <div className="text-[10px] text-slate-500">{r.indirizzoIntestatario}</div>
+                              )}
+                              {r.telefonoIntestatario && (
+                                <div className="text-[10px] text-emerald-300 font-mono">Tel: {r.telefonoIntestatario}</div>
                               )}
                               <div className="mt-1 flex flex-wrap gap-1.5 text-[10px]">
                                 {r.emailNonDisponibile ? (
@@ -6752,16 +6787,28 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-slate-400 font-bold mb-1">Indirizzo Residenza / Sede *</label>
-                  <input
-                    type="text"
-                    required
-                    value={formRicIndirizzo}
-                    onChange={(e) => setFormRicIndirizzo(e.target.value)}
-                    placeholder="Via, Civico, CAP, Comune e Provincia"
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-slate-400 font-bold mb-1">Indirizzo Residenza / Sede *</label>
+                    <input
+                      type="text"
+                      required
+                      value={formRicIndirizzo}
+                      onChange={(e) => setFormRicIndirizzo(e.target.value)}
+                      placeholder="Via, Civico, CAP, Comune e Provincia"
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 font-bold mb-1">Numero di Telefono</label>
+                    <input
+                      type="tel"
+                      value={formRicTelefono}
+                      onChange={(e) => setFormRicTelefono(e.target.value)}
+                      placeholder="es. +39 338 1234567"
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
                 </div>
 
                 {/* RECAPITI OBBLIGATORI: EMAIL & PEC CON DICHIARAZIONE DI NON POSSESSO */}
@@ -7659,6 +7706,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                             setFormNotaDebitore(sel.ragioneSociale);
                             setFormNotaPiva(sel.partitaIvaCodiceFiscale || '');
                             setFormNotaIndirizzo(`${sel.indirizzo}, ${sel.cap} ${sel.citta} (${sel.provincia})`.replace(/,\s*,/g, ','));
+                            setFormNotaTelefono(sel.telefono || '');
                             setFormNotaEmail(sel.email || '');
                             setFormNotaEmailNonDisponibile(false);
                             setFormNotaPec(sel.pec || '');
@@ -7720,16 +7768,28 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-slate-400 font-bold mb-1">Indirizzo Sede / Residenza Debitore *</label>
-                  <input
-                    type="text"
-                    required
-                    value={formNotaIndirizzo}
-                    onChange={(e) => setFormNotaIndirizzo(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-purple-500"
-                    placeholder="Via, Civico, CAP, Comune e Provincia (Auto-compilato)"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-slate-400 font-bold mb-1">Indirizzo Sede / Residenza Debitore *</label>
+                    <input
+                      type="text"
+                      required
+                      value={formNotaIndirizzo}
+                      onChange={(e) => setFormNotaIndirizzo(e.target.value)}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-purple-500"
+                      placeholder="Via, Civico, CAP, Comune e Provincia (Auto-compilato)"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 font-bold mb-1">Numero di Telefono</label>
+                    <input
+                      type="tel"
+                      value={formNotaTelefono}
+                      onChange={(e) => setFormNotaTelefono(e.target.value)}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono focus:outline-none focus:border-purple-500"
+                      placeholder="es. +39 0585 123456"
+                    />
+                  </div>
                 </div>
 
                 {/* RECAPITI OBBLIGATORI: EMAIL & PEC CON DICHIARAZIONE DI NON POSSESSO */}
@@ -8353,6 +8413,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     {documentoPerStampa.data.indirizzoDebitore && (
                       <div>Indirizzo: {documentoPerStampa.data.indirizzoDebitore}</div>
                     )}
+                    {documentoPerStampa.data.telefonoDebitore && (
+                      <div>Telefono: <strong className="font-mono">{documentoPerStampa.data.telefonoDebitore}</strong></div>
+                    )}
                     <div>
                       Email:{' '}
                       {documentoPerStampa.data.emailNonDisponibile ? (
@@ -8457,6 +8520,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     )}
                     {documentoPerStampa.data.indirizzoIntestatario && (
                       <div>Indirizzo: {documentoPerStampa.data.indirizzoIntestatario}</div>
+                    )}
+                    {documentoPerStampa.data.telefonoIntestatario && (
+                      <div>Telefono: <strong className="font-mono">{documentoPerStampa.data.telefonoIntestatario}</strong></div>
                     )}
                     <div>
                       Email:{' '}
@@ -8916,6 +8982,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   {bozzaPdfWorkflow.data.partitaIvaCodiceFiscale && (
                     <div>P.IVA / CF: <strong className="font-mono">{bozzaPdfWorkflow.data.partitaIvaCodiceFiscale}</strong></div>
                   )}
+                  {bozzaPdfWorkflow.data.telefonoDebitore && (
+                    <div>Telefono: <strong className="font-mono">{bozzaPdfWorkflow.data.telefonoDebitore}</strong></div>
+                  )}
                   <div>
                     Email: {bozzaPdfWorkflow.data.emailNonDisponibile ? <em className="text-amber-700">Non in possesso</em> : <strong className="font-mono">{bozzaPdfWorkflow.data.emailDestinatario}</strong>}
                   </div>
@@ -8946,6 +9015,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   <div>Intestatario: <strong>{bozzaPdfWorkflow.data.intestatario}</strong></div>
                   {bozzaPdfWorkflow.data.codiceFiscalePartitaIva && (
                     <div>CF / P.IVA: <strong className="font-mono">{bozzaPdfWorkflow.data.codiceFiscalePartitaIva}</strong></div>
+                  )}
+                  {bozzaPdfWorkflow.data.telefonoIntestatario && (
+                    <div>Telefono: <strong className="font-mono">{bozzaPdfWorkflow.data.telefonoIntestatario}</strong></div>
                   )}
                   <div>
                     Email: {bozzaPdfWorkflow.data.emailNonDisponibile ? <em className="text-amber-700">Non in possesso</em> : <strong className="font-mono">{bozzaPdfWorkflow.data.emailDestinatario}</strong>}

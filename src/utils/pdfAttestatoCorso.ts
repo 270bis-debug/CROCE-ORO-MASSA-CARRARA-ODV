@@ -416,20 +416,26 @@ export function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /**
- * Esegue il download sicuro tramite form POST inviato al server /api/download-pdf.
- * Il server risponde con Content-Disposition: attachment, costringendo Android Chrome
- * ad avviare il Download Manager nativo di Android salvando il file in /Download.
+ * Esegue il download tramite form POST verso /api/download-pdf usando un iframe nascosto
+ * (mai target="_self"), così la schermata principale dell'app non può mai essere sostituita
+ * da una risposta server/JSON in caso di errore o fallback.
  */
 export function downloadTramiteFormServer(base64Data: string, nomeFile: string): boolean {
   try {
+    const safeName = (nomeFile || 'Documento.pdf').replace(/[^a-zA-Z0-9_.-]/g, '_');
+    const iframeName = `croce_oro_pdf_dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const iframe = document.createElement('iframe');
+    iframe.name = iframeName;
+    iframe.style.display = 'none';
+    iframe.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(iframe);
+
     const form = document.createElement('form');
     form.method = 'POST';
     form.action = '/api/download-pdf';
+    form.target = iframeName;
     form.style.display = 'none';
-
-    // Se siamo su Android, target="_self" assicura che il Download Manager
-    // intercetti la risposta attachment senza aprire schermate vuote
-    form.target = '_self';
 
     const inputB64 = document.createElement('input');
     inputB64.type = 'hidden';
@@ -440,7 +446,7 @@ export function downloadTramiteFormServer(base64Data: string, nomeFile: string):
     const inputName = document.createElement('input');
     inputName.type = 'hidden';
     inputName.name = 'filename';
-    inputName.value = nomeFile;
+    inputName.value = safeName;
     form.appendChild(inputName);
 
     document.body.appendChild(form);
@@ -451,8 +457,11 @@ export function downloadTramiteFormServer(base64Data: string, nomeFile: string):
         if (document.body.contains(form)) {
           document.body.removeChild(form);
         }
+        if (document.body.contains(iframe)) {
+          document.body.removeChild(iframe);
+        }
       } catch {}
-    }, 10000);
+    }, 30000);
     return true;
   } catch (err) {
     console.warn('Invio form server download non riuscito:', err);
@@ -461,13 +470,16 @@ export function downloadTramiteFormServer(base64Data: string, nomeFile: string):
 }
 
 /**
- * Esegue il download sicuro e universale del file PDF sia su desktop che su dispositivi mobili (iOS / Android),
- * anche all'interno di iframe, PWA o webview, senza bloccare il browser né fallire su Android.
+ * Esegue il download sicuro e universale del file PDF direttamente lato browser (Blob URL)
+ * su desktop, PWA, iOS e Android, senza navigare mai fuori dall'applicazione.
  */
 export async function eseguiDownloadSicuroPDF(data: Uint8Array | Blob, nomeFile: string): Promise<void> {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   try {
+    const safeName = (nomeFile || 'Documento.pdf').toLowerCase().endsWith('.pdf')
+      ? (nomeFile || 'Documento.pdf')
+      : `${nomeFile || 'Documento'}.pdf`;
     const blob = data instanceof Blob ? data : new Blob([data as any], { type: 'application/pdf' });
     const userAgent = window.navigator.userAgent || '';
     const isIOS = /iPad|iPhone|iPod/.test(userAgent) && !(window as any).MSStream;
@@ -475,94 +487,103 @@ export async function eseguiDownloadSicuroPDF(data: Uint8Array | Blob, nomeFile:
 
     // 1. Supporto legacy IE/Edge
     if (typeof (window.navigator as any).msSaveOrOpenBlob === 'function') {
-      (window.navigator as any).msSaveOrOpenBlob(blob, nomeFile);
+      (window.navigator as any).msSaveOrOpenBlob(blob, safeName);
       return;
     }
 
-    // 2. DISPOSITIVI ANDROID (Smartphone & Tablet Android)
-    // Chrome su Android blocca programmaticamente i click su <a href="blob:...">.
-    // L'unico modo 100% universale è l'invio HTTP con Content-Disposition: attachment
-    // oppure l'API di sistema WebShare con File object.
-    if (isAndroid) {
+    // 2. Helper download client-side diretto tramite Blob URL (funziona istantaneamente in Chrome, Edge, Firefox, PWA Desktop e Chrome Android)
+    const triggerBlobAnchorDownload = (): boolean => {
       try {
-        const base64Data = await blobToBase64(blob);
-        const inviato = downloadTramiteFormServer(base64Data, nomeFile);
-        if (inviato) {
-          return;
-        }
-      } catch (errAnd) {
-        console.warn('Errore form server Android, tento WebShare o URL diretto:', errAnd);
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = safeName;
+        link.rel = 'noopener noreferrer';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => {
+          try {
+            if (document.body.contains(link)) {
+              document.body.removeChild(link);
+            }
+            URL.revokeObjectURL(blobUrl);
+          } catch {}
+        }, 20000);
+        return true;
+      } catch (errClick) {
+        console.warn('Download diretto Blob non riuscito:', errClick);
+        return false;
       }
+    };
 
-      // Se il form fallisce, tenta WebShare nativo di Android
+    // 3. DISPOSITIVI APPLE iOS (Safari mobile & PWA iOS)
+    if (isIOS) {
       if (typeof navigator !== 'undefined' && 'canShare' in navigator) {
         try {
-          const file = new File([blob], nomeFile, { type: 'application/pdf' });
+          const file = new File([blob], safeName, { type: 'application/pdf' });
           if (navigator.canShare({ files: [file] })) {
             await navigator.share({
               files: [file],
-              title: nomeFile,
-              text: `Attestato di partecipazione: ${nomeFile}`
+              title: safeName
             });
             return;
           }
         } catch (errShare: any) {
-          if (errShare.name === 'AbortError') return;
+          if (errShare?.name === 'AbortError') return;
         }
       }
-
-      // Fallback finale Android: apertura URL
       const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, '_blank');
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-      return;
-    }
-
-    // 3. DISPOSITIVI APPLE iOS (Safari mobile)
-    if (isIOS) {
-      const blobUrl = URL.createObjectURL(blob);
-      const win = window.open(blobUrl, '_blank');
+      const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
       if (!win) {
-        const base64Data = await blobToBase64(blob);
-        window.location.href = base64Data;
+        triggerBlobAnchorDownload();
       }
       setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
       return;
     }
 
-    // 4. DESKTOP (Chrome, Edge, Firefox, Safari Mac)
-    // Prova prima tramite form server garantito per bypassare eventuali restrizioni sandbox iframe
+    // 4. DISPOSITIVI ANDROID (Chrome Android / PWA / TWA)
+    if (isAndroid) {
+      if (triggerBlobAnchorDownload()) {
+        return;
+      }
+      // Fallback WebShare nativo Android
+      if (typeof navigator !== 'undefined' && 'canShare' in navigator) {
+        try {
+          const file = new File([blob], safeName, { type: 'application/pdf' });
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({
+              files: [file],
+              title: safeName
+            });
+            return;
+          }
+        } catch (errShare: any) {
+          if (errShare?.name === 'AbortError') return;
+        }
+      }
+      // Ultimo fallback Android: form server su iframe nascosto (mai _self)
+      try {
+        const base64Data = await blobToBase64(blob);
+        if (downloadTramiteFormServer(base64Data, safeName)) return;
+      } catch {}
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      return;
+    }
+
+    // 5. DESKTOP (Chrome, Edge, Firefox, Safari Mac, PWA standalone)
+    // Download diretto via Blob URL: immediato, affidabile e non sostituisce mai la pagina dell'app
+    if (triggerBlobAnchorDownload()) {
+      return;
+    }
+
+    // Fallback finale desktop: form server su iframe nascosto
     try {
       const base64Data = await blobToBase64(blob);
-      const ok = downloadTramiteFormServer(base64Data, nomeFile);
-      if (ok) return;
+      downloadTramiteFormServer(base64Data, safeName);
     } catch {}
-
-    // Fallback classico browser desktop
-    const blobUrl = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = blobUrl;
-    link.download = nomeFile;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.style.display = 'none';
-    document.body.appendChild(link);
-
-    try {
-      link.click();
-    } catch (errClick) {
-      console.warn('Click download automatico bloccato, apro nuova scheda:', errClick);
-      window.open(blobUrl, '_blank');
-    }
-
-    setTimeout(() => {
-      try {
-        if (document.body.contains(link)) {
-          document.body.removeChild(link);
-        }
-        URL.revokeObjectURL(blobUrl);
-      } catch {}
-    }, 15000);
   } catch (err) {
     console.error('Errore durante download PDF:', err);
   }

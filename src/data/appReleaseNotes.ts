@@ -52,6 +52,26 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.6',
+    dataPubblicazione: '2026-12-03',
+    oraPubblicazione: '14:15',
+    updatedAt: 1796303700000,
+    titolo: 'Novità Aggiornamento App v5.7.6 — Fix Download/Visualizzazione PDF & Telefono su Ricevute e Note di Debito',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Contabilità — Ricevute & Note di Debito',
+        testo: 'Risolto definitivamente il problema che sostituiva la schermata con la risposta JSON durante il download o la stampa PDF di ricevute, note di debito e attestati su Vercel: il download avviene ora direttamente nel browser senza mai abbandonare l\'app ed è stato attivato anche l\'endpoint dedicato su Vercel.',
+        scopes: ['admin', 'direttivo', 'tesoreria', 'formazione'],
+      },
+      {
+        gruppoLabel: 'Contabilità — Dati Intestatario PDF',
+        testo: 'Aggiunto il campo Numero di Telefono per l\'intestatario sia in Emissione Ricevute che in Note di Debito, con compilazione automatica dal servizio collegato in archivio o dalla rubrica Contatti e stampa diretta nel riquadro Intestatario / Debitore del PDF generato.',
+        scopes: ['admin', 'direttivo', 'tesoreria'],
+      },
+    ],
+  },
+  {
     version: '5.7.5',
     dataPubblicazione: '2026-12-03',
     oraPubblicazione: '12:40',

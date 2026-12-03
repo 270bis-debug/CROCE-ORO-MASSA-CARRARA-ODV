@@ -269,6 +269,7 @@ export interface NotaDiDebito {
   debitoreIntestatario: string; // es. "Azienda USL Toscana Nord Ovest"
   partitaIvaCodiceFiscale: string;
   indirizzoDebitore: string;
+  telefonoDebitore?: string;
   emailDestinatario?: string;
   emailNonDisponibile?: boolean; // Dichiarazione di non possesso indirizzo email al momento dell'emissione
   destinatariEmailAggiuntivi?: string[];
@@ -315,6 +316,7 @@ export interface RicevutaContabile {
   intestatario: string;
   codiceFiscalePartitaIva: string;
   indirizzoIntestatario: string;
+  telefonoIntestatario?: string;
   emailDestinatario?: string;
   emailNonDisponibile?: boolean; // Dichiarazione di non possesso indirizzo email al momento dell'emissione
   destinatariEmailAggiuntivi?: string[];

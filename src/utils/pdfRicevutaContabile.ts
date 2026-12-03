@@ -95,6 +95,10 @@ export function generaRicevutaContabilePDF(ricevuta: RicevutaContabile, tesorier
     sanitizeWinAnsi(`C.F. / P.IVA: ${ricevuta.codiceFiscalePartitaIva || 'N.D.'}`),
     boxInnerW
   );
+  const intTelLines = doc.splitTextToSize(
+    sanitizeWinAnsi(`Telefono: ${ricevuta.telefonoIntestatario?.trim() || 'N.D.'}`),
+    boxInnerW
+  );
 
   const emailTxt = ricevuta.emailNonDisponibile
     ? "Email: Non disponibile (dichiarato non in possesso all'emissione)"
@@ -128,6 +132,8 @@ export function generaRicevutaContabilePDF(ricevuta: RicevutaContabile, tesorier
     intNomeLines.length * 4.2 +
     intIndLines.length * 3.6 +
     intCfLines.length * 3.6 +
+    intTelLines.length * 3.6 +
+    1.0 +
     intEmailLines.length * 3.5 +
     intPecLines.length * 3.5 +
     (intRifLines.length > 0 ? intRifLines.length * 3.6 + 1.5 : 0) +
@@ -199,6 +205,9 @@ export function generaRicevutaContabilePDF(ricevuta: RicevutaContabile, tesorier
 
   doc.text(intCfLines, colRightX + 4, yD);
   yD += intCfLines.length * 3.6 + 1.0;
+
+  doc.text(intTelLines, colRightX + 4, yD);
+  yD += intTelLines.length * 3.6 + 1.0;
 
   doc.setFont('helvetica', ricevuta.emailNonDisponibile ? 'italic' : 'normal');
   doc.setFontSize(7.1);

@@ -90,6 +90,7 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
   doc.setFontSize(7.5);
   const debIndLines = doc.splitTextToSize(sanitizeWinAnsi(`Indirizzo Sede: ${nota.indirizzoDebitore || 'N.D.'}`), boxInnerW);
   const debCfLines = doc.splitTextToSize(sanitizeWinAnsi(`P.IVA / Cod. Fiscale: ${nota.partitaIvaCodiceFiscale || 'N.D.'}`), boxInnerW);
+  const debTelLines = doc.splitTextToSize(sanitizeWinAnsi(`Telefono: ${nota.telefonoDebitore?.trim() || 'N.D.'}`), boxInnerW);
   const emailLabel = nota.emailNonDisponibile
     ? "Email: Non disponibile (dichiarato non in possesso all'emissione)"
     : nota.emailDestinatario
@@ -131,6 +132,8 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
     debIndLines.length * 3.6 +
     1.0 +
     debCfLines.length * 3.6 +
+    1.0 +
+    debTelLines.length * 3.6 +
     1.0 +
     (debEmailLines.length > 0 ? debEmailLines.length * 3.5 + 1.0 : 0) +
     (debPecLines.length > 0 ? debPecLines.length * 3.5 + 1.0 : 0) +
@@ -202,6 +205,9 @@ export function generaNotaDiDebitoPDF(nota: NotaDiDebito, tesoriere?: DatiTesori
 
   doc.text(debCfLines, colRightX + 4, yD);
   yD += debCfLines.length * 3.6 + 1.0;
+
+  doc.text(debTelLines, colRightX + 4, yD);
+  yD += debTelLines.length * 3.6 + 1.0;
 
   if (debEmailLines.length > 0) {
     doc.setFont('helvetica', nota.emailNonDisponibile ? 'italic' : 'normal');
