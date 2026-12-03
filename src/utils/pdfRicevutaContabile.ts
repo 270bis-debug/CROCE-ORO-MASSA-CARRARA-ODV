@@ -109,8 +109,18 @@ export function generaRicevutaContabilePDF(ricevuta: RicevutaContabile, tesorier
 
   const intEmailLines = doc.splitTextToSize(sanitizeWinAnsi(emailTxt), boxInnerW);
   const intPecLines = doc.splitTextToSize(sanitizeWinAnsi(pecTxt), boxInnerW);
-  const intRifLines = ricevuta.codiceServizioRiferimento
-    ? doc.splitTextToSize(sanitizeWinAnsi(`Rif. Servizio / Pratica: ${ricevuta.codiceServizioRiferimento}`), boxInnerW)
+  const rifServizioCodice = ricevuta.codiceServizioRiferimento || ricevuta.servizioCollegatoId;
+  const rifServizioExtra = [
+    ricevuta.servizioCollegatoData ? `del ${ricevuta.servizioCollegatoData}` : '',
+    ricevuta.servizioCollegatoMezzo ? `Mezzo ${ricevuta.servizioCollegatoMezzo}` : ''
+  ].filter(Boolean).join(' • ');
+  const intRifLines = rifServizioCodice
+    ? doc.splitTextToSize(
+        sanitizeWinAnsi(
+          `${ricevuta.servizioCollegatoId ? 'Servizio Collegato' : 'Rif. Servizio / Pratica'}: ${rifServizioCodice}${rifServizioExtra ? ` (${rifServizioExtra})` : ''}`
+        ),
+        boxInnerW
+      )
     : [];
 
   const destH =

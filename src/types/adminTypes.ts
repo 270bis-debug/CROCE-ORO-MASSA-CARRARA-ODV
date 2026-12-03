@@ -323,6 +323,10 @@ export interface RicevutaContabile {
   pecNonDisponibile?: boolean; // Dichiarazione di non possesso indirizzo PEC al momento dell'emissione
   causale: string;
   codiceServizioRiferimento?: string;
+  servizioCollegatoId?: string;
+  servizioCollegatoData?: string;
+  servizioCollegatoMezzo?: string;
+  aggiornaServizioArchivio?: boolean;
   importoTotale: number;
   metodoPagamento: string;
   contoAccredito?: string;

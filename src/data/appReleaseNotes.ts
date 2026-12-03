@@ -52,6 +52,21 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.5',
+    dataPubblicazione: '2026-12-03',
+    oraPubblicazione: '12:40',
+    updatedAt: 1796298000000,
+    titolo: 'Novità Aggiornamento App v5.7.5 — Collegamento Ricevute ai Servizi in Archivio',
+    priorita: 'Ordinaria',
+    changes: [
+      {
+        gruppoLabel: 'Contabilità — Emissione Ricevute',
+        testo: 'Nella sottosezione Emissione Ricevute è ora possibile collegare una ricevuta nuova o esistente a qualsiasi servizio effettuato presente in archivio (anche se il volontario non ha registrato correttamente i dati), con ricerca rapida, compilazione automatica di intestatario, CF/P.IVA, causale, importo e metodo di pagamento, avviso in caso di donazione/ricevuta già collegata, aggiornamento automatico della scheda servizio in archivio e riferimento stampato sul PDF della ricevuta.',
+        scopes: ['admin', 'direttivo', 'tesoreria'],
+      },
+    ],
+  },
+  {
     version: '5.7.4',
     dataPubblicazione: '2026-12-03',
     oraPubblicazione: '11:30',

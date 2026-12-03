@@ -596,6 +596,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [formRicPecNonDisponibile, setFormRicPecNonDisponibile] = useState(false);
   const [formRicCausale, setFormRicCausale] = useState('');
   const [formRicRiferimento, setFormRicRiferimento] = useState('');
+  const [formRicServizioCollegatoId, setFormRicServizioCollegatoId] = useState('');
+  const [ricercaServizioRicevuta, setRicercaServizioRicevuta] = useState('');
+  const [formRicAggiornaServizioArchivio, setFormRicAggiornaServizioArchivio] = useState(true);
   const [formRicImporto, setFormRicImporto] = useState<string>('');
   const [formRicMetodo, setFormRicMetodo] = useState<string>('Contanti');
   const [formRicNote, setFormRicNote] = useState('');
@@ -1621,6 +1624,243 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     mostraAvviso(`Nota di Debito ${nuovaNota.numeroProgressivo} salvata in archivio con successo.`);
   };
 
+  // Collegamento opzionale Ricevuta Contabile -> Servizio presente in archivio (procedura analoga a Donazioni e Note di Debito)
+  const serviziArchivioOrdinatiPerRicevuta = React.useMemo(() => {
+    const q = ricercaServizioRicevuta.trim().toLowerCase();
+    return (serviziArchivio || []).filter((s) => {
+      if (!q) return true;
+      const hay = [
+        s.codice,
+        s.id,
+        s.data,
+        s.mezzo,
+        s.ambito,
+        s.tipoServizio,
+        s.chiamante,
+        s.paziente,
+        s.proprietarioImmobile?.nomeCognome,
+        s.indirizzoIntervento,
+        s.destinazione,
+        s.volontarioNome,
+        estraiCfPivaDonatore(s)
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [serviziArchivio, ricercaServizioRicevuta]);
+
+  const servizioCollegatoSelezionatoPerRicevuta = React.useMemo(() => {
+    if (!formRicServizioCollegatoId) return null;
+    return (serviziArchivio || []).find((s) => (s.id || s.codice) === formRicServizioCollegatoId) || null;
+  }, [serviziArchivio, formRicServizioCollegatoId]);
+
+  const handleSelezionaServizioPerRicevuta = (servizioId: string) => {
+    setFormRicServizioCollegatoId(servizioId);
+    if (!servizioId) {
+      setFormRicRiferimento('');
+      return;
+    }
+    const srv = (serviziArchivio || []).find((s) => (s.id || s.codice) === servizioId);
+    if (!srv) return;
+
+    const codiceSrv = srv.codice || servizioId;
+    setFormRicRiferimento(codiceSrv);
+
+    const propDest = srv.datiDestinazione?.proprietario;
+    const propDestNome = propDest
+      ? `${propDest.nome || ''} ${propDest.cognome || ''}`.trim()
+      : '';
+    const donatoreEstratto = estraiNomeDonatore(srv);
+    const intestatarioSuggerito =
+      srv.proprietarioImmobile?.nomeCognome?.trim() ||
+      propDestNome ||
+      (donatoreEstratto && donatoreEstratto !== 'Richiedente Privato' ? donatoreEstratto : '') ||
+      srv.chiamante?.trim() ||
+      '';
+    if (intestatarioSuggerito) {
+      setFormRicIntestatario(intestatarioSuggerito);
+    }
+
+    const cfSuggerito =
+      estraiCfPivaDonatore(srv) ||
+      srv.proprietarioImmobile?.codiceFiscale?.trim().toUpperCase() ||
+      '';
+    if (cfSuggerito) {
+      setFormRicCfPiva(cfSuggerito);
+    }
+
+    const indPropDest = propDest
+      ? [
+          propDest.indirizzo,
+          [propDest.cap, propDest.comune].filter(Boolean).join(' '),
+          propDest.provincia ? `(${propDest.provincia})` : ''
+        ]
+          .filter(Boolean)
+          .join(', ')
+          .trim()
+      : '';
+    const indirizzoSuggerito =
+      srv.proprietarioImmobile?.indirizzoResidenza?.trim() ||
+      indPropDest ||
+      srv.indirizzoIntervento?.trim() ||
+      '';
+    if (indirizzoSuggerito) {
+      setFormRicIndirizzo(indirizzoSuggerito);
+    }
+
+    const emailProp = propDest?.email?.trim() || srv.datiDestinazione?.donazione?.donatoreAltro?.email?.trim() || '';
+    if (emailProp && emailProp.includes('@')) {
+      setFormRicEmail(emailProp);
+      setFormRicEmailNonDisponibile(false);
+    }
+
+    const tratta = [srv.indirizzoIntervento, srv.destinazione].filter(Boolean).join(' -> ');
+    const tipoSrv = srv.tipoServizio || srv.ambito || 'Servizio Operativo';
+    const prefissoCausale =
+      formRicTipologia === 'Erogazione Liberale / Donazione'
+        ? 'Erogazione liberale collegata a servizio'
+        : `${formRicTipologia} — servizio`;
+    setFormRicCausale(
+      `${prefissoCausale} ${codiceSrv} (${tipoSrv})${srv.data ? ` del ${srv.data}` : ''}${srv.mezzo ? ` • Mezzo ${srv.mezzo}` : ''}${tratta ? ` — ${tratta}` : ''}`
+    );
+
+    const impEsistente = estraiImportoDonazione(srv);
+    if (impEsistente > 0 && !formRicImporto.trim()) {
+      setFormRicImporto(impEsistente.toFixed(2));
+    }
+
+    const metodoSrvRaw = String(
+      srv.metodoDonazione || srv.metodoPagamento || srv.datiDestinazione?.donazione?.metodo || ''
+    ).toLowerCase();
+    if (metodoSrvRaw.includes('pos') || metodoSrvRaw.includes('carta') || metodoSrvRaw.includes('bancomat')) {
+      setFormRicMetodo('POS / Carta di Credito / Bancomat');
+    } else if (metodoSrvRaw.includes('contant')) {
+      setFormRicMetodo('Contanti');
+    } else if (metodoSrvRaw.includes('poste')) {
+      setFormRicMetodo(`Bonifico / C/C Postale - ${bancaPoste} (IBAN: ${ibanPoste} / C/C ${ccPostale})`);
+    } else if (metodoSrvRaw.includes('bonific')) {
+      setFormRicMetodo(`Bonifico Bancario - ${bancaCreditAgricole} (IBAN: ${ibanCreditAgricole})`);
+    }
+  };
+
+  // Aggiorna la scheda servizio in archivio quando una ricevuta viene collegata a un servizio svolto
+  const sincronizzaServizioArchivioDaRicevuta = (ricevuta: RicevutaContabile) => {
+    if (!ricevuta.servizioCollegatoId || ricevuta.aggiornaServizioArchivio === false || !onAggiornaServizioArchivio) {
+      return;
+    }
+    const srv = (serviziArchivio || []).find(
+      (s) => (s.id || s.codice) === ricevuta.servizioCollegatoId
+    );
+    if (!srv) return;
+
+    const isDonazione = ricevuta.tipologia === 'Erogazione Liberale / Donazione';
+    const metodoLow = String(ricevuta.metodoPagamento || '').toLowerCase();
+    const metodoBreve =
+      metodoLow.includes('pos') || metodoLow.includes('carta') || metodoLow.includes('bancomat')
+        ? 'pos'
+        : metodoLow.includes('contant')
+          ? 'contanti'
+          : ricevuta.metodoPagamento;
+
+    const baseDatiDest = srv.datiDestinazione || {
+      proprietario: {
+        nome: '',
+        cognome: '',
+        indirizzo: '',
+        cap: '',
+        comune: '',
+        provincia: '',
+        telefono: '',
+        email: ''
+      },
+      firmaProprietario: null,
+      strutturaVeterinaria: {
+        isVeterinario: false,
+        nomeStrutturaOVeterinario: '',
+        firmaVeterinario: null
+      }
+    };
+    const cfPulito = (ricevuta.codiceFiscalePartitaIva || '').trim().toUpperCase();
+    const prevDonDest = baseDatiDest.donazione || {};
+
+    const servizioAggiornato: any = {
+      ...srv,
+      ricevutaContabileId: ricevuta.id,
+      ricevutaContabileNumero: ricevuta.numeroProgressivo,
+      ricevutaContabileTipologia: ricevuta.tipologia,
+      ricevutaContabileData: ricevuta.dataEmissione,
+      ricevutaContabileImporto: ricevuta.importoTotale,
+      ...(isDonazione
+        ? {
+            donazioneLibera: ricevuta.importoTotale.toFixed(2),
+            importoDonazione: ricevuta.importoTotale.toFixed(2),
+            metodoDonazione: ricevuta.metodoPagamento,
+            metodoPagamento: ricevuta.metodoPagamento,
+            ricevutaDonazione: ricevuta.numeroProgressivo,
+            donatore: ricevuta.intestatario,
+            codiceFiscaleDonatore: cfPulito || srv.codiceFiscaleDonatore || undefined,
+            partitaIvaCodiceFiscale: cfPulito || srv.partitaIvaCodiceFiscale || undefined,
+            paziente: srv.paziente || ricevuta.intestatario,
+            noteDonazione: ricevuta.causale,
+            dataDonazione: ricevuta.dataEmissione,
+            donazione: {
+              importo: ricevuta.importoTotale,
+              somma: ricevuta.importoTotale,
+              modalita: ricevuta.metodoPagamento,
+              codiceFiscale: cfPulito || undefined,
+              note: ricevuta.causale,
+              ricevente: operatoreCorrente
+            },
+            datiDestinazione: {
+              ...baseDatiDest,
+              proprietario: {
+                ...(baseDatiDest.proprietario || {}),
+                ...(cfPulito && prevDonDest.tipoDonatore !== 'altro' ? { codiceFiscale: cfPulito } : {}),
+                ...(ricevuta.emailDestinatario && !baseDatiDest.proprietario?.email
+                  ? { email: ricevuta.emailDestinatario }
+                  : {})
+              },
+              donazione: {
+                ...prevDonDest,
+                ricevuta: true,
+                somma: ricevuta.importoTotale,
+                metodo: metodoBreve,
+                ...(prevDonDest.tipoDonatore === 'altro' && cfPulito
+                  ? {
+                      donatoreAltro: {
+                        ...(prevDonDest.donatoreAltro || {}),
+                        codiceFiscale: cfPulito
+                      }
+                    }
+                  : {})
+              }
+            }
+          }
+        : {
+            ricevutaDonazione: srv.ricevutaDonazione || ricevuta.numeroProgressivo,
+            partitaIvaCodiceFiscale: cfPulito || srv.partitaIvaCodiceFiscale || undefined
+          })
+    };
+
+    onAggiornaServizioArchivio(servizioAggiornato);
+
+    // Se era una donazione, rimuove eventuali record duplicati in donazioniExtra riferiti allo stesso servizio
+    if (isDonazione) {
+      const chiaveColl = String(srv.id || srv.codice);
+      const extraRipulite = donazioniExtra.filter(
+        (d) => String(d.servizioCollegatoId || '') !== chiaveColl && String(d.codice || '') !== String(srv.codice || '')
+      );
+      if (extraRipulite.length !== donazioniExtra.length) {
+        setDonazioniExtra(extraRipulite);
+        try {
+          localStorage.setItem('croceoro_donazioni_extra_v1', JSON.stringify(extraRipulite));
+        } catch {}
+      }
+    }
+  };
+
   // Emissione, Modifica, Annullamento e Rimozione Ricevute Contabili (Sotto-sezione 9)
   const apriModaleNuovaRicevuta = () => {
     setEditingRicevutaId(null);
@@ -1635,6 +1875,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormRicPecNonDisponibile(false);
     setFormRicCausale('');
     setFormRicRiferimento('');
+    setFormRicServizioCollegatoId('');
+    setRicercaServizioRicevuta('');
+    setFormRicAggiornaServizioArchivio(true);
     setFormRicImporto('');
     setFormRicMetodo('Contanti');
     setFormRicNote('');
@@ -1654,6 +1897,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormRicPecNonDisponibile(Boolean(r.pecNonDisponibile));
     setFormRicCausale(r.causale || '');
     setFormRicRiferimento(r.codiceServizioRiferimento || '');
+    setFormRicServizioCollegatoId(r.servizioCollegatoId || '');
+    setRicercaServizioRicevuta('');
+    setFormRicAggiornaServizioArchivio(r.aggiornaServizioArchivio !== false);
     setFormRicImporto(String(r.importoTotale ?? ''));
     setFormRicMetodo(r.metodoPagamento || 'Contanti');
     setFormRicNote(r.note || '');
@@ -1713,6 +1959,10 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     const ibanAccredito = metodoCustomSel?.coordinateODettagli || (isPoste ? ibanPoste : isCredit ? ibanCreditAgricole : undefined);
     const ccPostaleAccredito = isPoste ? ccPostale : undefined;
 
+    const srvCollegato = formRicServizioCollegatoId
+      ? (serviziArchivio || []).find((s) => (s.id || s.codice) === formRicServizioCollegatoId)
+      : undefined;
+
     const nuovaRicevuta: RicevutaContabile = {
       id: existingRic?.id || `ric-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       numeroProgressivo,
@@ -1726,7 +1976,11 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       pecDestinatario: formRicPecNonDisponibile ? undefined : pecPulita,
       pecNonDisponibile: formRicPecNonDisponibile,
       causale,
-      codiceServizioRiferimento: formRicRiferimento.trim() || undefined,
+      codiceServizioRiferimento: formRicRiferimento.trim() || srvCollegato?.codice || undefined,
+      servizioCollegatoId: formRicServizioCollegatoId || undefined,
+      servizioCollegatoData: srvCollegato?.data || existingRic?.servizioCollegatoData || undefined,
+      servizioCollegatoMezzo: srvCollegato?.mezzo || existingRic?.servizioCollegatoMezzo || undefined,
+      aggiornaServizioArchivio: formRicServizioCollegatoId ? formRicAggiornaServizioArchivio : undefined,
       importoTotale: Math.round(importoNum * 100) / 100,
       metodoPagamento: formRicMetodo,
       contoAccredito,
@@ -1741,13 +1995,18 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
 
     if (existingRic) {
       salvaRicevuteContabilita(listaRicevute.map((r) => (r.id === existingRic.id ? nuovaRicevuta : r)));
+      sincronizzaServizioArchivioDaRicevuta(nuovaRicevuta);
       setEditingRicevutaId(null);
       setModaleNuovaRicevutaAperta(false);
       onNotificaRadio?.(
-        `✏️ RICEVUTA MODIFICATA: Aggiornata ricevuta ${nuovaRicevuta.numeroProgressivo} (€ ${nuovaRicevuta.importoTotale.toFixed(2)}) da ${operatoreCorrente}`,
+        `✏️ RICEVUTA MODIFICATA: Aggiornata ricevuta ${nuovaRicevuta.numeroProgressivo} (€ ${nuovaRicevuta.importoTotale.toFixed(2)})${nuovaRicevuta.codiceServizioRiferimento ? ` collegata a ${nuovaRicevuta.codiceServizioRiferimento}` : ''} da ${operatoreCorrente}`,
         'sistema'
       );
-      mostraAvviso(`Ricevuta ${nuovaRicevuta.numeroProgressivo} aggiornata con successo.`);
+      mostraAvviso(
+        nuovaRicevuta.servizioCollegatoId
+          ? `Ricevuta ${nuovaRicevuta.numeroProgressivo} aggiornata e collegata al servizio ${nuovaRicevuta.codiceServizioRiferimento || nuovaRicevuta.servizioCollegatoId}.`
+          : `Ricevuta ${nuovaRicevuta.numeroProgressivo} aggiornata con successo.`
+      );
       return;
     }
 
@@ -1760,22 +2019,29 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const salvaBozzaRicevutaInArchivio = (nuovaRicevuta: RicevutaContabile) => {
     if (listaRicevute.some((r) => r.id === nuovaRicevuta.id)) {
       salvaRicevuteContabilita(listaRicevute.map((r) => (r.id === nuovaRicevuta.id ? nuovaRicevuta : r)));
+      sincronizzaServizioArchivioDaRicevuta(nuovaRicevuta);
       return;
     }
     salvaRicevuteContabilita([nuovaRicevuta, ...listaRicevute]);
+    sincronizzaServizioArchivioDaRicevuta(nuovaRicevuta);
+    const rifSrv = nuovaRicevuta.codiceServizioRiferimento || nuovaRicevuta.servizioCollegatoId;
     onNotificaRadio?.(
-      `🧾 RICEVUTA CONTABILE: Emessa ricevuta ${nuovaRicevuta.numeroProgressivo} di € ${nuovaRicevuta.importoTotale.toFixed(2)} a ${nuovaRicevuta.intestatario}`,
+      `🧾 RICEVUTA CONTABILE: Emessa ricevuta ${nuovaRicevuta.numeroProgressivo} di € ${nuovaRicevuta.importoTotale.toFixed(2)} a ${nuovaRicevuta.intestatario}${rifSrv ? ` (collegata al servizio ${rifSrv})` : ''}`,
       'sistema'
     );
     if (!isAdmin) {
       inviaNotificaModificaAdmin(
         'contabilita',
-        'Nuova ricevuta emessa',
-        `Emessa ricevuta ${nuovaRicevuta.numeroProgressivo} (${nuovaRicevuta.tipologia}) a ${nuovaRicevuta.intestatario} per € ${nuovaRicevuta.importoTotale.toFixed(2)}`,
+        rifSrv ? 'Nuova ricevuta emessa e collegata a servizio' : 'Nuova ricevuta emessa',
+        `Emessa ricevuta ${nuovaRicevuta.numeroProgressivo} (${nuovaRicevuta.tipologia}) a ${nuovaRicevuta.intestatario} per € ${nuovaRicevuta.importoTotale.toFixed(2)}${rifSrv ? ` — collegata al servizio ${rifSrv}` : ''}`,
         operatoreCorrente
       );
     }
-    mostraAvviso(`Ricevuta ${nuovaRicevuta.numeroProgressivo} salvata in archivio con successo.`);
+    mostraAvviso(
+      rifSrv
+        ? `Ricevuta ${nuovaRicevuta.numeroProgressivo} salvata e collegata al servizio ${rifSrv} in archivio.`
+        : `Ricevuta ${nuovaRicevuta.numeroProgressivo} salvata in archivio con successo.`
+    );
   };
 
   const handleConfermaAnnullaRicevuta = () => {
@@ -5764,7 +6030,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                   <span>Registro Emissione Ricevute Ufficiali</span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Emissione ricevute numerate per erogazioni liberali, rimborsi spese, contributi associativi e quietanze (con acquisizione obbligatoria di Email e PEC o dichiarazione di non possesso).
+                  Emissione ricevute numerate per erogazioni liberali, rimborsi spese, contributi associativi e quietanze, con collegamento opzionale a un servizio svolto in archivio e acquisizione obbligatoria di Email e PEC.
                 </p>
               </div>
 
@@ -6068,8 +6334,16 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                             </td>
                             <td className="py-3 px-4 text-slate-300 max-w-xs">
                               <div>{r.causale}</div>
-                              {r.codiceServizioRiferimento && (
-                                <div className="text-[10px] text-purple-300 font-mono mt-0.5">Rif: {r.codiceServizioRiferimento}</div>
+                              {(r.servizioCollegatoId || r.codiceServizioRiferimento) && (
+                                <div className="mt-1 inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded-md bg-purple-950/70 border border-purple-500/40 text-[10px] text-purple-200 font-mono">
+                                  <Link2 className="w-3 h-3 text-purple-400 shrink-0" />
+                                  <span>
+                                    {r.servizioCollegatoId ? 'Servizio:' : 'Rif:'}{' '}
+                                    <strong className="text-purple-100">{r.codiceServizioRiferimento || r.servizioCollegatoId}</strong>
+                                    {r.servizioCollegatoData ? ` • ${r.servizioCollegatoData}` : ''}
+                                    {r.servizioCollegatoMezzo ? ` (${r.servizioCollegatoMezzo})` : ''}
+                                  </span>
+                                </div>
                               )}
                             </td>
                             <td className={`py-3 px-4 font-mono font-black text-sm whitespace-nowrap ${isAnnullata ? 'text-rose-400 line-through' : 'text-emerald-400'}`}>
@@ -6255,6 +6529,128 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             {/* Form Scrollabile */}
             <form onSubmit={handleEmettiRicevutaContabile} className="flex flex-col flex-1 min-h-0 mt-3">
               <div className="flex-1 overflow-y-auto pr-1 sm:pr-2 space-y-3.5 text-xs py-1 overscroll-contain">
+                {/* COLLEGAMENTO OPZIONALE A SERVIZIO GIÀ SVOLTO IN ARCHIVIO (come Donazioni e Note di Debito) */}
+                <div className="bg-slate-950/90 border border-purple-500/40 rounded-2xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-black uppercase text-purple-300 flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                      <span>Collega a Servizio Svolto in Archivio (Opzionale)</span>
+                    </label>
+                    <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                      {(serviziArchivio || []).length} in archivio
+                    </span>
+                  </div>
+
+                  {(serviziArchivio || []).length > 5 && (
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                      <input
+                        type="text"
+                        value={ricercaServizioRicevuta}
+                        onChange={(e) => setRicercaServizioRicevuta(e.target.value)}
+                        placeholder="Filtra servizi in archivio per codice, data, mezzo, indirizzo, volontario o chiamante..."
+                        className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-[11px] placeholder-slate-500 focus:outline-none focus:border-purple-500"
+                      />
+                    </div>
+                  )}
+
+                  <select
+                    value={formRicServizioCollegatoId}
+                    onChange={(e) => handleSelezionaServizioPerRicevuta(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs cursor-pointer focus:border-purple-500 focus:outline-none"
+                  >
+                    <option value="">-- Nessun servizio collegato (Ricevuta autonoma / manuale) --</option>
+                    {serviziArchivioOrdinatiPerRicevuta.map((s) => {
+                      const sid = s.id || s.codice;
+                      const impEs = estraiImportoDonazione(s);
+                      const ricGiaColl = listaRicevute.find(
+                        (r) =>
+                          r.stato !== 'Annullata' &&
+                          r.id !== editingRicevutaId &&
+                          (r.servizioCollegatoId === sid || (s.codice && r.codiceServizioRiferimento === s.codice))
+                      );
+                      const labelPersona = s.paziente || s.chiamante || s.proprietarioImmobile?.nomeCognome || '';
+                      const labelTipo = s.tipoServizio || s.ambito || 'Servizio';
+                      return (
+                        <option key={sid} value={sid}>
+                          [{s.codice || sid}] {s.data || ''} • {labelTipo} ({s.mezzo || 'N/D'})
+                          {labelPersona ? ` • ${labelPersona}` : ''}
+                          {impEs > 0 ? ` [Donazione €${impEs.toFixed(2)}]` : ''}
+                          {ricGiaColl ? ` [Già con ${ricGiaColl.numeroProgressivo}]` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  {servizioCollegatoSelezionatoPerRicevuta && (() => {
+                    const srvSel = servizioCollegatoSelezionatoPerRicevuta;
+                    const sidSel = srvSel.id || srvSel.codice;
+                    const ricGiaCollegata = listaRicevute.find(
+                      (r) =>
+                        r.stato !== 'Annullata' &&
+                        r.id !== editingRicevutaId &&
+                        (r.servizioCollegatoId === sidSel || (srvSel.codice && r.codiceServizioRiferimento === srvSel.codice))
+                    );
+                    const impEsistenteSrv = estraiImportoDonazione(srvSel);
+                    return (
+                      <div className="p-2.5 rounded-xl bg-purple-950/40 border border-purple-500/40 space-y-1.5 text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-black text-purple-200 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                            Servizio collegato: {srvSel.codice || srvSel.id}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleSelezionaServizioPerRicevuta('')}
+                            className="text-[10px] font-bold text-slate-300 hover:text-white underline cursor-pointer"
+                          >
+                            Scollega
+                          </button>
+                        </div>
+                        <div className="text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
+                          <span>Data: <strong className="text-white">{srvSel.data || '-'}</strong></span>
+                          <span>Mezzo: <strong className="text-amber-300 font-mono">{srvSel.mezzo || 'N/D'}</strong></span>
+                          {srvSel.volontarioNome && (
+                            <span>Equipaggio: <strong className="text-cyan-300">{srvSel.volontarioNome}</strong></span>
+                          )}
+                        </div>
+                        {(srvSel.indirizzoIntervento || srvSel.destinazione) && (
+                          <div className="text-slate-400 truncate">
+                            Tratta: {[srvSel.indirizzoIntervento, srvSel.destinazione].filter(Boolean).join(' → ')}
+                          </div>
+                        )}
+                        {impEsistenteSrv > 0 && (
+                          <div className="text-amber-300 font-bold flex items-center gap-1 pt-0.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Questo servizio riporta già una donazione di € {impEsistenteSrv.toFixed(2)}: se confermi l&apos;aggiornamento scheda verrà allineata a questa ricevuta.
+                            </span>
+                          </div>
+                        )}
+                        {ricGiaCollegata && (
+                          <div className="text-rose-300 font-bold flex items-center gap-1 pt-0.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Attenzione: questo servizio risulta già collegato alla ricevuta {ricGiaCollegata.numeroProgressivo} (€ {Number(ricGiaCollegata.importoTotale || 0).toFixed(2)}).
+                            </span>
+                          </div>
+                        )}
+                        <label className="flex items-start gap-2 pt-1.5 mt-1 border-t border-purple-500/30 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={formRicAggiornaServizioArchivio}
+                            onChange={(e) => setFormRicAggiornaServizioArchivio(e.target.checked)}
+                            className="mt-0.5 w-3.5 h-3.5 accent-emerald-500 cursor-pointer shrink-0"
+                          />
+                          <span className="text-[10.5px] text-emerald-200 leading-snug font-semibold">
+                            Aggiorna automaticamente anche la scheda del servizio in archivio con numero ricevuta, importo, intestatario, CF/P.IVA e metodo di pagamento
+                          </span>
+                        </label>
+                      </div>
+                    );
+                  })()}
+                </div>
+
                 {/* Tipologia, Data e Importo */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
