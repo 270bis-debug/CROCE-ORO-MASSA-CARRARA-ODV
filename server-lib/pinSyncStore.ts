@@ -798,11 +798,24 @@ export async function authenticatePinSyncRequest(
 
   // 4. Individual Volunteer / Operator / Dirigente PIN verification (No Google required!)
   const volId = String(req.headers['x-croce-oro-vol-id'] || bodyOverride?.volontarioId || '').trim();
-  const pinHash = String(req.headers['x-croce-oro-pin-hash'] || bodyOverride?.pinHash || '')
+  const primaryPinHash = String(req.headers['x-croce-oro-pin-hash'] || bodyOverride?.pinHash || '')
     .trim()
     .toLowerCase();
+  const altPinHashesRaw = String(req.headers['x-croce-oro-pin-hash-alt'] || '').trim();
+  const providedPinHashes: string[] = [];
+  if (/^[0-9a-f]{64}$/.test(primaryPinHash)) {
+    providedPinHashes.push(primaryPinHash);
+  }
+  if (altPinHashesRaw) {
+    for (const part of altPinHashesRaw.split(',')) {
+      const clean = part.trim().toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(clean) && !providedPinHashes.includes(clean) && providedPinHashes.length < 3) {
+        providedPinHashes.push(clean);
+      }
+    }
+  }
 
-  if (volId && /^[a-zA-Z0-9_\-]{1,128}$/.test(volId) && /^[0-9a-f]{64}$/.test(pinHash)) {
+  if (volId && /^[a-zA-Z0-9_\-]{1,128}$/.test(volId) && providedPinHashes.length > 0) {
     if (isRateLimited(ip, volId)) {
       return {
         authorized: false,
@@ -815,16 +828,19 @@ export async function authenticatePinSyncRequest(
       };
     }
 
+    const findMatchingCandidate = <T extends { pinHash: string; bloccatoPerTentativi?: boolean }>(list: T[]) =>
+      list.find(
+        (c) =>
+          !c.bloccatoPerTentativi &&
+          providedPinHashes.some((h) => timingSafeHexEqual(h, c.pinHash))
+      );
+
     let candidates = await resolveVolunteerCandidatesOnServer(volId, false);
-    let matched = candidates.find(
-      (c) => !c.bloccatoPerTentativi && timingSafeHexEqual(pinHash, c.pinHash)
-    );
+    let matched = findMatchingCandidate(candidates);
     if (!matched) {
       // Bypass 45s roster cache once in case the volunteer just changed their PIN or roster was just published
       candidates = await resolveVolunteerCandidatesOnServer(volId, true);
-      matched = candidates.find(
-        (c) => !c.bloccatoPerTentativi && timingSafeHexEqual(pinHash, c.pinHash)
-      );
+      matched = findMatchingCandidate(candidates);
     }
 
     if (matched) {
@@ -855,6 +871,18 @@ export async function authenticatePinSyncRequest(
       reason: blocked
         ? 'Profilo bloccato: contatta l’Amministratore per lo sblocco.'
         : 'PIN non riconosciuto sul server.',
+    };
+  }
+
+  if (/^[0-9a-f]{64}$/.test(providedAdminHash) && !configuredAdminPin) {
+    return {
+      authorized: false,
+      accessLevel: 'none',
+      actorId: '',
+      actorName: '',
+      method: 'none',
+      reason:
+        'Account Amministratore Centrale: per sincronizzare solo con PIN imposta ADMIN_SYNC_PIN su Vercel oppure clicca "Connetti con Google" (o accedi con un profilo personale).',
     };
   }
 
@@ -900,7 +928,7 @@ export async function handlePinSyncHttpRequest(
   }
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Croce-Oro-Vol-Id, X-Croce-Oro-Pin-Hash, X-Croce-Oro-Admin-Pin-Hash, X-Requested-With'
+    'Content-Type, Authorization, X-Croce-Oro-Vol-Id, X-Croce-Oro-Pin-Hash, X-Croce-Oro-Pin-Hash-Alt, X-Croce-Oro-Admin-Pin-Hash, X-Requested-With'
   );
 
   if (req.method === 'OPTIONS') {

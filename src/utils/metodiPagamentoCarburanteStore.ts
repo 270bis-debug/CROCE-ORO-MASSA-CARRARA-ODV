@@ -4,6 +4,10 @@ export interface MetodoPagamentoCarburante {
   id: string;
   nome: string;
   codiceCarta?: string;
+  numeroCarta?: string;
+  circuitoCarta?: string;
+  scadenzaCarta?: string;
+  pinCarta?: string;
   descrizione?: string;
   mezzoSiglaAssegnato?: string;
   attivo: boolean;
@@ -99,6 +103,10 @@ export function normalizzaMetodiPagamentoCarburante(rawList: any[]): MetodoPagam
       id,
       nome,
       codiceCarta: item?.codiceCarta ? String(item.codiceCarta).trim() : undefined,
+      numeroCarta: item?.numeroCarta ? String(item.numeroCarta).trim() : undefined,
+      circuitoCarta: item?.circuitoCarta ? String(item.circuitoCarta).trim() : undefined,
+      scadenzaCarta: item?.scadenzaCarta ? String(item.scadenzaCarta).trim() : undefined,
+      pinCarta: item?.pinCarta ? String(item.pinCarta).trim() : undefined,
       descrizione: item?.descrizione ? String(item.descrizione).trim() : undefined,
       mezzoSiglaAssegnato: item?.mezzoSiglaAssegnato ? String(item.mezzoSiglaAssegnato).trim() : undefined,
       attivo: item?.attivo !== false,

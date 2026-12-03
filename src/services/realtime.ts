@@ -607,6 +607,13 @@ class RealtimeService {
   private lastServicePhoneGpsCoords: { lat: number; lng: number } | null = null;
   private lastGpsSentAt: number = 0;
   private lastGpsSentCoords: { lat: number; lng: number } | null = null;
+  private verifiedPinHashByVolId: Map<string, string> = new Map();
+  private pinSyncAuthInFlight: Promise<{
+    active: boolean;
+    storageMode: 'postgres' | 'file' | 'unconfigured' | 'unknown';
+    accessLevel: 'operator' | 'volunteer' | 'none';
+    error?: string;
+  }> | null = null;
 
   // Cache unificata dello stato cloud tra tutti gli shard / server
   private cloudState: Record<string, any> = {};
@@ -801,8 +808,27 @@ class RealtimeService {
     }
 
     const isUsableVolId = (v: string) => Boolean(v && v !== 'vol-admin' && v !== 'admin-centrale-root');
-    let id = String(this.localRadioClientMeta.volontarioId || '').trim();
-    if (!isUsableVolId(id)) id = '';
+    let profiloScelto = '';
+    try {
+      profiloScelto = String(localStorage.getItem('CROCE_ORO_PROFILO_SCELTO') || '').trim();
+    } catch {}
+
+    // Se in modalità Centrale è attivo l'account generico Amministratore Centrale (senza ID volontario personale),
+    // non mescolare un vecchio CROCE_ORO_VOLONTARIO_LOGGATO che causerebbe un falso errore "PIN non riconosciuto".
+    if (profiloScelto === 'admin') {
+      try {
+        const rawCentrale = localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE');
+        if (rawCentrale) {
+          const parsedCentrale = JSON.parse(rawCentrale);
+          const parsedCentraleId = typeof parsedCentrale?.id === 'string' ? parsedCentrale.id.trim() : '';
+          if (parsedCentrale?.isAdmin && !isUsableVolId(parsedCentraleId)) {
+            return null;
+          }
+        }
+      } catch {}
+    }
+
+    let id = '';
     let nome = '';
     let qualifica = '';
     let mezzo = '';
@@ -821,11 +847,11 @@ class RealtimeService {
         }
         const effectiveId = isUsableVolId(parsedId) ? parsedId : id;
         if (effectiveId && parsedId === effectiveId) {
-          if (typeof parsed.pin === 'string' && /^\d{4}$/.test(parsed.pin.trim())) {
-            extraHashes.push(buildPinResetHash(effectiveId, parsed.pin.trim()));
-          }
           if (typeof parsed.pinHash === 'string' && parsed.pinHash.trim().length === 64) {
             extraHashes.push(parsed.pinHash.trim().toLowerCase());
+          }
+          if (typeof parsed.pin === 'string' && /^\d{4}$/.test(parsed.pin.trim())) {
+            extraHashes.push(buildPinResetHash(effectiveId, parsed.pin.trim()));
           }
         }
         if (!nome) {
@@ -843,17 +869,18 @@ class RealtimeService {
       } catch {}
     };
 
-    // 2. Sessione attiva: se in modalità Centrale/Portale, dai precedenza a CROCE_ORO_UTENTE_CENTRALE
-    let profiloScelto = '';
-    try {
-      profiloScelto = String(localStorage.getItem('CROCE_ORO_PROFILO_SCELTO') || '').trim();
-    } catch {}
+    // 2. Sessione attiva: in modalità Centrale dai priorità assoluta a CROCE_ORO_UTENTE_CENTRALE prima di localRadioClientMeta
     if (profiloScelto === 'admin') {
       readSessionObj('CROCE_ORO_UTENTE_CENTRALE');
       readSessionObj('CROCE_ORO_VOLONTARIO_LOGGATO');
     } else {
       readSessionObj('CROCE_ORO_VOLONTARIO_LOGGATO');
       readSessionObj('CROCE_ORO_UTENTE_CENTRALE');
+    }
+
+    if (!id) {
+      const radioId = String(this.localRadioClientMeta.volontarioId || '').trim();
+      if (isUsableVolId(radioId)) id = radioId;
     }
 
     if (!id) {
@@ -1083,6 +1110,9 @@ class RealtimeService {
     failed: SyncShardId[];
     reason?: string;
   }> {
+    if (this.isRetryingDirtyShards) {
+      return { saved: [], failed: [] };
+    }
     const dirtyIds = Object.keys(this.dirtyLocalShards) as SyncShardId[];
     if (dirtyIds.length === 0) return { saved: [], failed: [] };
 
@@ -5452,11 +5482,14 @@ class RealtimeService {
       headers['Authorization'] = `Bearer ${this.pinSyncToken}`;
       return headers;
     }
-    // 1. Volontario / Operatore / Dirigente loggato via PIN
+    // 1. Volontario / Operatore / Dirigente loggato via PIN (invia anche eventuali hash candidati aggiornati)
     const pinVol = this.getActivePinVolunteerIdentity();
     if (pinVol?.id && pinVol.pinHashes.length > 0) {
       headers['X-Croce-Oro-Vol-Id'] = pinVol.id;
       headers['X-Croce-Oro-Pin-Hash'] = pinVol.pinHashes[0];
+      if (pinVol.pinHashes.length > 1) {
+        headers['X-Croce-Oro-Pin-Hash-Alt'] = pinVol.pinHashes.slice(1, 3).join(',');
+      }
     }
     // 2. Amministratore Centrale loggato via PIN (verificato lato server contro process.env.ADMIN_SYNC_PIN)
     if (typeof localStorage !== 'undefined') {
@@ -5504,83 +5537,103 @@ class RealtimeService {
     if (typeof window === 'undefined') {
       return { active: false, storageMode: 'unknown', accessLevel: 'none' };
     }
-    try {
-      const resp = await this.pinSyncFetch(this.getPinSyncEndpointUrl(), {
-        method: 'POST',
-        body: JSON.stringify({ action: 'auth' }),
-      });
-      const json: any = await resp.json().catch(() => null);
-      if (json?.storageMode) {
-        this.pinSyncStorageMode = json.storageMode;
-      }
-      if (json?.sessionToken) {
-        this.pinSyncToken = String(json.sessionToken);
-      }
-      if (json?.accessLevel) {
-        this.pinSyncAccessLevel = json.accessLevel;
-      }
-      if (json?.actorName) {
-        this.pinSyncActorName = String(json.actorName);
-      }
+    if (this.pinSyncAuthInFlight) {
+      return this.pinSyncAuthInFlight;
+    }
 
-      if (resp.ok && json?.ok && this.pinSyncStorageMode !== 'unconfigured') {
-        this.pinSyncActive = true;
-        this.startPinSyncPolling();
-        this.recomputeConnectionStatus();
-        // Se ci sono modifiche locali in sospeso prima di attivare PIN Sync, caricale subito su Postgres prima del pull
-        if (Object.keys(this.dirtyLocalShards).length > 0) {
-          void this.retryDirtyLocalShards();
+    const runAuth = async (): Promise<{
+      active: boolean;
+      storageMode: 'postgres' | 'file' | 'unconfigured' | 'unknown';
+      accessLevel: 'operator' | 'volunteer' | 'none';
+      error?: string;
+    }> => {
+      try {
+        const pinVolSnapshot = this.getActivePinVolunteerIdentity();
+        const resp = await this.pinSyncFetch(this.getPinSyncEndpointUrl(), {
+          method: 'POST',
+          body: JSON.stringify({ action: 'auth' }),
+        });
+        const json: any = await resp.json().catch(() => null);
+        if (json?.storageMode) {
+          this.pinSyncStorageMode = json.storageMode;
         }
-        if (forcePull) {
-          await this.pullPinSyncShards(true);
+        if (json?.sessionToken) {
+          this.pinSyncToken = String(json.sessionToken);
         }
-        if (!this.pinSyncReadyEmitted) {
-          this.pinSyncReadyEmitted = true;
-          this.emit('pin_sync_ready', {
+        if (json?.accessLevel) {
+          this.pinSyncAccessLevel = json.accessLevel;
+        }
+        if (json?.actorName) {
+          this.pinSyncActorName = String(json.actorName);
+        }
+
+        if (resp.ok && json?.ok && this.pinSyncStorageMode !== 'unconfigured') {
+          if (pinVolSnapshot?.id && pinVolSnapshot.pinHashes[0]) {
+            this.verifiedPinHashByVolId.set(pinVolSnapshot.id, pinVolSnapshot.pinHashes[0]);
+          }
+          this.pinSyncActive = true;
+          this.startPinSyncPolling();
+          this.recomputeConnectionStatus();
+          // Se ci sono modifiche locali in sospeso prima di attivare PIN Sync, caricale subito su Postgres prima del pull
+          if (Object.keys(this.dirtyLocalShards).length > 0) {
+            void this.retryDirtyLocalShards();
+          }
+          if (forcePull) {
+            await this.pullPinSyncShards(true);
+          }
+          if (!this.pinSyncReadyEmitted) {
+            this.pinSyncReadyEmitted = true;
+            this.emit('pin_sync_ready', {
+              storageMode: this.pinSyncStorageMode,
+              accessLevel: this.pinSyncAccessLevel,
+              versions: json?.versions || {},
+            });
+          }
+          return {
+            active: true,
             storageMode: this.pinSyncStorageMode,
             accessLevel: this.pinSyncAccessLevel,
-            versions: json?.versions || {},
-          });
+          };
         }
+
+        // Se l'utente non ha ancora fatto login PIN, fai almeno una sonda leggera dello stato storage
+        if (!json?.storageMode) {
+          const probe = await fetch(`${this.getPinSyncEndpointUrl()}?action=status`, { cache: 'no-store' })
+            .then((r) => r.json())
+            .catch(() => null);
+          if (probe?.storageMode) {
+            this.pinSyncStorageMode = probe.storageMode;
+          }
+        }
+
+        // Se il server Vercel non ha ancora Postgres collegato, informa chiaramente l'utente
+        const effectiveError =
+          this.pinSyncStorageMode === 'unconfigured'
+            ? 'Su Vercel manca ancora il database Postgres collegato (Vercel → Storage → Create Database → Neon Postgres + Redeploy).'
+            : json?.error;
+
+        this.pinSyncActive = false;
+        this.recomputeConnectionStatus();
         return {
-          active: true,
+          active: false,
           storageMode: this.pinSyncStorageMode,
           accessLevel: this.pinSyncAccessLevel,
+          error: effectiveError,
+        };
+      } catch (err: any) {
+        return {
+          active: false,
+          storageMode: this.pinSyncStorageMode,
+          accessLevel: this.pinSyncAccessLevel,
+          error: err?.message,
         };
       }
+    };
 
-      // Se l'utente non ha ancora fatto login PIN, fai almeno una sonda leggera dello stato storage
-      if (!json?.storageMode) {
-        const probe = await fetch(`${this.getPinSyncEndpointUrl()}?action=status`, { cache: 'no-store' })
-          .then((r) => r.json())
-          .catch(() => null);
-        if (probe?.storageMode) {
-          this.pinSyncStorageMode = probe.storageMode;
-        }
-      }
-
-      // Se il server Vercel non ha ancora Postgres collegato, informa chiaramente l'utente
-      const effectiveError =
-        this.pinSyncStorageMode === 'unconfigured'
-          ? 'Su Vercel manca ancora il database Postgres collegato (Vercel → Storage → Create Database → Neon Postgres + Redeploy).'
-          : json?.error;
-
-      this.pinSyncActive = false;
-      this.recomputeConnectionStatus();
-      return {
-        active: false,
-        storageMode: this.pinSyncStorageMode,
-        accessLevel: this.pinSyncAccessLevel,
-        error: effectiveError,
-      };
-    } catch (err: any) {
-      return {
-        active: false,
-        storageMode: this.pinSyncStorageMode,
-        accessLevel: this.pinSyncAccessLevel,
-        error: err?.message,
-      };
-    }
+    this.pinSyncAuthInFlight = runAuth().finally(() => {
+      this.pinSyncAuthInFlight = null;
+    });
+    return this.pinSyncAuthInFlight;
   }
 
   public deactivatePinCloudSync() {
@@ -8794,9 +8847,26 @@ class RealtimeService {
         ordered.push(clean);
       }
     };
+    // 1. Priorità massima: hash già verificato con successo dal server in questa sessione
+    const cachedVerified = this.verifiedPinHashByVolId.get(volId);
+    if (cachedVerified) pushHash(cachedVerified);
+
+    // 2. Priorità al profilo aggiornato sincronizzato dal cloud / public_roster (evita blocchi se la sessione locale ha un vecchio PIN)
+    const list = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
+    const found = list.find((v: any) => v && v.id === volId);
+    if (found) {
+      if (typeof found.pinHash === 'string') pushHash(found.pinHash);
+      if (typeof found.pin === 'string' && /^\d{4}$/.test(found.pin.trim())) {
+        pushHash(buildPinResetHash(volId, found.pin.trim()));
+      }
+    }
+
+    // 3. Eventuali hash passati esplicitamente dalla sessione attiva
     if (Array.isArray(extra)) {
       extra.forEach(pushHash);
     }
+
+    // 4. Fallback da localStorage (sessione Centrale / Volontario e cache anagrafica volontari)
     if (typeof localStorage !== 'undefined') {
       for (const sessionKey of ['CROCE_ORO_UTENTE_CENTRALE', 'CROCE_ORO_VOLONTARIO_LOGGATO']) {
         try {
@@ -8811,14 +8881,21 @@ class RealtimeService {
           }
         } catch {}
       }
-    }
-    const list = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
-    const found = list.find((v: any) => v && v.id === volId);
-    if (found) {
-      if (typeof found.pinHash === 'string') pushHash(found.pinHash);
-      if (typeof found.pin === 'string' && /^\d{4}$/.test(found.pin.trim())) {
-        pushHash(buildPinResetHash(volId, found.pin.trim()));
-      }
+      try {
+        const rawVols = localStorage.getItem('CROCE_ORO_VOLONTARI');
+        if (rawVols) {
+          const parsedVols = JSON.parse(rawVols);
+          if (Array.isArray(parsedVols)) {
+            const localVol = parsedVols.find((v: any) => v && v.id === volId);
+            if (localVol) {
+              if (typeof localVol.pinHash === 'string') pushHash(localVol.pinHash);
+              if (typeof localVol.pin === 'string' && /^\d{4}$/.test(localVol.pin.trim())) {
+                pushHash(buildPinResetHash(volId, localVol.pin.trim()));
+              }
+            }
+          }
+        }
+      } catch {}
     }
     return ordered;
   }

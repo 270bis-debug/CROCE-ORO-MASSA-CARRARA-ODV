@@ -15,7 +15,51 @@ import {
   AlertTriangle,
   Power,
   Ambulance,
+  Calendar,
+  KeyRound,
+  Shield,
+  Hash,
 } from 'lucide-react';
+
+const CIRCUITI_CARTA_SUGGERITI = [
+  'Eni Multicard / Eni Live',
+  'Q8 CartissimaQ8',
+  'IP Plus',
+  'PagoBANCOMAT',
+  'Mastercard',
+  'Visa',
+  'Nexi',
+  'Postepay',
+  'DKV',
+  'UTA',
+  'Telepass Fleet',
+  'American Express',
+];
+
+function verificaStatoScadenzaCarta(scadenza?: string): 'scaduta' | 'in_scadenza' | 'valida' | null {
+  const raw = String(scadenza || '').trim();
+  if (!raw) return null;
+  let month = 0;
+  let year = 0;
+  const mmYy = raw.match(/^(\d{1,2})\s*[\/\-]\s*(\d{2}|\d{4})$/);
+  const iso = raw.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
+  if (mmYy) {
+    month = Number(mmYy[1]);
+    year = Number(mmYy[2]);
+    if (year < 100) year += 2000;
+  } else if (iso) {
+    year = Number(iso[1]);
+    month = Number(iso[2]);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(month) || !Number.isFinite(year) || month < 1 || month > 12) return null;
+  const fineMese = new Date(year, month, 0, 23, 59, 59, 999);
+  const diffGiorni = Math.ceil((fineMese.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+  if (diffGiorni < 0) return 'scaduta';
+  if (diffGiorni <= 60) return 'in_scadenza';
+  return 'valida';
+}
 import { MezzoFlotta } from '../../types/adminTypes';
 import { RifornimentoCarburante } from '../../types/consumiTypes';
 import {
@@ -47,6 +91,10 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
   // Form aggiunta nuovo metodo
   const [nuovoNome, setNuovoNome] = useState('');
   const [nuovoCodice, setNuovoCodice] = useState('');
+  const [nuovoNumeroCarta, setNuovoNumeroCarta] = useState('');
+  const [nuovoCircuitoCarta, setNuovoCircuitoCarta] = useState('');
+  const [nuovaScadenzaCarta, setNuovaScadenzaCarta] = useState('');
+  const [nuovoPinCarta, setNuovoPinCarta] = useState('');
   const [nuovaDescrizione, setNuovaDescrizione] = useState('');
   const [nuovoMezzoAssegnato, setNuovoMezzoAssegnato] = useState('');
   const [nuovoAttivo, setNuovoAttivo] = useState(true);
@@ -57,6 +105,10 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editNome, setEditNome] = useState('');
   const [editCodice, setEditCodice] = useState('');
+  const [editNumeroCarta, setEditNumeroCarta] = useState('');
+  const [editCircuitoCarta, setEditCircuitoCarta] = useState('');
+  const [editScadenzaCarta, setEditScadenzaCarta] = useState('');
+  const [editPinCarta, setEditPinCarta] = useState('');
   const [editDescrizione, setEditDescrizione] = useState('');
   const [editMezzoAssegnato, setEditMezzoAssegnato] = useState('');
 
@@ -109,6 +161,10 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
       id: `mpc-${now}`,
       nome: nomeTrim,
       codiceCarta: nuovoCodice.trim() || undefined,
+      numeroCarta: nuovoNumeroCarta.trim() || undefined,
+      circuitoCarta: nuovoCircuitoCarta.trim() || undefined,
+      scadenzaCarta: nuovaScadenzaCarta.trim() || undefined,
+      pinCarta: nuovoPinCarta.trim() || undefined,
       descrizione: nuovaDescrizione.trim() || undefined,
       mezzoSiglaAssegnato: nuovoMezzoAssegnato.trim() || undefined,
       attivo: nuovoAttivo,
@@ -135,6 +191,10 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
 
     setNuovoNome('');
     setNuovoCodice('');
+    setNuovoNumeroCarta('');
+    setNuovoCircuitoCarta('');
+    setNuovaScadenzaCarta('');
+    setNuovoPinCarta('');
     setNuovaDescrizione('');
     setNuovoMezzoAssegnato('');
     setNuovoAttivo(true);
@@ -145,6 +205,10 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
     setEditingId(m.id);
     setEditNome(m.nome);
     setEditCodice(m.codiceCarta || '');
+    setEditNumeroCarta(m.numeroCarta || '');
+    setEditCircuitoCarta(m.circuitoCarta || '');
+    setEditScadenzaCarta(m.scadenzaCarta || '');
+    setEditPinCarta(m.pinCarta || '');
     setEditDescrizione(m.descrizione || '');
     setEditMezzoAssegnato(m.mezzoSiglaAssegnato || '');
     setConfirmDeleteId(null);
@@ -164,6 +228,10 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
             ...m,
             nome: nomeTrim,
             codiceCarta: editCodice.trim() || undefined,
+            numeroCarta: editNumeroCarta.trim() || undefined,
+            circuitoCarta: editCircuitoCarta.trim() || undefined,
+            scadenzaCarta: editScadenzaCarta.trim() || undefined,
+            pinCarta: editPinCarta.trim() || undefined,
             descrizione: editDescrizione.trim() || undefined,
             mezzoSiglaAssegnato: editMezzoAssegnato.trim() || undefined,
             updatedAt: Date.now(),
@@ -405,6 +473,68 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
           </div>
         </div>
 
+        {/* Dati Carta Opzionali: Numero, Circuito, Scadenza, PIN */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 pt-1 border-t border-slate-800/80">
+          <div>
+            <label className="block text-[10px] font-black uppercase text-slate-400 mb-1 flex items-center gap-1">
+              <Hash className="w-3 h-3 text-sky-400" />
+              <span>Numero Carta (opzionale)</span>
+            </label>
+            <input
+              type="text"
+              value={nuovoNumeroCarta}
+              onChange={(e) => setNuovoNumeroCarta(e.target.value)}
+              placeholder="Es. 7083 1234 5678 9012"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-400"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-black uppercase text-slate-400 mb-1 flex items-center gap-1">
+              <Shield className="w-3 h-3 text-indigo-400" />
+              <span>Circuito Carta (opzionale)</span>
+            </label>
+            <input
+              type="text"
+              list="circuiti-carta-carburante-list"
+              value={nuovoCircuitoCarta}
+              onChange={(e) => setNuovoCircuitoCarta(e.target.value)}
+              placeholder="Es. Eni Multicard, Q8, Visa, PagoBANCOMAT"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-400"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-black uppercase text-slate-400 mb-1 flex items-center gap-1">
+              <Calendar className="w-3 h-3 text-amber-400" />
+              <span>Data di Scadenza Carta (opzionale)</span>
+            </label>
+            <input
+              type="text"
+              value={nuovaScadenzaCarta}
+              onChange={(e) => setNuovaScadenzaCarta(e.target.value)}
+              placeholder="Es. 08/2028 o 08/28"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-400"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-black uppercase text-slate-400 mb-1 flex items-center gap-1">
+              <KeyRound className="w-3 h-3 text-emerald-400" />
+              <span>PIN Carta (opzionale)</span>
+            </label>
+            <input
+              type="text"
+              value={nuovoPinCarta}
+              onChange={(e) => setNuovoPinCarta(e.target.value)}
+              placeholder="Es. 1234"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-400"
+            />
+          </div>
+        </div>
+        <datalist id="circuiti-carta-carburante-list">
+          {CIRCUITI_CARTA_SUGGERITI.map((circ) => (
+            <option key={circ} value={circ} />
+          ))}
+        </datalist>
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
             <label className="inline-flex items-center gap-2 cursor-pointer select-none">
@@ -523,6 +653,61 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
                         />
                       </div>
                     </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1 flex items-center gap-1">
+                          <Hash className="w-3 h-3 text-sky-400" />
+                          <span>Numero Carta</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={editNumeroCarta}
+                          onChange={(e) => setEditNumeroCarta(e.target.value)}
+                          placeholder="Es. 7083 1234 5678 9012"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1 flex items-center gap-1">
+                          <Shield className="w-3 h-3 text-indigo-400" />
+                          <span>Circuito Carta</span>
+                        </label>
+                        <input
+                          type="text"
+                          list="circuiti-carta-carburante-list"
+                          value={editCircuitoCarta}
+                          onChange={(e) => setEditCircuitoCarta(e.target.value)}
+                          placeholder="Es. Eni Multicard, Q8, Visa..."
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1 flex items-center gap-1">
+                          <Calendar className="w-3 h-3 text-amber-400" />
+                          <span>Data di Scadenza</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={editScadenzaCarta}
+                          onChange={(e) => setEditScadenzaCarta(e.target.value)}
+                          placeholder="Es. 08/2028"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1 flex items-center gap-1">
+                          <KeyRound className="w-3 h-3 text-emerald-400" />
+                          <span>PIN Carta</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={editPinCarta}
+                          onChange={(e) => setEditPinCarta(e.target.value)}
+                          placeholder="Es. 1234"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none"
+                        />
+                      </div>
+                    </div>
                     <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
@@ -601,6 +786,61 @@ export const SezionePagamentiCarburante: React.FC<SezionePagamentiCarburanteProp
                         {m.descrizione && (
                           <p className="text-xs text-slate-400 leading-snug">{m.descrizione}</p>
                         )}
+
+                        {(m.numeroCarta || m.circuitoCarta || m.scadenzaCarta || m.pinCarta) && (() => {
+                          const statoScad = verificaStatoScadenzaCarta(m.scadenzaCarta);
+                          return (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              {m.numeroCarta && (
+                                <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-sky-500/35 text-[11px] inline-flex items-center gap-1.5">
+                                  <Hash className="w-3 h-3 text-sky-400 shrink-0" />
+                                  <span className="text-slate-400 font-bold uppercase text-[9.5px]">N° Carta:</span>
+                                  <span className="font-mono font-black text-sky-200 tracking-wide">{m.numeroCarta}</span>
+                                </span>
+                              )}
+                              {m.circuitoCarta && (
+                                <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-indigo-500/35 text-[11px] inline-flex items-center gap-1.5">
+                                  <Shield className="w-3 h-3 text-indigo-400 shrink-0" />
+                                  <span className="text-slate-400 font-bold uppercase text-[9.5px]">Circuito:</span>
+                                  <span className="font-bold text-indigo-200">{m.circuitoCarta}</span>
+                                </span>
+                              )}
+                              {m.scadenzaCarta && (
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg bg-slate-950 border text-[11px] inline-flex items-center gap-1.5 ${
+                                    statoScad === 'scaduta'
+                                      ? 'border-rose-500/60 text-rose-300'
+                                      : statoScad === 'in_scadenza'
+                                      ? 'border-amber-500/60 text-amber-300'
+                                      : 'border-slate-700 text-slate-200'
+                                  }`}
+                                >
+                                  <Calendar
+                                    className={`w-3 h-3 shrink-0 ${
+                                      statoScad === 'scaduta'
+                                        ? 'text-rose-400'
+                                        : statoScad === 'in_scadenza'
+                                        ? 'text-amber-400'
+                                        : 'text-slate-400'
+                                    }`}
+                                  />
+                                  <span className="text-slate-400 font-bold uppercase text-[9.5px]">Scadenza:</span>
+                                  <span className="font-mono font-black">
+                                    {m.scadenzaCarta}
+                                    {statoScad === 'scaduta' ? ' (SCADUTA)' : statoScad === 'in_scadenza' ? ' (IN SCADENZA)' : ''}
+                                  </span>
+                                </span>
+                              )}
+                              {m.pinCarta && (
+                                <span className="px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/45 text-[11px] inline-flex items-center gap-1.5">
+                                  <KeyRound className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  <span className="text-emerald-300/80 font-bold uppercase text-[9.5px]">PIN:</span>
+                                  <span className="font-mono font-black text-emerald-200 tracking-widest">{m.pinCarta}</span>
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         <div className="text-[11px] text-slate-500">
                           {stats ? (

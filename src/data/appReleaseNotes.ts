@@ -52,6 +52,31 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.7.4',
+    dataPubblicazione: '2026-12-03',
+    oraPubblicazione: '11:30',
+    updatedAt: 1796293800000,
+    titolo: 'Novità Aggiornamento App v5.7.4 — Scheda Servizio Programmato, Dati Carte Carburante & Fix Sync PIN',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Terminale Volontari — Apertura Immediata "Apri Scheda Servizio"',
+        testo: 'Risolto il blocco del pulsante "Apri Scheda Servizio" sui servizi programmati assegnati: la scheda si apre ora subito e resta protetta dagli azzeramenti automatici della sincronizzazione, con riconoscimento sia per ID sia per Nome/Cognome e scorrimento automatico in primo piano.',
+        scopes: ['volontario', 'centrale', 'admin', 'direttivo'],
+      },
+      {
+        gruppoLabel: 'Database Mezzi — Pagamenti Carburante con Dati Completi Carta',
+        testo: 'Aggiunti i campi Numero Carta, Circuito Carta, Data di Scadenza (con avviso automatico di scadenza) e PIN Carta per ogni sistema di pagamento carburante, tutti visibili direttamente nell\'Elenco Sistemi di Pagamento per chi ha accesso alla sottosezione.',
+        scopes: ['admin', 'direttivo', 'mezzi', 'tesoreria'],
+      },
+      {
+        gruppoLabel: 'Sincronizzazione Cloud Solo con PIN & Protezione Dati Locali',
+        testo: 'Migliorato il riconoscimento automatico del PIN aggiornato sul server Vercel (con verifica multi-candidato e separazione pulita dell\'account Amministratore Centrale), eliminato il blocco su "Invio..." e mantenuta attiva la protezione anti-sovrascrittura delle modifiche locali.',
+        scopes: ['admin', 'direttivo', 'centrale', 'tesoreria', 'mezzi', 'magazzino', 'turni', 'soci'],
+      },
+    ],
+  },
+  {
     version: '5.7.3',
     dataPubblicazione: '2026-12-01',
     oraPubblicazione: '23:00',
