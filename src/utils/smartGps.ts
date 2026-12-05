@@ -14,6 +14,21 @@ export function isAppleMobileDevice(): boolean {
   return false;
 }
 
+export function isIosStandalonePwa(): boolean {
+  if (!isAppleMobileDevice() || typeof window === 'undefined') return false;
+  const navAny = window.navigator as Navigator & { standalone?: boolean };
+  return Boolean(
+    navAny?.standalone === true ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches)
+  );
+}
+
+function notifyGpsGrantedEvent() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('croceoro_gps_granted'));
+  }
+}
+
 export type SmartGpsResult =
   | {
       ok: true;
@@ -51,14 +66,19 @@ function toPosizioneGPS(pos: GeolocationPosition): PosizioneGPS {
 
 export function formatGpsErrorMessage(code: number, rawMessage?: string): string {
   const isIos = isAppleMobileDevice();
+  const isStandalone = isIosStandalonePwa();
   if (code === 1) {
-    return isIos
-      ? 'Permesso GPS negato su iPhone/iPad. Apri Impostazioni → Privacy e sicurezza → Localizzazione → Safari (o Siti web di Safari), imposta "Mentre usi l\'app" e attiva "Posizione esatta".'
-      : 'Permesso di geolocalizzazione negato. Consenti l\'accesso alla posizione nelle impostazioni del browser o del telefono.';
+    if (isIos) {
+      const extraPwa = isStandalone
+        ? ' Dopo aver modificato le impostazioni, chiudi completamente l\'app dallo switcher iPhone (scorri verso l\'alto) e riaprila.'
+        : '';
+      return `Permesso GPS bloccato da iOS su iPhone/iPad. Verifica ENTRAMBE le voci Apple: 1) Impostazioni → Privacy e sicurezza → Localizzazione → "Siti web di Safari" → "Mentre usi l'app" + "Posizione esatta" ATTIVA; 2) Impostazioni → App → Safari → "Posizione" → "Consenti".${extraPwa}`;
+    }
+    return 'Permesso di geolocalizzazione negato. Consenti l\'accesso alla posizione nelle impostazioni del browser o del telefono.';
   }
   if (code === 2) {
     return isIos
-      ? 'Segnale GPS temporaneamente non disponibile su iPhone. Verifica che la Localizzazione e "Posizione esatta" siano attive in Impostazioni e riprova vicino a una finestra o all\'aperto.'
+      ? 'Segnale GPS temporaneamente non disponibile su iPhone. Verifica che Localizzazione e "Posizione esatta" siano attive in Impostazioni → Privacy e sicurezza → Localizzazione → Siti web di Safari e riprova.'
       : 'Posizione GPS temporaneamente non disponibile. Attiva il GPS/Localizzazione ad alta precisione sul dispositivo e riprova.';
   }
   if (code === 3) {
@@ -97,10 +117,177 @@ export async function ottieniPosizioneGpsAffidabile(
 
   const isIos = isAppleMobileDevice();
   const timeoutMs = options?.timeoutMs ?? (isIos ? 15000 : 12000);
-  const refineMs = options?.refineMs ?? (isIos ? 3500 : 2500);
+  const refineMs = options?.refineMs ?? (isIos ? 3000 : 2500);
   const desiredAccuracy = options?.desiredAccuracyMeters ?? 30;
 
-  // Fase 1: watchPosition ad alta precisione (risveglia CoreLocation su iOS ed evita fix stantii)
+  // Su Apple iOS (Safari e soprattutto App su Schermata Home / PWA Standalone),
+  // avviare subito `watchPosition` prima di una `getCurrentPosition` sincrona dentro il tap utente
+  // può provocare un falso PERMISSION_DENIED (bug WebKit/CoreLocation).
+  // Eseguiamo quindi PRIMA `getCurrentPosition` direttamente nello stack del click utente!
+  if (isIos) {
+    const firstIosAttempt = await new Promise<
+      | { ok: true; posizione: PosizioneGPS }
+      | { ok: false; code: number; message: string }
+    >((resolve) => {
+      let settled = false;
+      const guard = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, code: 3, message: 'Timeout getCurrentPosition iOS' });
+        }
+      }, Math.min(timeoutMs, 12000));
+
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (rawPos) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(guard);
+            resolve({ ok: true, posizione: toPosizioneGPS(rawPos) });
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(guard);
+            resolve({ ok: false, code: err.code || 2, message: err.message || 'Errore GPS iOS' });
+          },
+          {
+            enableHighAccuracy: true,
+            timeout: Math.min(timeoutMs - 500, 11500),
+            maximumAge: 15000
+          }
+        );
+      } catch (e: any) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(guard);
+          resolve({ ok: false, code: 2, message: e?.message || 'Errore avvio GPS iOS' });
+        }
+      }
+    });
+
+    if (firstIosAttempt.ok) {
+      notifyGpsGrantedEvent();
+      let bestPos = firstIosAttempt.posizione;
+      options?.onIntermediate?.(bestPos);
+      const acc = bestPos.accuratezza || 9999;
+
+      // Se la precisione è già ottima (<= desiredAccuracy) o grossolana ("Posizione esatta" disattivata),
+      // restituisci subito oppure tenta un breve raffinamento watchPosition solo se tra desiredAccuracy e 250m
+      if (acc > desiredAccuracy && acc <= 250 && refineMs > 0) {
+        bestPos = await new Promise<PosizioneGPS>((resolve) => {
+          let settled = false;
+          let watchId: number | null = null;
+          let currentBest = bestPos;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (watchId !== null) {
+              try {
+                navigator.geolocation.clearWatch(watchId);
+              } catch {}
+            }
+            resolve(currentBest);
+          };
+          const timer = setTimeout(finish, refineMs);
+          try {
+            watchId = navigator.geolocation.watchPosition(
+              (rawPos) => {
+                const candidate = toPosizioneGPS(rawPos);
+                if ((candidate.accuratezza || 9999) < (currentBest.accuratezza || 9999)) {
+                  currentBest = candidate;
+                  options?.onIntermediate?.(candidate);
+                }
+                if ((currentBest.accuratezza || 9999) <= desiredAccuracy) {
+                  clearTimeout(timer);
+                  finish();
+                }
+              },
+              () => {
+                clearTimeout(timer);
+                finish();
+              },
+              { enableHighAccuracy: true, timeout: refineMs, maximumAge: 5000 }
+            );
+          } catch {
+            clearTimeout(timer);
+            finish();
+          }
+        });
+      }
+
+      return {
+        ok: true,
+        posizione: bestPos,
+        isCoarseIos: (bestPos.accuratezza || 0) > 250,
+        usedFallback: false
+      };
+    }
+
+    // Fallback immediato Wi-Fi/rete su iOS (anche su eventuale code 1 spurio legato a enableHighAccuracy)
+    const iosCoarseAttempt = await new Promise<
+      | { ok: true; posizione: PosizioneGPS }
+      | { ok: false; code: number; message: string }
+    >((resolve) => {
+      let settled = false;
+      const guard = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, code: 3, message: 'Timeout fallback Wi-Fi/rete iOS' });
+        }
+      }, 9500);
+
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (rawPos) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(guard);
+            resolve({ ok: true, posizione: toPosizioneGPS(rawPos) });
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(guard);
+            resolve({ ok: false, code: err.code || 2, message: err.message || 'Fallback iOS fallito' });
+          },
+          {
+            enableHighAccuracy: false,
+            timeout: 9000,
+            maximumAge: 60000
+          }
+        );
+      } catch (e: any) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(guard);
+          resolve({ ok: false, code: 2, message: e?.message || 'Errore fallback iOS' });
+        }
+      }
+    });
+
+    if (iosCoarseAttempt.ok) {
+      notifyGpsGrantedEvent();
+      const acc = iosCoarseAttempt.posizione.accuratezza || 0;
+      return {
+        ok: true,
+        posizione: iosCoarseAttempt.posizione,
+        isCoarseIos: acc > 250,
+        usedFallback: true
+      };
+    }
+
+    const finalCode = iosCoarseAttempt.code === 1 || firstIosAttempt.code === 1 ? 1 : iosCoarseAttempt.code;
+    const finalMsg = iosCoarseAttempt.message || firstIosAttempt.message;
+    return {
+      ok: false,
+      code: finalCode,
+      error: formatGpsErrorMessage(finalCode, finalMsg),
+      isPermissionDenied: finalCode === 1
+    };
+  }
+
+  // Fase 1 (Android / Desktop): watchPosition ad alta precisione per selezionare il miglior fix
   const highAccAttempt = await new Promise<
     | { ok: true; posizione: PosizioneGPS }
     | { ok: false; code: number; message: string }
@@ -171,7 +358,7 @@ export async function ottieniPosizioneGpsAffidabile(
             return;
           }
 
-          // Altrimenti attendi brevemente un eventuale fix più preciso da CoreLocation
+          // Altrimenti attendi brevemente un eventuale fix più preciso
           if (!refineTimer) {
             refineTimer = setTimeout(() => {
               if (bestPos) finishOk(bestPos);
@@ -203,6 +390,7 @@ export async function ottieniPosizioneGpsAffidabile(
   });
 
   if (highAccAttempt.ok) {
+    notifyGpsGrantedEvent();
     const acc = highAccAttempt.posizione.accuratezza || 0;
     return {
       ok: true,
@@ -222,7 +410,7 @@ export async function ottieniPosizioneGpsAffidabile(
     };
   }
 
-  // Fase 2 (Fallback indoor iOS/Android): triangolazione Wi-Fi/rete CoreLocation (`enableHighAccuracy: false`)
+  // Fase 2 (Fallback indoor Android/Desktop): triangolazione Wi-Fi/rete (`enableHighAccuracy: false`)
   const fallbackAttempt = await new Promise<
     | { ok: true; posizione: PosizioneGPS }
     | { ok: false; code: number; message: string }
@@ -265,6 +453,7 @@ export async function ottieniPosizioneGpsAffidabile(
   });
 
   if (fallbackAttempt.ok) {
+    notifyGpsGrantedEvent();
     const acc = fallbackAttempt.posizione.accuratezza || 0;
     return {
       ok: true,

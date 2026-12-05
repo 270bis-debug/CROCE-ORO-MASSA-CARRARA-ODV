@@ -12,6 +12,7 @@
 
 import { attivaServiceWorkerEPush, getPushSubscriptionStatus } from '../services/pushManager';
 import { vhfRadioEngine } from '../services/vhfRadioEngine';
+import { isAppleMobileDevice, isIosStandalonePwa } from './smartGps';
 
 export type DevicePermissionId =
   | 'notifiche'
@@ -335,23 +336,65 @@ export async function richiediSingolaAutorizzazione(
         if (typeof navigator === 'undefined' || !navigator.geolocation) {
           return { status: 'device_managed', message: 'GPS non rilevato su questo browser.' };
         }
+        const isIos = isAppleMobileDevice();
+        const isStandalone = isIosStandalonePwa();
+        const notifyGranted = () => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('croceoro_gps_granted'));
+          }
+        };
+        const buildDeniedMsg = () => {
+          if (isIos) {
+            return isStandalone
+              ? 'Posizione GPS bloccata da iOS sull\'app da Schermata Home. Controlla ENTRAMBE le voci: 1) Impostazioni → Privacy e sicurezza → Localizzazione → "Siti web di Safari" → "Mentre usi l\'app" + "Posizione esatta" ATTIVA; 2) Impostazioni → App → Safari → "Posizione" → "Consenti". Poi chiudi e riapri l\'app (o tocca "Ricarica App").'
+              : 'Posizione GPS bloccata da iOS su iPhone/iPad. Controlla ENTRAMBE le voci: 1) Impostazioni → Privacy e sicurezza → Localizzazione → "Siti web di Safari" → "Mentre usi l\'app" + "Posizione esatta" ATTIVA; 2) Impostazioni → App → Safari → "Posizione" → "Consenti".';
+          }
+          return 'Posizione GPS negata: abilitala nelle impostazioni del browser/dispositivo (Consenti sempre).';
+        };
+
         return await new Promise((resolve) => {
           navigator.geolocation.getCurrentPosition(
-            () => resolve({ status: 'granted', message: 'Posizione GPS autorizzata correttamente.' }),
+            () => {
+              notifyGranted();
+              resolve({ status: 'granted', message: 'Posizione GPS autorizzata correttamente.' });
+            },
             (err) => {
               if (err.code === err.PERMISSION_DENIED) {
+                if (isIos) {
+                  // Su iOS alcuni WebView/PWA restituiscono un falso code 1 con enableHighAccuracy:true;
+                  // verifica rapidamente anche con enableHighAccuracy:false prima di dichiarare bloccato.
+                  try {
+                    navigator.geolocation.getCurrentPosition(
+                      () => {
+                        notifyGranted();
+                        resolve({ status: 'granted', message: 'Posizione GPS autorizzata correttamente.' });
+                      },
+                      () => {
+                        resolve({
+                          status: 'denied',
+                          message: buildDeniedMsg(),
+                        });
+                      },
+                      { enableHighAccuracy: false, timeout: 7000, maximumAge: 60000 }
+                    );
+                    return;
+                  } catch {
+                    // fallback sotto
+                  }
+                }
                 resolve({
                   status: 'denied',
-                  message: 'Posizione GPS negata: abilitala nelle impostazioni del browser/dispositivo (Consenti sempre).',
+                  message: buildDeniedMsg(),
                 });
               } else {
+                notifyGranted();
                 resolve({
                   status: 'granted',
-                  message: 'Permesso GPS richiesto (attendi il segnale satellitare all\'aperto).',
+                  message: 'Permesso GPS confermato (attendi il segnale satellitare all\'aperto o attiva il Wi-Fi).',
                 });
               }
             },
-            { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+            { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
           );
         });
       }

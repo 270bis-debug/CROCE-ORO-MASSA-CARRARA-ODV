@@ -27,6 +27,7 @@ import {
   assicuraPersistenzaStorageApp,
   segnaSetupPermessiCompletato,
 } from '../utils/devicePermissions';
+import { isAppleMobileDevice, isIosStandalonePwa } from '../utils/smartGps';
 
 const iconForPerm = (id: DevicePermissionId) => {
   switch (id) {
@@ -62,6 +63,7 @@ export const ModalPermessiDispositivo: React.FC<ModalPermessiDispositivoProps> =
   const [permessi, setPermessi] = useState<DevicePermissionStateItem[]>([]);
   const [loadingId, setLoadingId] = useState<DevicePermissionId | 'all' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [lastAttemptDeniedId, setLastAttemptDeniedId] = useState<DevicePermissionId | null>(null);
   const [richiestaContestuale, setRichiestaContestuale] = useState<PermissionNeededEventDetail | null>(null);
 
   const ricaricaStato = useCallback(async () => {
@@ -82,6 +84,8 @@ export const ModalPermessiDispositivo: React.FC<ModalPermessiDispositivoProps> =
       const detail = (e as CustomEvent<PermissionNeededEventDetail>).detail;
       if (!detail) return;
       ricaricaStato().catch(() => {});
+      setFeedback(null);
+      setLastAttemptDeniedId(detail.permissionId === 'gps' ? 'gps' : null);
       setRichiestaContestuale(detail);
     };
 
@@ -103,6 +107,7 @@ export const ModalPermessiDispositivo: React.FC<ModalPermessiDispositivoProps> =
     });
     await ricaricaStato();
     setFeedback(res.message);
+    setLastAttemptDeniedId(res.status === 'denied' ? id : null);
     setLoadingId(null);
 
     if (richiestaContestuale && richiestaContestuale.permissionId === id && res.status === 'granted') {
@@ -142,7 +147,10 @@ export const ModalPermessiDispositivo: React.FC<ModalPermessiDispositivoProps> =
   // 1. Modale contestuale quando l'utente usa una funzione la cui autorizzazione manca o è stata rimossa
   if (richiestaContestuale) {
     const targetItem = permessi.find((p) => p.id === richiestaContestuale.permissionId);
-    const isDenied = targetItem?.status === 'denied';
+    const isDenied =
+      targetItem?.status === 'denied' || lastAttemptDeniedId === richiestaContestuale.permissionId;
+    const isIosGps = richiestaContestuale.permissionId === 'gps' && isAppleMobileDevice();
+    const isIosPwa = isIosGps && isIosStandalonePwa();
     const promptNode = (
       <div className="fixed inset-0 z-[250] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
         <div className="bg-slate-900 border-2 border-amber-500/70 rounded-2xl w-full max-w-md max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl my-auto">
@@ -170,7 +178,38 @@ export const ModalPermessiDispositivo: React.FC<ModalPermessiDispositivoProps> =
               Per utilizzare <strong className="text-white">{richiestaContestuale.azione}</strong> è necessario concedere l&apos;autorizzazione{' '}
               <strong className="text-amber-300">{targetItem?.titolo}</strong> sul dispositivo.
             </p>
-            {isDenied && (
+            {isDenied && isIosGps && (
+              <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/50 text-[11px] text-rose-100 space-y-2">
+                <strong className="flex items-center gap-1.5 text-rose-300">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Sblocco rapido GPS su iPhone / iPad (2 controlli Apple)</span>
+                </strong>
+                <ol className="list-decimal list-inside space-y-1 text-rose-100/95 leading-snug">
+                  <li>
+                    <strong>Impostazioni → Privacy e sicurezza → Localizzazione → Siti web di Safari</strong>: seleziona <strong>Mentre usi l&apos;app</strong> e attiva <strong>Posizione esatta</strong>.
+                  </li>
+                  <li>
+                    <strong>Impostazioni → App → Safari → Posizione</strong> (in fondo alla schermata): imposta su <strong>Consenti</strong> (o <em>Chiedi</em>).
+                  </li>
+                  {isIosPwa && (
+                    <li>
+                      Poiché usi l&apos;icona su <strong>Schermata Home</strong>, dopo la modifica chiudi l&apos;app scorrendo dal basso verso l&apos;alto e riaprila, oppure tocca <strong>Ricarica App</strong> qui sotto.
+                    </li>
+                  )}
+                </ol>
+                <div className="pt-1 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-rose-400/50 text-white font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3 text-amber-400" />
+                    <span>Ricarica App</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            {isDenied && !isIosGps && (
               <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/50 text-[11px] text-rose-200 space-y-1">
                 <strong className="flex items-center gap-1 text-rose-300">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />

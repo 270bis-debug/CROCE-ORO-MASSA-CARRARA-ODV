@@ -39,12 +39,14 @@ import {
   EyeOff,
   Terminal,
   Megaphone,
-  Monitor
+  Monitor,
+  Target
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-import { SedeAssociativaCompleta, MezzoFlotta, ContoCorrenteSede } from '../../types/adminTypes';
+import { SedeAssociativaCompleta, MezzoFlotta, ContoCorrenteSede, LuogoTimbratura } from '../../types/adminTypes';
 import { CONTI_CORRENTI_CROCE_ORO_DEFAULT } from '../../data/adminMockData';
 import { GeolocalizzazioneMappaSede } from './GeolocalizzazioneMappaSede';
+import { getRaggioMetriSede } from '../../utils/sediNormalize';
 import { inviaNotificaModificaAdmin } from '../../utils/notificaModificaAdmin';
 import { realtime } from '../../services/realtime';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
@@ -81,6 +83,7 @@ import { ModalAutoconfigRaspberrySezione } from '../ModalAutoconfigRaspberrySezi
 interface SezioneSediProps {
   sedi: SedeAssociativaCompleta[];
   onAggiornaSedi: (sedi: SedeAssociativaCompleta[]) => void;
+  luoghiTimbratura?: LuogoTimbratura[];
   mezzi?: MezzoFlotta[];
   onAggiornaMezzi?: (mezzi: MezzoFlotta[]) => void;
   operatoreCorrente?: string;
@@ -93,6 +96,7 @@ interface SezioneSediProps {
 export const SezioneSedi: React.FC<SezioneSediProps> = ({
   sedi,
   onAggiornaSedi,
+  luoghiTimbratura = [],
   mezzi = [],
   onAggiornaMezzi,
   operatoreCorrente = 'Amministratore',
@@ -186,6 +190,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
   const [formOrari, setFormOrari] = useState('Operativo H24 365 Giorni all\'Anno');
   const [formLat, setFormLat] = useState(44.01700);
   const [formLng, setFormLng] = useState(10.15121);
+  const [formRaggioMetri, setFormRaggioMetri] = useState(30);
   const [formNote, setFormNote] = useState('');
 
   // Coordinate Bancarie e Postali per il form della Sede
@@ -303,11 +308,54 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
     setSedePerGestioneMezzi(null);
   };
 
+  // Apre la scheda di una sede/sezione (accessibile a chiunque abbia accesso alla macrocategoria Sedi)
+  const apriSchedaSede = (s: SedeAssociativaCompleta) => {
+    const mezziArr = Array.isArray(s.mezziAssegnati) ? s.mezziAssegnati : [];
+    const dotazioniArr = Array.isArray(s.dotazioniLocali) ? s.dotazioniLocali : [];
+    const latSafe = typeof s.coordinate?.lat === 'number' && Number.isFinite(s.coordinate.lat) ? s.coordinate.lat : 44.01700;
+    const lngSafe = typeof s.coordinate?.lng === 'number' && Number.isFinite(s.coordinate.lng) ? s.coordinate.lng : 10.15121;
+    setSedeInModifica(s);
+    setFormCodice(s.codice || '');
+    setFormNome(s.nome || '');
+    setFormTipo(s.tipologia || 'Sezione Territoriale');
+    setFormIndirizzo(s.indirizzoCompleto || '');
+    setFormComune(s.comune || 'Massa');
+    setFormCap(s.cap || '');
+    setFormProvincia(s.provincia || 'MS');
+    setFormTel(s.telefonoFisso || '');
+    setFormCell(s.cellulareEmergenza || '');
+    setFormEmail(s.email || '');
+    setFormPec(s.pec || '');
+    setFormResponsabile(s.responsabileSede || '');
+    setFormTelResp(s.telefonoResponsabile || '');
+    setFormMezzi(mezziArr.join(', '));
+    setFormMezziList(mezziArr);
+    setFormDotazioni(dotazioniArr.join(', '));
+    setFormOrari(s.orariOperativita || '');
+    setFormLat(latSafe);
+    setFormLng(lngSafe);
+    setFormRaggioMetri(getRaggioMetriSede(s, luoghiTimbratura));
+    setFormNote(s.note || '');
+    setFormIntestatarioConti(s.intestatarioConti || 'CROCE ORO MASSA CARRARA ODV');
+    setFormBancaPoste(s.bancaPoste || 'POSTE ITALIANE');
+    setFormIbanPoste(s.ibanPoste || 'IT40P0760113600001007035676');
+    setFormCcPostale(s.ccPostale || '00001007035676');
+    setFormBancaAppoggio(s.bancaAppoggio || 'Credit Agricole');
+    setFormIbanBanca(s.ibanBanca || 'IT79M0623024500000046980317');
+    setFormWifiSsid(s.wifiSsid || '');
+    setFormWifiPassword(s.wifiPassword || '');
+    setFormWifiSicurezza(s.wifiSicurezza || 'WPA-PSK');
+    setFormWifiCountry(s.wifiCountry || 'IT');
+    setMostraFormWifiPass(false);
+    setModaleSedeAperta(true);
+  };
+
   // Salva Sede
   const handleSalvaSede = (e: React.FormEvent) => {
     e.preventDefault();
     const mezziArray = formMezziList;
     const dotazioniArray = formDotazioni.split(',').map((s) => s.trim()).filter(Boolean);
+    const raggioSafe = Math.max(5, Math.min(5000, Math.round(Number(formRaggioMetri) || 30)));
 
     const contiAssociativi: ContoCorrenteSede[] = [
       {
@@ -351,6 +399,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
             dotazioniLocali: dotazioniArray,
             orariOperativita: formOrari.trim(),
             coordinate: { lat: Number(formLat), lng: Number(formLng) },
+            raggioMetri: raggioSafe,
             note: formNote.trim(),
             intestatarioConti: formIntestatarioConti.trim() || 'CROCE ORO MASSA CARRARA ODV',
             bancaPoste: formBancaPoste.trim() || 'POSTE ITALIANE',
@@ -372,7 +421,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         return s;
       });
       onAggiornaSedi(aggiornate);
-      mostraAvviso(`Dati della sede "${formNome}" aggiornati.`);
+      mostraAvviso(`Dati della sede "${formNome}" aggiornati (raggio pin GPS: ${raggioSafe} m).`);
     } else {
       const nuova: SedeAssociativaCompleta = {
         id: `sede-${Date.now()}`,
@@ -393,6 +442,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         dotazioniLocali: dotazioniArray,
         orariOperativita: formOrari.trim(),
         coordinate: { lat: Number(formLat), lng: Number(formLng) },
+        raggioMetri: raggioSafe,
         note: formNote.trim(),
         intestatarioConti: formIntestatarioConti.trim() || 'CROCE ORO MASSA CARRARA ODV',
         bancaPoste: formBancaPoste.trim() || 'POSTE ITALIANE',
@@ -416,18 +466,18 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         inviaNotificaModificaAdmin(
           'sedi',
           'Nuova sede territoriale inserita',
-          `Creata sede "${nuova.nome}" (${nuova.comune}, resp: ${nuova.responsabileSede}, mezzi assegnati: ${nuova.mezziAssegnati.join(', ') || 'Nessuno'})`,
+          `Creata sede "${nuova.nome}" (${nuova.comune}, raggio pin: ${raggioSafe} m, resp: ${nuova.responsabileSede}, mezzi assegnati: ${nuova.mezziAssegnati.join(', ') || 'Nessuno'})`,
           operatoreCorrente
         );
       }
-      mostraAvviso(`Nuova sede "${nuova.nome}" inserita con successo.`);
+      mostraAvviso(`Nuova sede "${nuova.nome}" inserita con successo (raggio pin GPS: ${raggioSafe} m).`);
     }
 
     if (sedeInModifica && !isAdmin) {
       inviaNotificaModificaAdmin(
         'sedi',
         'Modifica dati sede territoriale',
-        `Modificati dati sede "${formNome}" (${formComune}, resp: ${formResponsabile})`,
+        `Modificati dati sede "${formNome}" (${formComune}, raggio pin: ${raggioSafe} m, resp: ${formResponsabile})`,
         operatoreCorrente
       );
     }
@@ -794,6 +844,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               setFormOrari('Presidio Operativo H24');
               setFormLat(44.01700);
               setFormLng(10.15121);
+              setFormRaggioMetri(30);
               setFormNote('');
               setFormIntestatarioConti('CROCE ORO MASSA CARRARA ODV');
               setFormBancaPoste('POSTE ITALIANE');
@@ -966,6 +1017,15 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                     <div className="flex items-start gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
                       <span>{s.indirizzoCompleto}, {s.cap} {s.comune} ({s.provincia})</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] bg-slate-950/70 px-2 py-1 rounded-lg border border-slate-800">
+                      <span className="flex items-center gap-1.5 text-slate-400">
+                        <Target className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <span>Grandezza Pin GPS:</span>
+                      </span>
+                      <span className="font-mono font-black text-rose-300">
+                        {getRaggioMetriSede(s, luoghiTimbratura)} m
+                      </span>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -1194,49 +1254,12 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        const mezziArr = Array.isArray(s.mezziAssegnati) ? s.mezziAssegnati : [];
-                        const dotazioniArr = Array.isArray(s.dotazioniLocali) ? s.dotazioniLocali : [];
-                        const latSafe = typeof s.coordinate?.lat === 'number' && Number.isFinite(s.coordinate.lat) ? s.coordinate.lat : 44.01700;
-                        const lngSafe = typeof s.coordinate?.lng === 'number' && Number.isFinite(s.coordinate.lng) ? s.coordinate.lng : 10.15121;
-                        setSedeInModifica(s);
-                        setFormCodice(s.codice || '');
-                        setFormNome(s.nome || '');
-                        setFormTipo(s.tipologia || 'Sezione Territoriale');
-                        setFormIndirizzo(s.indirizzoCompleto || '');
-                        setFormComune(s.comune || 'Massa');
-                        setFormCap(s.cap || '');
-                        setFormProvincia(s.provincia || 'MS');
-                        setFormTel(s.telefonoFisso || '');
-                        setFormCell(s.cellulareEmergenza || '');
-                        setFormEmail(s.email || '');
-                        setFormPec(s.pec || '');
-                        setFormResponsabile(s.responsabileSede || '');
-                        setFormTelResp(s.telefonoResponsabile || '');
-                        setFormMezzi(mezziArr.join(', '));
-                        setFormMezziList(mezziArr);
-                        setFormDotazioni(dotazioniArr.join(', '));
-                        setFormOrari(s.orariOperativita || '');
-                        setFormLat(latSafe);
-                        setFormLng(lngSafe);
-                        setFormNote(s.note || '');
-                        setFormIntestatarioConti(s.intestatarioConti || 'CROCE ORO MASSA CARRARA ODV');
-                        setFormBancaPoste(s.bancaPoste || 'POSTE ITALIANE');
-                        setFormIbanPoste(s.ibanPoste || 'IT40P0760113600001007035676');
-                        setFormCcPostale(s.ccPostale || '00001007035676');
-                        setFormBancaAppoggio(s.bancaAppoggio || 'Credit Agricole');
-                        setFormIbanBanca(s.ibanBanca || 'IT79M0623024500000046980317');
-                        setFormWifiSsid(s.wifiSsid || '');
-                        setFormWifiPassword(s.wifiPassword || '');
-                        setFormWifiSicurezza(s.wifiSicurezza || 'WPA-PSK');
-                        setFormWifiCountry(s.wifiCountry || 'IT');
-                        setMostraFormWifiPass(false);
-                        setModaleSedeAperta(true);
-                      }}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                      title="Modifica Dati Sede"
+                      onClick={() => apriSchedaSede(s)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                      title="Apri scheda sede e imposta grandezza pin geografico in metri"
                     >
-                      <Edit2 className="w-3.5 h-3.5" />
+                      <Edit2 className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Scheda / Pin</span>
                     </button>
                     {isAdmin && (
                       <button
@@ -1268,7 +1291,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                 <span>Mappa Geografica delle Sedi & Presidi Territoriali</span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Visualizza le coordinate GPS esatte e le indicazioni stradali per raggiungere i presidi della Croce Oro.
+                Visualizza le coordinate GPS esatte, il raggio del pin geografico in metri e le indicazioni stradali per raggiungere i presidi della Croce Oro.
               </p>
             </div>
           </div>
@@ -1279,24 +1302,37 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                 key={s.id}
                 className="bg-slate-950 p-4 rounded-2xl border border-slate-800 shadow-xl space-y-3"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="font-bold text-white text-sm">{s.nome}</div>
                   <span className="font-mono text-xs text-rose-400">{s.comune}</span>
                 </div>
                 <div className="text-xs text-slate-300">{s.indirizzoCompleto}</div>
-                <div className="font-mono text-[11px] text-slate-400 bg-slate-900 p-2 rounded-xl border border-slate-800 flex justify-between">
+                <div className="font-mono text-[11px] text-slate-400 bg-slate-900 p-2 rounded-xl border border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <span>Lat: {(s.coordinate?.lat ?? 44.017).toFixed(5)}</span>
                   <span>Lng: {(s.coordinate?.lng ?? 10.15121).toFixed(5)}</span>
+                  <span className="text-rose-300 font-bold">
+                    Pin: {getRaggioMetriSede(s, luoghiTimbratura)} m
+                  </span>
                 </div>
-                <a
-                  href={`https://www.google.com/maps?q=${s.coordinate?.lat ?? 44.017},${s.coordinate?.lng ?? 10.15121}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-full py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all"
-                >
-                  <Navigation className="w-4 h-4" />
-                  <span>Avvia Navigazione GPS</span>
-                </a>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => apriSchedaSede(s)}
+                    className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-rose-500/40 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Target className="w-4 h-4 text-rose-400" />
+                    <span>Imposta Pin (m) / Scheda</span>
+                  </button>
+                  <a
+                    href={`https://www.google.com/maps?q=${s.coordinate?.lat ?? 44.017},${s.coordinate?.lng ?? 10.15121}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="w-full py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all"
+                  >
+                    <Navigation className="w-4 h-4" />
+                    <span>Avvia Navigazione GPS</span>
+                  </a>
+                </div>
               </div>
             ))}
           </div>
@@ -2749,6 +2785,8 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               <GeolocalizzazioneMappaSede
                 lat={formLat}
                 lng={formLng}
+                raggioMetri={formRaggioMetri}
+                onChangeRaggioMetri={setFormRaggioMetri}
                 indirizzo={formIndirizzo}
                 comune={formComune}
                 cap={formCap}

@@ -14,18 +14,25 @@ import {
   Building2,
   Copy,
   ClipboardPaste,
-  Layers
+  Layers,
+  Target
 } from 'lucide-react';
 
 interface GeolocalizzazioneMappaSedeProps {
   lat: number;
   lng: number;
+  raggioMetri?: number;
+  onChangeRaggioMetri?: (raggioMetri: number) => void;
   indirizzo?: string;
   comune?: string;
   cap?: string;
   nomeSede?: string;
   onChange: (coordinate: { lat: number; lng: number }) => void;
 }
+
+const PRESET_RAGGI_METRI = [10, 20, 30, 50, 100, 150, 250, 500];
+const MIN_RAGGIO_METRI = 5;
+const MAX_RAGGIO_METRI = 5000;
 
 // Coordinate di default (Massa Centro / Le Jare, Toscana)
 const DEFAULT_LAT = 44.01700;
@@ -42,19 +49,32 @@ const PRESET_SEDI_NOTE = [
 export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProps> = ({
   lat,
   lng,
+  raggioMetri,
+  onChangeRaggioMetri,
   indirizzo = '',
   comune = 'Massa',
   cap = '54100',
   nomeSede = 'Sede Associativa',
   onChange
 }) => {
-  // Modalità scelta dall'amministratore: 'mappa' (geolocalizzazione interattiva) oppure 'manuale' (coordinate manuali)
+  // Modalità scelta dall'operatore: 'mappa' (geolocalizzazione interattiva) oppure 'manuale' (coordinate manuali)
   const [metodoScelto, setMetodoScelto] = useState<'mappa' | 'manuale'>('mappa');
   const [tipoMappa, setTipoMappa] = useState<'stradale' | 'satellite'>('stradale');
+
+  const raggioEffettivo =
+    typeof raggioMetri === 'number' && Number.isFinite(raggioMetri) && raggioMetri >= MIN_RAGGIO_METRI
+      ? Math.min(MAX_RAGGIO_METRI, Math.round(raggioMetri))
+      : 30;
+  const [raggioInputTesto, setRaggioInputTesto] = useState<string>(String(raggioEffettivo));
+
+  useEffect(() => {
+    setRaggioInputTesto(String(raggioEffettivo));
+  }, [raggioEffettivo]);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const circleRef = useRef<L.Circle | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
 
   const [inRicercaIndirizzo, setInRicercaIndirizzo] = useState(false);
@@ -118,7 +138,7 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
     });
   }, []);
 
-  // Aggiorna posizione marker e stato coordinate
+  // Aggiorna posizione marker, cerchio raggio e stato coordinate
   const aggiornaPosizioneMarker = useCallback((nuovaLat: number, nuovaLng: number, zoom?: number) => {
     const latArrotondata = Number(nuovaLat.toFixed(6));
     const lngArrotondata = Number(nuovaLng.toFixed(6));
@@ -133,17 +153,35 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
       }
     }
 
+    if (circleRef.current) {
+      circleRef.current.setLatLng([latArrotondata, lngArrotondata]);
+    }
+
     if (markerRef.current) {
       markerRef.current.setLatLng([latArrotondata, lngArrotondata]);
       markerRef.current.setPopupContent(`
         <div style="font-family: system-ui, sans-serif; font-size: 11px; text-align: center; color: #0f172a; padding: 3px;">
           <strong style="color: #be123c; font-size: 12px; display: block; margin-bottom: 3px;">🏢 ${nomeSede || 'Sede Territoriale'}</strong>
           <span>Coordinate: <code>${latArrotondata.toFixed(5)}, ${lngArrotondata.toFixed(5)}</code></span><br/>
+          <span>Raggio Pin: <strong>${raggioEffettivo} m</strong></span><br/>
           <span style="font-size: 10px; color: #64748b;">Trascina il pin o clicca altrove sulla mappa per correggere.</span>
         </div>
       `);
     }
-  }, [onChange, nomeSede]);
+  }, [onChange, nomeSede, raggioEffettivo]);
+
+  const adattaZoomAlRaggio = useCallback(() => {
+    if (mapInstanceRef.current && circleRef.current) {
+      try {
+        mapInstanceRef.current.fitBounds(circleRef.current.getBounds(), {
+          padding: [36, 36],
+          maxZoom: 18
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
 
   // Inizializzazione della mappa Leaflet
   useEffect(() => {
@@ -169,6 +207,15 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
 
       tileLayerRef.current = initialLayer;
 
+      const circle = L.circle([latIniziale, lngIniziale], {
+        radius: raggioEffettivo,
+        color: '#e11d48',
+        fillColor: '#f43f5e',
+        fillOpacity: 0.2,
+        weight: 2,
+        dashArray: '6 4'
+      }).addTo(map);
+
       const marker = L.marker([latIniziale, lngIniziale], {
         icon: creaIconaSede(nomeSede),
         draggable: true,
@@ -179,9 +226,16 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
         <div style="font-family: system-ui, sans-serif; font-size: 11px; text-align: center; color: #0f172a; padding: 3px;">
           <strong style="color: #be123c; font-size: 12px; display: block; margin-bottom: 3px;">🏢 ${nomeSede || 'Sede Territoriale'}</strong>
           <span>Coordinate: <code>${latIniziale.toFixed(5)}, ${lngIniziale.toFixed(5)}</code></span><br/>
+          <span>Raggio Pin: <strong>${raggioEffettivo} m</strong></span><br/>
           <span style="font-size: 10px; color: #64748b;">Trascina il pin o clicca altrove sulla mappa per correggere.</span>
         </div>
       `);
+
+      // Aggiorna il cerchio live anche durante il trascinamento
+      marker.on('drag', () => {
+        const pos = marker.getLatLng();
+        circle.setLatLng([pos.lat, pos.lng]);
+      });
 
       // Drag del marker sulla mappa
       marker.on('dragend', () => {
@@ -200,6 +254,7 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
 
       mapInstanceRef.current = map;
       markerRef.current = marker;
+      circleRef.current = circle;
 
       const t1 = setTimeout(() => {
         map.invalidateSize();
@@ -217,7 +272,29 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
     return () => {
       // Pulizia al disaccoppiamento del componente
     };
-  }, [creaIconaSede, nomeSede, aggiornaPosizioneMarker, lat, lng, tipoMappa]);
+  }, [creaIconaSede, nomeSede, aggiornaPosizioneMarker, lat, lng, tipoMappa, raggioEffettivo]);
+
+  // Sincronizza in tempo reale posizione marker e raggio del cerchio quando cambiano lat/lng/raggioMetri
+  useEffect(() => {
+    const safeLat = lat && !isNaN(lat) && lat !== 0 ? lat : DEFAULT_LAT;
+    const safeLng = lng && !isNaN(lng) && lng !== 0 ? lng : DEFAULT_LNG;
+
+    if (markerRef.current) {
+      markerRef.current.setLatLng([safeLat, safeLng]);
+      markerRef.current.setPopupContent(`
+        <div style="font-family: system-ui, sans-serif; font-size: 11px; text-align: center; color: #0f172a; padding: 3px;">
+          <strong style="color: #be123c; font-size: 12px; display: block; margin-bottom: 3px;">🏢 ${nomeSede || 'Sede Territoriale'}</strong>
+          <span>Coordinate: <code>${safeLat.toFixed(5)}, ${safeLng.toFixed(5)}</code></span><br/>
+          <span>Raggio Pin: <strong>${raggioEffettivo} m</strong></span><br/>
+          <span style="font-size: 10px; color: #64748b;">Trascina il pin o clicca altrove sulla mappa per correggere.</span>
+        </div>
+      `);
+    }
+    if (circleRef.current) {
+      circleRef.current.setLatLng([safeLat, safeLng]);
+      circleRef.current.setRadius(raggioEffettivo);
+    }
+  }, [lat, lng, raggioEffettivo, nomeSede]);
 
   // Gestione cambio tipo mappa (stradale vs satellite)
   useEffect(() => {
@@ -233,7 +310,7 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
     }
   }, [tipoMappa]);
 
-  // Se l'amministratore passa al tab 'mappa', ricalcola dimensioni Leaflet
+  // Se l'operatore passa al tab 'mappa', ricalcola dimensioni Leaflet
   useEffect(() => {
     if (metodoScelto === 'mappa' && mapInstanceRef.current) {
       const timer = setTimeout(() => {
@@ -257,6 +334,7 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
         }
         mapInstanceRef.current = null;
         markerRef.current = null;
+        circleRef.current = null;
       }
     };
   }, []);
@@ -480,11 +558,17 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
           </div>
 
           {/* Coordinate attive correnti con feedback */}
-          <div className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300 flex items-center gap-1.5">
+          <div className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300 flex items-center gap-1.5 flex-wrap">
             <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
             <span>Lat: <strong>{Number(lat || 0).toFixed(5)}</strong></span>
             <span>•</span>
             <span>Lng: <strong>{Number(lng || 0).toFixed(5)}</strong></span>
+            {onChangeRaggioMetri && (
+              <>
+                <span>•</span>
+                <span className="text-rose-300">Raggio: <strong>{raggioEffettivo} m</strong></span>
+              </>
+            )}
           </div>
         </div>
 
@@ -643,6 +727,119 @@ export const GeolocalizzazioneMappaSede: React.FC<GeolocalizzazioneMappaSedeProp
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------- */}
+      {/* GRANDEZZA PIN GEOGRAFICO (RAGGIO IN METRI) PER SINGOLA SEDE   */}
+      {/* ------------------------------------------------------------- */}
+      {onChangeRaggioMetri && (
+        <div className="p-3 rounded-xl bg-slate-900/90 border border-rose-500/35 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Target className="w-4 h-4 text-rose-400 shrink-0" />
+              <div>
+                <span className="text-[11px] font-black uppercase text-rose-300 block leading-tight">
+                  Grandezza Pin Geografico (Raggio in Metri)
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  Imposta singolarmente l&apos;ampiezza dell&apos;area geografica GPS di questa sede/sezione (min {MIN_RAGGIO_METRI} m • max {MAX_RAGGIO_METRI} m).
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded-lg bg-rose-950/80 border border-rose-500/40 text-rose-200 font-mono font-black text-xs">
+                {raggioEffettivo} m <span className="text-[10px] font-normal text-rose-300/80">(Ø {raggioEffettivo * 2} m)</span>
+              </span>
+              {metodoScelto === 'mappa' && (
+                <button
+                  type="button"
+                  onClick={adattaZoomAlRaggio}
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 cursor-pointer"
+                  title="Centra e adatta lo zoom della mappa al raggio impostato"
+                >
+                  Adatta zoom
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+            <div className="sm:col-span-4 flex items-center gap-1.5">
+              <input
+                type="number"
+                min={MIN_RAGGIO_METRI}
+                max={MAX_RAGGIO_METRI}
+                step={5}
+                value={raggioInputTesto}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setRaggioInputTesto(raw);
+                  const parsed = parseInt(raw, 10);
+                  if (!isNaN(parsed) && parsed >= MIN_RAGGIO_METRI && parsed <= MAX_RAGGIO_METRI) {
+                    onChangeRaggioMetri(parsed);
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = parseInt(raggioInputTesto, 10);
+                  const clamped = isNaN(parsed)
+                    ? 30
+                    : Math.max(MIN_RAGGIO_METRI, Math.min(MAX_RAGGIO_METRI, parsed));
+                  setRaggioInputTesto(String(clamped));
+                  onChangeRaggioMetri(clamped);
+                }}
+                className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-black text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                aria-label="Grandezza pin geografico in metri"
+              />
+              <span className="text-xs font-black text-rose-300 shrink-0">metri</span>
+            </div>
+
+            <div className="sm:col-span-8 flex flex-col gap-1">
+              <input
+                type="range"
+                min={MIN_RAGGIO_METRI}
+                max={500}
+                step={5}
+                value={Math.min(500, raggioEffettivo)}
+                onChange={(e) => {
+                  const v = parseInt(e.target.value, 10);
+                  if (!isNaN(v)) {
+                    setRaggioInputTesto(String(v));
+                    onChangeRaggioMetri(v);
+                  }
+                }}
+                className="w-full accent-rose-500 cursor-pointer"
+                aria-label="Regola raggio pin geografico in metri"
+              />
+              <div className="flex justify-between text-[9.5px] font-mono text-slate-500">
+                <span>5 m</span>
+                <span>100 m</span>
+                <span>250 m</span>
+                <span>500 m (o digita fino a 5000 m)</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <span className="text-[10px] font-bold text-slate-400 uppercase mr-1">Preset rapidi:</span>
+            {PRESET_RAGGI_METRI.map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => {
+                  setRaggioInputTesto(String(m));
+                  onChangeRaggioMetri(m);
+                }}
+                className={`px-2 py-0.5 rounded-lg text-[10.5px] font-mono font-bold transition-all cursor-pointer border ${
+                  raggioEffettivo === m
+                    ? 'bg-rose-600 text-white border-rose-400 shadow'
+                    : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-rose-500/60 hover:text-white'
+                }`}
+              >
+                {m} m
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

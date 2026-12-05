@@ -230,6 +230,65 @@ const CANONICAL_CAP_COMUNE: Record<CanonicalSedeKey, { cap: string; comune: stri
   lunigiana: { cap: '54011', comune: 'Aulla', provincia: 'MS' },
 };
 
+const CANONICAL_DEFAULT_RAGGIO_METRI: Record<CanonicalSedeKey, number> = {
+  lejare: 35,
+  ronchi: 30,
+  carrara: 30,
+  pietrasanta: 25,
+  lunigiana: 30,
+};
+
+export function normalizzaRaggioMetri(val: unknown): number | undefined {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+  const rounded = Math.round(val);
+  if (rounded < 5) return undefined;
+  return Math.min(5000, rounded);
+}
+
+/**
+ * Restituisce la grandezza effettiva del pin geografico (raggio in metri) di una singola sede/sezione,
+ * leggendo in ordine: raggioMetri impostato sulla scheda sede -> luogo di timbratura collegato -> default canonico/30m.
+ */
+export function getRaggioMetriSede(
+  sede: SedeAssociativaCompleta,
+  luoghiTimbratura?: LuogoTimbratura[]
+): number {
+  const fromSede = normalizzaRaggioMetri(sede?.raggioMetri);
+  if (fromSede !== undefined) return fromSede;
+
+  const sedeKey = detectCanonicalSedeKey({
+    id: sede?.id,
+    codice: sede?.codice,
+    nome: sede?.nome,
+    indirizzo: sede?.indirizzoCompleto,
+    coordinate: sede?.coordinate,
+  });
+
+  if (Array.isArray(luoghiTimbratura) && luoghiTimbratura.length > 0) {
+    const sedeNomeLow = String(sede?.nome || '').trim().toLowerCase();
+    const matched = luoghiTimbratura.find((l) => {
+      if (!l) return false;
+      if (l.id === sede.id || l.id === `sede-${sede.id}` || (l.codice && l.codice === sede.id)) return true;
+      if (sedeKey) {
+        const lKey = detectCanonicalSedeKey({
+          id: l.id,
+          codice: l.codice,
+          nome: l.nome,
+          indirizzo: l.indirizzo,
+          coordinate: l.coordinate,
+        });
+        if (lKey === sedeKey) return true;
+      }
+      return Boolean(sedeNomeLow && String(l.nome || '').trim().toLowerCase() === sedeNomeLow);
+    });
+    const fromLuogo = normalizzaRaggioMetri(matched?.raggioMetri);
+    if (fromLuogo !== undefined) return fromLuogo;
+  }
+
+  if (sedeKey) return CANONICAL_DEFAULT_RAGGIO_METRI[sedeKey];
+  return 30;
+}
+
 function ensureSafeSedeShape(
   s: SedeAssociativaCompleta,
   canonFallback?: { cap: string; comune: string; provincia: string; coordinate: { lat: number; lng: number } }
@@ -244,6 +303,8 @@ function ensureSafeSedeShape(
       : canonFallback
         ? { ...canonFallback.coordinate }
         : { lat: 44.01700, lng: 10.15121 };
+
+  const safeRaggio = normalizzaRaggioMetri(s.raggioMetri);
 
   return {
     ...s,
@@ -263,6 +324,7 @@ function ensureSafeSedeShape(
     dotazioniLocali: Array.isArray(s.dotazioniLocali) ? s.dotazioniLocali.filter((d): d is string => typeof d === 'string') : [],
     orariOperativita: typeof s.orariOperativita === 'string' ? s.orariOperativita : '',
     coordinate: safeCoord,
+    ...(safeRaggio !== undefined ? { raggioMetri: safeRaggio } : {}),
   };
 }
 
@@ -331,6 +393,7 @@ export function mergeSediPubblicheConEsistenti(
       orariOperativita: (typeof pub.orariOperativita === 'string' && pub.orariOperativita.trim()) ? pub.orariOperativita : prev.orariOperativita,
       note: pub.note !== undefined ? pub.note : prev.note,
       coordinate: pub.coordinate && typeof pub.coordinate.lat === 'number' ? pub.coordinate : prev.coordinate,
+      raggioMetri: normalizzaRaggioMetri(pub.raggioMetri) ?? normalizzaRaggioMetri(prev.raggioMetri),
       intestatarioConti: pub.intestatarioConti || prev.intestatarioConti,
       bancaPoste: pub.bancaPoste || prev.bancaPoste,
       ibanPoste: pub.ibanPoste || prev.ibanPoste,
@@ -618,6 +681,16 @@ export function sincronizzaSediDaLuoghiTimbratura(
       sedeModificata = true;
     }
 
+    const raggioLuogoNorm = normalizzaRaggioMetri(matchedLuogo.raggioMetri);
+    if (
+      raggioLuogoNorm !== undefined &&
+      normalizzaRaggioMetri(sede.raggioMetri) !== raggioLuogoNorm &&
+      (!prevL || prevL.raggioMetri !== matchedLuogo.raggioMetri)
+    ) {
+      nextSede.raggioMetri = raggioLuogoNorm;
+      sedeModificata = true;
+    }
+
     if (prevL && prevL.nome !== matchedLuogo.nome && matchedLuogo.nome.trim()) {
       nextSede.nome = matchedLuogo.nome.trim();
       sedeModificata = true;
@@ -656,6 +729,104 @@ export function sincronizzaSediDaLuoghiTimbratura(
   });
 
   return { sediAggiornate, cambiato, sediToccateNomi };
+}
+
+/**
+ * Quando viene modificata la scheda di una sede o sezione nella Macrocategoria Sedi Associative
+ * (coordinate GPS o grandezza del pin geografico in metri), aggiorna automaticamente anche
+ * il corrispondente luogo di timbratura GPS se collegato.
+ */
+export function sincronizzaLuoghiTimbraturaDaSedi(
+  luoghiAttuali: LuogoTimbratura[],
+  nuoveSedi: SedeAssociativaCompleta[],
+  vecchieSedi: SedeAssociativaCompleta[] = []
+): {
+  luoghiAggiornati: LuogoTimbratura[];
+  cambiato: boolean;
+} {
+  if (!Array.isArray(luoghiAttuali) || luoghiAttuali.length === 0 || !Array.isArray(nuoveSedi) || nuoveSedi.length === 0) {
+    return { luoghiAggiornati: luoghiAttuali || [], cambiato: false };
+  }
+
+  const prevSediById = new Map<string, SedeAssociativaCompleta>();
+  vecchieSedi.forEach((s) => {
+    if (s?.id) prevSediById.set(s.id, s);
+  });
+
+  let cambiato = false;
+
+  const luoghiAggiornati = luoghiAttuali.map((luogo) => {
+    if (!luogo) return luogo;
+    const lKey = detectCanonicalSedeKey({
+      id: luogo.id,
+      codice: luogo.codice,
+      nome: luogo.nome,
+      indirizzo: luogo.indirizzo,
+      coordinate: luogo.coordinate,
+    });
+    const luogoNomeLow = String(luogo.nome || '').trim().toLowerCase();
+
+    const matchedSede = nuoveSedi.find((s) => {
+      if (!s) return false;
+      if (luogo.id === s.id || luogo.id === `sede-${s.id}` || (luogo.codice && luogo.codice === s.id)) return true;
+      const sKey = detectCanonicalSedeKey({
+        id: s.id,
+        codice: s.codice,
+        nome: s.nome,
+        indirizzo: s.indirizzoCompleto,
+        coordinate: s.coordinate,
+      });
+      if (lKey && sKey && lKey === sKey) return true;
+      if (luogoNomeLow && String(s.nome || '').trim().toLowerCase() === luogoNomeLow) return true;
+      return false;
+    });
+
+    if (!matchedSede) return luogo;
+
+    const prevSede = prevSediById.get(matchedSede.id);
+    const nextLuogo: LuogoTimbratura = { ...luogo };
+    let luogoModificato = false;
+
+    const raggioSedeNorm = normalizzaRaggioMetri(matchedSede.raggioMetri);
+    const prevRaggioNorm = normalizzaRaggioMetri(prevSede?.raggioMetri);
+    if (
+      raggioSedeNorm !== undefined &&
+      luogo.raggioMetri !== raggioSedeNorm &&
+      (!prevSede || prevRaggioNorm !== raggioSedeNorm)
+    ) {
+      nextLuogo.raggioMetri = raggioSedeNorm;
+      luogoModificato = true;
+    }
+
+    const coordChanged =
+      Boolean(
+        matchedSede.coordinate &&
+          typeof matchedSede.coordinate.lat === 'number' &&
+          typeof matchedSede.coordinate.lng === 'number'
+      ) &&
+      (!prevSede ||
+        Math.abs((prevSede.coordinate?.lat || 0) - matchedSede.coordinate.lat) > 0.000001 ||
+        Math.abs((prevSede.coordinate?.lng || 0) - matchedSede.coordinate.lng) > 0.000001) &&
+      (!luogo.coordinate ||
+        Math.abs((luogo.coordinate.lat || 0) - matchedSede.coordinate.lat) > 0.000001 ||
+        Math.abs((luogo.coordinate.lng || 0) - matchedSede.coordinate.lng) > 0.000001);
+
+    if (coordChanged && matchedSede.coordinate) {
+      nextLuogo.coordinate = {
+        lat: Number(matchedSede.coordinate.lat),
+        lng: Number(matchedSede.coordinate.lng),
+      };
+      luogoModificato = true;
+    }
+
+    if (luogoModificato) {
+      cambiato = true;
+      return nextLuogo;
+    }
+    return luogo;
+  });
+
+  return { luoghiAggiornati, cambiato };
 }
 
 export function normalizzaTurniSedi(turni: TurnoSedeOperativa[]): TurnoSedeOperativa[] {

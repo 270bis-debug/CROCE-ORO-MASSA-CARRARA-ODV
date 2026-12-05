@@ -492,6 +492,7 @@ import {
   normalizzaListaSediAssociative,
   normalizzaListaLuoghiTimbratura,
   sincronizzaSediDaLuoghiTimbratura,
+  sincronizzaLuoghiTimbraturaDaSedi,
   normalizzaTurniSedi,
   normalizzaComunicazioniBacheca,
   mergeComunicazioniBachecaSafe,
@@ -1676,14 +1677,16 @@ export default function App() {
   luoghiTimbraturaRef.current = luoghiTimbratura;
 
   const handleAggiornaLuoghiTimbratura = (nuovi: LuogoTimbratura[]) => {
+    const vecchiLuoghi = luoghiTimbraturaRef.current || [];
     const norm = normalizzaListaLuoghiTimbratura(nuovi, sediAssociativeRef.current);
+    luoghiTimbraturaRef.current = norm;
     setLuoghiTimbratura(norm);
     try {
       localStorage.setItem('CROCE_ORO_LUOGHI_TIMBRATURA', JSON.stringify(norm));
     } catch {}
     realtime.syncLuoghiTimbratura(norm);
-    // Regola Sedi & Timbrature GPS: se viene modificato un luogo/PIN di una sede di sezione, aggiorna subito anche la macrocategoria Sedi
-    const syncSedi = sincronizzaSediDaLuoghiTimbratura(sediAssociativeRef.current, norm);
+    // Regola Sedi & Timbrature GPS: se viene modificato un luogo/PIN o raggio in metri di una sede di sezione, aggiorna subito anche la macrocategoria Sedi
+    const syncSedi = sincronizzaSediDaLuoghiTimbratura(sediAssociativeRef.current, norm, vecchiLuoghi);
     if (syncSedi.cambiato) {
       handleAggiornaSedi(syncSedi.sediAggiornate);
     }
@@ -2291,12 +2294,18 @@ export default function App() {
       localStorage.setItem('CROCE_ORO_SEDI_COMPLETE', JSON.stringify(sediNorm));
     } catch {}
     realtime.syncSedi(sediNorm);
-    // Riallinea anche i luoghi GPS se associati a sedi con refusi o duplicati
-    const luoghiNorm = normalizzaListaLuoghiTimbratura(luoghiTimbraturaRef.current, sediNorm);
-    setLuoghiTimbratura(luoghiNorm);
+    // Riallinea anche i luoghi GPS se associati a sedi con refusi, duplicati o modifiche di coordinate/raggio pin in metri
+    const luoghiNormBase = normalizzaListaLuoghiTimbratura(luoghiTimbraturaRef.current, sediNorm);
+    const syncLuoghi = sincronizzaLuoghiTimbraturaDaSedi(luoghiNormBase, sediNorm, vecchieSedi);
+    const luoghiFinali = syncLuoghi.luoghiAggiornati;
+    luoghiTimbraturaRef.current = luoghiFinali;
+    setLuoghiTimbratura(luoghiFinali);
     try {
-      localStorage.setItem('CROCE_ORO_LUOGHI_TIMBRATURA', JSON.stringify(luoghiNorm));
+      localStorage.setItem('CROCE_ORO_LUOGHI_TIMBRATURA', JSON.stringify(luoghiFinali));
     } catch {}
+    if (syncLuoghi.cambiato) {
+      realtime.syncLuoghiTimbratura(luoghiFinali);
+    }
 
     if (renameMap.size > 0) {
       const trovaSedeRinominata = (id?: string, nome?: string) => {
@@ -9066,11 +9075,14 @@ export default function App() {
     orario: formatTimeItaly()
   });
 
-  // Tracciamento continuo GPS da bordo mezzo (ottimizzato anche per Apple iOS CoreLocation)
+  // Tracciamento continuo GPS da bordo mezzo (ottimizzato anche per Apple iOS CoreLocation/PWA)
   useEffect(() => {
     if (!('geolocation' in navigator)) return;
 
+    let watchId: number | null = null;
     let fallbackWatchId: number | null = null;
+    let disposed = false;
+
     const applicaFixGps = (pos: GeolocationPosition) => {
       const speedKmh = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : null;
       const nuovaPos: PosizioneGPS = {
@@ -9099,29 +9111,63 @@ export default function App() {
       }
     };
 
-    const watchId = navigator.geolocation.watchPosition(
-      applicaFixGps,
-      (err) => {
-        // Su iPhone al chiuso enableHighAccuracy può andare in timeout (code 2/3): attiva fallback Wi-Fi/rete
-        if ((err.code === 2 || err.code === 3) && fallbackWatchId === null) {
-          try {
-            fallbackWatchId = navigator.geolocation.watchPosition(
-              applicaFixGps,
-              () => {},
-              { enableHighAccuracy: false, maximumAge: 60000, timeout: 15000 }
-            );
-          } catch {}
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 15000,
-        timeout: 20000
-      }
-    );
+    const avviaWatchContinuo = () => {
+      if (disposed || watchId !== null) return;
+      try {
+        watchId = navigator.geolocation.watchPosition(
+          applicaFixGps,
+          (err) => {
+            // Su iPhone al chiuso enableHighAccuracy può andare in timeout (code 2/3): attiva fallback Wi-Fi/rete
+            if ((err.code === 2 || err.code === 3) && fallbackWatchId === null) {
+              try {
+                fallbackWatchId = navigator.geolocation.watchPosition(
+                  applicaFixGps,
+                  () => {},
+                  { enableHighAccuracy: false, maximumAge: 60000, timeout: 15000 }
+                );
+              } catch {}
+            }
+          },
+          {
+            enableHighAccuracy: true,
+            maximumAge: 15000,
+            timeout: 20000
+          }
+        );
+      } catch {}
+    };
+
+    const onGpsGranted = () => {
+      avviaWatchContinuo();
+    };
+    window.addEventListener('croceoro_gps_granted', onGpsGranted);
+
+    // Su iOS Safari/PWA non avviare watchPosition automaticamente al boot senza gesto utente
+    // se il permesso non è già esplicitamente 'granted' (evita blocco silenzioso CoreLocation in PWA Standalone).
+    const ua = navigator.userAgent || '';
+    const isIosDevice =
+      /iPhone|iPad|iPod/i.test(ua) ||
+      (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+
+    if (!isIosDevice) {
+      avviaWatchContinuo();
+    } else if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'geolocation' as PermissionName })
+        .then((res) => {
+          if (!disposed && res.state === 'granted') {
+            avviaWatchContinuo();
+          }
+        })
+        .catch(() => {});
+    }
 
     return () => {
-      navigator.geolocation.clearWatch(watchId);
+      disposed = true;
+      window.removeEventListener('croceoro_gps_granted', onGpsGranted);
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+      }
       if (fallbackWatchId !== null) {
         navigator.geolocation.clearWatch(fallbackWatchId);
       }
@@ -20156,6 +20202,7 @@ KM TOTALI: ${kmTot} KM`;
           <SezioneSedi
             sedi={sediAssociative}
             onAggiornaSedi={handleAggiornaSedi}
+            luoghiTimbratura={luoghiTimbratura}
             mezzi={mezziFlotta}
             onAggiornaMezzi={handleAggiornaMezziFlotta}
             operatoreCorrente={utenteCentrale?.nome ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}` : 'Amministratore'}

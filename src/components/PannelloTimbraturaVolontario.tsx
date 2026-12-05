@@ -101,13 +101,17 @@ export function getLuoghiTimbraturaServizioAttivi(
         return false;
       });
       if (!giaConfigurata && sede.coordinate && typeof sede.coordinate.lat === 'number' && typeof sede.coordinate.lng === 'number') {
+        const raggioSede =
+          typeof sede.raggioMetri === 'number' && Number.isFinite(sede.raggioMetri) && sede.raggioMetri >= 5
+            ? Math.min(5000, Math.round(sede.raggioMetri))
+            : RAGGIO_MAX_TIMBRATURA_METRI;
         attivi.push({
           id: `sede-${sede.id}`,
           nome: sede.nome,
           codice: sede.id,
           indirizzo: sede.indirizzoCompleto || 'Massa Carrara',
           coordinate: sede.coordinate,
-          raggioMetri: RAGGIO_MAX_TIMBRATURA_METRI,
+          raggioMetri: raggioSede,
           tipo: 'sede',
           attivo: true,
           descrizione: 'Sede Associativa Ufficiale Croce Oro'
@@ -534,9 +538,32 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
     return null;
   };
 
-  // All'apertura del pannello Timbratura, acquisisce subito un fix GPS reale (fondamentale su iPhone/Safari)
+  // All'apertura del pannello Timbratura, acquisisce subito un fix GPS reale
+  // NOTA iOS Safari/PWA: evitare richieste GPS automatiche senza tap se il permesso non è già 'granted',
+  // altrimenti WebKit in modalità Schermata Home (Standalone) può bloccare il prompt e restituire PERMISSION_DENIED.
   useEffect(() => {
-    rilevaGpsDispositivo(true).catch(() => {});
+    let cancelled = false;
+    const avviaAutoFixSeSicuro = async () => {
+      if (isAppleMobileDevice()) {
+        try {
+          if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+            const st = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+            if (st.state !== 'granted') return;
+          } else {
+            return;
+          }
+        } catch {
+          return;
+        }
+      }
+      if (!cancelled) {
+        rilevaGpsDispositivo(true).catch(() => {});
+      }
+    };
+    avviaAutoFixSeSicuro();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Azione Timbratura Ingresso / Uscita (Singolo pulsante unificato con orario HH:MM:SS e verifica GPS affidabile anche su iPhone)

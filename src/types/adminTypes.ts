@@ -685,6 +685,8 @@ export interface SedeAssociativaCompleta {
     lat: number;
     lng: number;
   };
+  /** Raggio del pin geografico / area GPS della singola sede o sezione espresso in metri */
+  raggioMetri?: number;
   // Coordinate Bancarie e Postali ufficiali dell'Associazione
   intestatarioConti?: string;
   bancaPoste?: string;
