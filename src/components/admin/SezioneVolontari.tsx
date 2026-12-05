@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Users,
   Search,
@@ -399,6 +399,9 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
   const [formLuogoRaggioMetri, setFormLuogoRaggioMetri] = useState<number>(50); // A discrezione operatore
   const [formLuogoDescrizione, setFormLuogoDescrizione] = useState('');
   const [rilevamentoGpsLuogoInCorso, setRilevamentoGpsLuogoInCorso] = useState(false);
+  const [erroreFormLuogo, setErroreFormLuogo] = useState<string | null>(null);
+  const bodyModaleNuovoLuogoRef = useRef<HTMLDivElement | null>(null);
+  const inputNomeLuogoRef = useRef<HTMLInputElement | null>(null);
 
   const apriModaleNuovoLuogo = () => {
     setLuogoInModifica(null);
@@ -410,6 +413,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
     setFormLuogoLng(10.1415);
     setFormLuogoRaggioMetri(50);
     setFormLuogoDescrizione('');
+    setErroreFormLuogo(null);
     setModaleNuovoLuogoAperta(true);
   };
 
@@ -423,6 +427,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
     setFormLuogoLng(l.coordinate.lng);
     setFormLuogoRaggioMetri(l.raggioMetri || 50);
     setFormLuogoDescrizione(l.descrizione || '');
+    setErroreFormLuogo(null);
     setModaleNuovoLuogoAperta(true);
   };
 
@@ -450,12 +455,28 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
 
   const handleSalvaLuogoTimbratura = (e: React.FormEvent) => {
     e.preventDefault();
+    setErroreFormLuogo(null);
+
     if (!formLuogoNome.trim()) {
-      mostraAvviso('Inserisci il nome del luogo o della postazione.');
+      const msg = 'Inserisci il "Nome del Luogo o Postazione" in cima al modulo prima di salvare.';
+      setErroreFormLuogo(msg);
+      mostraAvviso(msg);
+      bodyModaleNuovoLuogoRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      window.setTimeout(() => inputNomeLuogoRef.current?.focus(), 120);
       return;
     }
 
-    const raggioFinale = Math.max(5, Number(formLuogoRaggioMetri) || 20);
+    const latNum = Number(formLuogoLat);
+    const lngNum = Number(formLuogoLng);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || (latNum === 0 && lngNum === 0)) {
+      const msg = 'Coordinate GPS non valide: seleziona un punto sulla mappa o inserisci Latitudine e Longitudine valide.';
+      setErroreFormLuogo(msg);
+      mostraAvviso(msg);
+      return;
+    }
+
+    const raggioFinale = Math.min(2000, Math.max(5, Math.round(Number(formLuogoRaggioMetri) || 20)));
+    const codiceFinale = formLuogoCodice.trim() || `LUOGO-${Math.floor(100 + Math.random() * 900)}`;
 
     let aggiornati: LuogoTimbratura[];
     if (luogoInModifica) {
@@ -464,10 +485,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
           ? {
               ...l,
               nome: formLuogoNome.trim(),
-              codice: formLuogoCodice.trim() || l.codice,
+              codice: codiceFinale,
               indirizzo: formLuogoIndirizzo.trim() || 'Massa Carrara',
               tipo: formLuogoTipo,
-              coordinate: { lat: Number(formLuogoLat), lng: Number(formLuogoLng) },
+              coordinate: { lat: Number(latNum.toFixed(6)), lng: Number(lngNum.toFixed(6)) },
               raggioMetri: raggioFinale,
               descrizione: formLuogoDescrizione.trim()
             }
@@ -477,10 +498,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
       const nuovo: LuogoTimbratura = {
         id: `luogo-${Date.now()}`,
         nome: formLuogoNome.trim(),
-        codice: formLuogoCodice.trim() || `LUOGO-${Math.floor(100 + Math.random() * 900)}`,
+        codice: codiceFinale,
         indirizzo: formLuogoIndirizzo.trim() || 'Massa Carrara',
         tipo: formLuogoTipo,
-        coordinate: { lat: Number(formLuogoLat), lng: Number(formLuogoLng) },
+        coordinate: { lat: Number(latNum.toFixed(6)), lng: Number(lngNum.toFixed(6)) },
         raggioMetri: raggioFinale,
         attivo: true,
         descrizione: formLuogoDescrizione.trim(),
@@ -3008,8 +3029,8 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
       {/* MODALE GESTIONE LUOGHI DI TIMBRATURA GPS (A DISCREZIONE OPERATORE)     */}
       {/* ===================================================================== */}
       {modaleGestioneLuoghiAperta && (
-        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 backdrop-blur-sm overflow-y-auto animate-in fade-in">
-          <div className="bg-slate-900 border-2 border-amber-500/50 rounded-3xl max-w-4xl w-full p-5 sm:p-6 shadow-2xl text-slate-200 space-y-4 my-6">
+        <div className="fixed inset-0 z-50 bg-black/85 flex items-start justify-center p-3 sm:p-4 backdrop-blur-sm overflow-y-auto animate-in fade-in">
+          <div className="bg-slate-900 border-2 border-amber-500/50 rounded-3xl max-w-4xl w-full p-5 sm:p-6 shadow-2xl text-slate-200 space-y-4 my-4 sm:my-6">
             <div className="flex items-start justify-between border-b border-slate-800 pb-3 gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2.5 rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/40">
@@ -3168,9 +3189,9 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
       {/* MODALE NUOVO / MODIFICA LUOGO DI TIMBRATURA (CREAZIONE CON EFFETTO IMM.) */}
       {/* ===================================================================== */}
       {modaleNuovoLuogoAperta && (
-        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 backdrop-blur-sm overflow-y-auto animate-in fade-in">
-          <div className="bg-slate-900 border-2 border-teal-500/50 rounded-3xl max-w-3xl w-full p-5 sm:p-6 shadow-2xl text-slate-200 space-y-4 my-6">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-2 sm:p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-slate-900 border-2 border-teal-500/50 rounded-3xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl text-slate-200">
+            <div className="shrink-0 flex items-center justify-between border-b border-slate-800 px-5 py-4 bg-slate-900">
               <div className="flex items-center gap-2">
                 <MapPin className="w-5 h-5 text-teal-400" />
                 <h3 className="text-base font-black text-white uppercase">
@@ -3186,265 +3207,279 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               </button>
             </div>
 
-            {/* Avviso Effetto Immediato */}
-            <div className="p-3 bg-teal-950/60 border border-teal-500/50 rounded-xl text-xs text-teal-200 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-teal-300 shrink-0" />
-              <div>
-                <strong>Effetto Immediato:</strong> La creazione o modifica è istantanea per tutti i volontari in turno su qualsiasi smartphone.
-              </div>
-            </div>
+            <form onSubmit={handleSalvaLuogoTimbratura} noValidate className="flex-1 min-h-0 flex flex-col">
+              <div ref={bodyModaleNuovoLuogoRef} className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5 text-xs">
+                {/* Avviso Effetto Immediato */}
+                <div className="p-3 bg-teal-950/60 border border-teal-500/50 rounded-xl text-xs text-teal-200 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-teal-300 shrink-0" />
+                  <div>
+                    <strong>Effetto Immediato:</strong> La creazione o modifica è istantanea per tutti i volontari in turno su qualsiasi smartphone.
+                  </div>
+                </div>
 
-            <form onSubmit={handleSalvaLuogoTimbratura} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block text-slate-400 font-bold mb-1">Nome del Luogo o Postazione</label>
-                <input
-                  type="text"
-                  required
-                  value={formLuogoNome}
-                  onChange={(e) => setFormLuogoNome(e.target.value)}
-                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-sm"
-                  placeholder="Es. Ospedale delle Apuane - NOA, Piazza Betti, Stand CarraraFiere..."
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">Codice Identificativo</label>
+                  <label className="block text-slate-300 font-bold mb-1">
+                    Nome del Luogo o Postazione <span className="text-rose-400">*</span>
+                  </label>
                   <input
+                    ref={inputNomeLuogoRef}
                     type="text"
-                    required
-                    value={formLuogoCodice}
-                    onChange={(e) => setFormLuogoCodice(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase"
-                    placeholder="Es. POST-NOA"
+                    value={formLuogoNome}
+                    onChange={(e) => {
+                      setFormLuogoNome(e.target.value);
+                      if (erroreFormLuogo) setErroreFormLuogo(null);
+                    }}
+                    className={`w-full p-2.5 rounded-xl bg-slate-950 border text-white font-bold text-sm focus:outline-none focus:ring-2 ${
+                      erroreFormLuogo && !formLuogoNome.trim()
+                        ? 'border-rose-500 ring-1 ring-rose-500/60 focus:ring-rose-500'
+                        : 'border-slate-700 focus:ring-teal-500'
+                    }`}
+                    placeholder="Es. Tigotà Carrara, Ospedale NOA, Piazza Betti, Stand CarraraFiere..."
                   />
-                </div>
-                <div>
-                  <label className="block text-slate-400 font-bold mb-1">Tipologia Postazione</label>
-                  <select
-                    value={formLuogoTipo}
-                    onChange={(e) => setFormLuogoTipo(e.target.value as any)}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
-                  >
-                    <option value="presidio">Presidio Territoriale</option>
-                    <option value="sede">Sede Ufficiale</option>
-                    <option value="ospedale">Ospedale / Pronto Soccorso</option>
-                    <option value="evento">Evento / Manifestazione / Fiera</option>
-                    <option value="postazione_estiva">Postazione Estiva / Spiaggia</option>
-                    <option value="altro">Altro Luogo</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-slate-400 font-bold mb-1">Indirizzo Completo</label>
-                <input
-                  type="text"
-                  required
-                  value={formLuogoIndirizzo}
-                  onChange={(e) => setFormLuogoIndirizzo(e.target.value)}
-                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
-                  placeholder="Es. Viale Mattei, Massa (MS)"
-                />
-              </div>
-
-              {/* GEOLOCALIZZAZIONE INTERATTIVA PIN SU MAPPA */}
-              <div className="pt-1">
-                <MappaSelezioneLuogoTimbratura
-                  lat={formLuogoLat}
-                  lng={formLuogoLng}
-                  raggioMetri={formLuogoRaggioMetri}
-                  nomeLuogo={formLuogoNome}
-                  indirizzoAttuale={formLuogoIndirizzo}
-                  onPosizioneChange={({ lat, lng, indirizzo }) => {
-                    setFormLuogoLat(lat);
-                    setFormLuogoLng(lng);
-                    if (indirizzo) {
-                      setFormLuogoIndirizzo(indirizzo);
-                    }
-                  }}
-                />
-              </div>
-
-              {/* Coordinate GPS con rilevamento sensore e preset */}
-              <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-300 font-bold text-[11px] uppercase flex items-center gap-1.5">
-                    <Crosshair className="w-3.5 h-3.5 text-blue-400" />
-                    Coordinate GPS Centro Postazione
-                  </span>
-                  <button
-                    type="button"
-                    onClick={rilevaGpsPerLuogo}
-                    disabled={rilevamentoGpsLuogoInCorso}
-                    className="px-2.5 py-1 rounded-lg bg-blue-900/60 hover:bg-blue-800 text-blue-200 border border-blue-700 text-[10px] font-bold flex items-center gap-1 cursor-pointer active:scale-95 disabled:opacity-50"
-                  >
-                    <Navigation className={`w-3 h-3 text-blue-400 ${rilevamentoGpsLuogoInCorso ? 'animate-spin' : ''}`} />
-                    <span>Cattura GPS Dispositivo</span>
-                  </button>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-400 text-[10px] font-mono mb-1">Latitudine</label>
+                    <label className="block text-slate-400 font-bold mb-1">Codice Identificativo</label>
                     <input
-                      type="number"
-                      step="0.000001"
-                      required
-                      value={formLuogoLat}
-                      onChange={(e) => setFormLuogoLat(parseFloat(e.target.value) || 0)}
-                      className="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs"
+                      type="text"
+                      value={formLuogoCodice}
+                      onChange={(e) => setFormLuogoCodice(e.target.value)}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono uppercase"
+                      placeholder="Es. POST-NOA"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-400 text-[10px] font-mono mb-1">Longitudine</label>
-                    <input
-                      type="number"
-                      step="0.000001"
-                      required
-                      value={formLuogoLng}
-                      onChange={(e) => setFormLuogoLng(parseFloat(e.target.value) || 0)}
-                      className="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs"
-                    />
-                  </div>
-                </div>
-
-                {/* Preset territoriali rapidi */}
-                <div className="pt-1 flex items-center gap-1.5 flex-wrap text-[10px]">
-                  <span className="text-slate-500 font-bold">Preset:</span>
-                  <button
-                    type="button"
-                    onClick={() => { setFormLuogoLat(44.0365); setFormLuogoLng(10.1415); setFormLuogoIndirizzo('Via Dorsale 15, 54100 Massa (MS)'); }}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                  >
-                    Massa Sede
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setFormLuogoLat(44.0289); setFormLuogoLng(10.1264); setFormLuogoIndirizzo('Viale Mattei, 54100 Massa (MS)'); }}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                  >
-                    Ospedale NOA
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setFormLuogoLat(44.0042); setFormLuogoLng(10.1118); setFormLuogoIndirizzo('Piazza Betti, 54100 Marina di Massa (MS)'); }}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                  >
-                    Marina di Massa
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setFormLuogoLat(44.0789); setFormLuogoLng(10.1015); setFormLuogoIndirizzo('Piazza II Giugno, 54033 Carrara (MS)'); }}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                  >
-                    Carrara Centro
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setFormLuogoLat(44.0456); setFormLuogoLng(10.0412); setFormLuogoIndirizzo('Viale Galileo Galilei 133, 54033 Marina di Carrara (MS)'); }}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                  >
-                    CarraraFiere
-                  </button>
-                </div>
-              </div>
-
-              {/* RAGGIO DI VALIDITÀ DELLA TIMBRATURA (A DISCREZIONE DELL'OPERATORE) */}
-              <div className="p-3.5 bg-gradient-to-r from-amber-950/40 via-slate-950 to-amber-950/40 rounded-2xl border-2 border-amber-500/50 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <label className="text-xs font-black uppercase text-amber-300 flex items-center gap-1.5">
-                      <Sliders className="w-4 h-4 text-amber-400" />
-                      Raggio di Validità Timbratura (Ampiezza GPS)
-                    </label>
-                    <span className="text-[10px] text-slate-400 block">
-                      A discrezione dell'operatore • Effetto immediato
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="number"
-                      min={5}
-                      max={2000}
-                      step={1}
-                      required
-                      value={formLuogoRaggioMetri}
-                      onChange={(e) => setFormLuogoRaggioMetri(Math.max(5, parseInt(e.target.value) || 20))}
-                      className="w-20 p-1.5 text-center bg-slate-900 border-2 border-amber-400 rounded-xl text-amber-300 font-mono font-black text-sm"
-                    />
-                    <span className="text-xs font-black text-amber-400">Metri</span>
-                  </div>
-                </div>
-
-                {/* Slider per regolazione comoda */}
-                <input
-                  type="range"
-                  min={10}
-                  max={1000}
-                  step={5}
-                  value={formLuogoRaggioMetri}
-                  onChange={(e) => setFormLuogoRaggioMetri(parseInt(e.target.value) || 20)}
-                  className="w-full accent-amber-500 cursor-pointer"
-                />
-
-                {/* Preset rapidi di ampiezza */}
-                <div className="flex items-center gap-1.5 flex-wrap pt-1 text-[10px]">
-                  <span className="text-slate-400 font-bold">Preset ampiezza:</span>
-                  {[
-                    { label: '20m (Sede Standard)', val: 20 },
-                    { label: '35m (Edificio Esteso)', val: 35 },
-                    { label: '50m (Piazzale Mezzi)', val: 50 },
-                    { label: '100m (Presidio/Ospedale)', val: 100 },
-                    { label: '250m (Fiera/Manifestazione)', val: 250 },
-                    { label: '500m (Area Territoriale)', val: 500 }
-                  ].map((p) => (
-                    <button
-                      key={p.val}
-                      type="button"
-                      onClick={() => setFormLuogoRaggioMetri(p.val)}
-                      className={`px-2 py-0.5 rounded-lg font-bold transition-all cursor-pointer ${
-                        formLuogoRaggioMetri === p.val
-                          ? 'bg-amber-500 text-slate-950 font-black shadow-md'
-                          : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
-                      }`}
+                    <label className="block text-slate-400 font-bold mb-1">Tipologia Postazione</label>
+                    <select
+                      value={formLuogoTipo}
+                      onChange={(e) => setFormLuogoTipo(e.target.value as any)}
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
                     >
-                      {p.label}
-                    </button>
-                  ))}
+                      <option value="presidio">Presidio Territoriale</option>
+                      <option value="sede">Sede Ufficiale</option>
+                      <option value="ospedale">Ospedale / Pronto Soccorso</option>
+                      <option value="evento">Evento / Manifestazione / Fiera</option>
+                      <option value="postazione_estiva">Postazione Estiva / Spiaggia</option>
+                      <option value="altro">Altro Luogo</option>
+                    </select>
+                  </div>
                 </div>
 
-                <p className="text-[10px] text-slate-400 italic">
-                  I volontari potranno convalidare la timbratura d'ingresso e uscita solo se si trovano entro questo raggio geodesico calcolato dal loro smartphone.
-                </p>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Indirizzo Completo</label>
+                  <input
+                    type="text"
+                    value={formLuogoIndirizzo}
+                    onChange={(e) => setFormLuogoIndirizzo(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                    placeholder="Es. Viale Mattei, Massa (MS)"
+                  />
+                </div>
+
+                {/* GEOLOCALIZZAZIONE INTERATTIVA PIN SU MAPPA */}
+                <div className="pt-1">
+                  <MappaSelezioneLuogoTimbratura
+                    lat={formLuogoLat}
+                    lng={formLuogoLng}
+                    raggioMetri={formLuogoRaggioMetri}
+                    nomeLuogo={formLuogoNome}
+                    indirizzoAttuale={formLuogoIndirizzo}
+                    onPosizioneChange={({ lat, lng, indirizzo }) => {
+                      setFormLuogoLat(lat);
+                      setFormLuogoLng(lng);
+                      if (indirizzo) {
+                        setFormLuogoIndirizzo(indirizzo);
+                      }
+                    }}
+                  />
+                </div>
+
+                {/* Coordinate GPS con rilevamento sensore e preset */}
+                <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300 font-bold text-[11px] uppercase flex items-center gap-1.5">
+                      <Crosshair className="w-3.5 h-3.5 text-blue-400" />
+                      Coordinate GPS Centro Postazione
+                    </span>
+                    <button
+                      type="button"
+                      onClick={rilevaGpsPerLuogo}
+                      disabled={rilevamentoGpsLuogoInCorso}
+                      className="px-2.5 py-1 rounded-lg bg-blue-900/60 hover:bg-blue-800 text-blue-200 border border-blue-700 text-[10px] font-bold flex items-center gap-1 cursor-pointer active:scale-95 disabled:opacity-50"
+                    >
+                      <Navigation className={`w-3 h-3 text-blue-400 ${rilevamentoGpsLuogoInCorso ? 'animate-spin' : ''}`} />
+                      <span>Cattura GPS Dispositivo</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-400 text-[10px] font-mono mb-1">Latitudine</label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={formLuogoLat}
+                        onChange={(e) => setFormLuogoLat(parseFloat(e.target.value.replace(',', '.')) || 0)}
+                        className="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 text-[10px] font-mono mb-1">Longitudine</label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={formLuogoLng}
+                        onChange={(e) => setFormLuogoLng(parseFloat(e.target.value.replace(',', '.')) || 0)}
+                        className="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Preset territoriali rapidi */}
+                  <div className="pt-1 flex items-center gap-1.5 flex-wrap text-[10px]">
+                    <span className="text-slate-500 font-bold">Preset:</span>
+                    <button
+                      type="button"
+                      onClick={() => { setFormLuogoLat(44.0365); setFormLuogoLng(10.1415); setFormLuogoIndirizzo('Via Dorsale 15, 54100 Massa (MS)'); }}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      Massa Sede
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setFormLuogoLat(44.0289); setFormLuogoLng(10.1264); setFormLuogoIndirizzo('Viale Mattei, 54100 Massa (MS)'); }}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      Ospedale NOA
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setFormLuogoLat(44.0042); setFormLuogoLng(10.1118); setFormLuogoIndirizzo('Piazza Betti, 54100 Marina di Massa (MS)'); }}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      Marina di Massa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setFormLuogoLat(44.0789); setFormLuogoLng(10.1015); setFormLuogoIndirizzo('Piazza II Giugno, 54033 Carrara (MS)'); }}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      Carrara Centro
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setFormLuogoLat(44.0456); setFormLuogoLng(10.0412); setFormLuogoIndirizzo('Viale Galileo Galilei 133, 54033 Marina di Carrara (MS)'); }}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      CarraraFiere
+                    </button>
+                  </div>
+                </div>
+
+                {/* RAGGIO DI VALIDITÀ DELLA TIMBRATURA (A DISCREZIONE DELL'OPERATORE) */}
+                <div className="p-3.5 bg-gradient-to-r from-amber-950/40 via-slate-950 to-amber-950/40 rounded-2xl border-2 border-amber-500/50 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <label className="text-xs font-black uppercase text-amber-300 flex items-center gap-1.5">
+                        <Sliders className="w-4 h-4 text-amber-400" />
+                        Raggio di Validità Timbratura (Ampiezza GPS)
+                      </label>
+                      <span className="text-[10px] text-slate-400 block">
+                        A discrezione dell'operatore • Effetto immediato
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={5}
+                        max={2000}
+                        step={1}
+                        value={formLuogoRaggioMetri}
+                        onChange={(e) => setFormLuogoRaggioMetri(Math.max(5, parseInt(e.target.value) || 20))}
+                        className="w-20 p-1.5 text-center bg-slate-900 border-2 border-amber-400 rounded-xl text-amber-300 font-mono font-black text-sm"
+                      />
+                      <span className="text-xs font-black text-amber-400">Metri</span>
+                    </div>
+                  </div>
+
+                  {/* Slider per regolazione comoda */}
+                  <input
+                    type="range"
+                    min={10}
+                    max={1000}
+                    step={5}
+                    value={Math.min(1000, Math.max(10, formLuogoRaggioMetri))}
+                    onChange={(e) => setFormLuogoRaggioMetri(parseInt(e.target.value) || 20)}
+                    className="w-full accent-amber-500 cursor-pointer"
+                  />
+
+                  {/* Preset rapidi di ampiezza */}
+                  <div className="flex items-center gap-1.5 flex-wrap pt-1 text-[10px]">
+                    <span className="text-slate-400 font-bold">Preset ampiezza:</span>
+                    {[
+                      { label: '20m (Sede Standard)', val: 20 },
+                      { label: '35m (Edificio Esteso)', val: 35 },
+                      { label: '50m (Piazzale Mezzi)', val: 50 },
+                      { label: '100m (Presidio/Ospedale)', val: 100 },
+                      { label: '250m (Fiera/Manifestazione)', val: 250 },
+                      { label: '500m (Area Territoriale)', val: 500 }
+                    ].map((p) => (
+                      <button
+                        key={p.val}
+                        type="button"
+                        onClick={() => setFormLuogoRaggioMetri(p.val)}
+                        className={`px-2 py-0.5 rounded-lg font-bold transition-all cursor-pointer ${
+                          formLuogoRaggioMetri === p.val
+                            ? 'bg-amber-500 text-slate-950 font-black shadow-md'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <p className="text-[10px] text-slate-400 italic">
+                    I volontari potranno convalidare la timbratura d'ingresso e uscita solo se si trovano entro questo raggio geodesico calcolato dal loro smartphone.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Note Operative / Descrizione (Opzionale)</label>
+                  <textarea
+                    rows={2}
+                    value={formLuogoDescrizione}
+                    onChange={(e) => setFormLuogoDescrizione(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                    placeholder="Es. Postazione attiva per turni estivi o manifestazioni fieristiche"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-slate-400 font-bold mb-1">Note Operative / Descrizione (Opzionale)</label>
-                <textarea
-                  rows={2}
-                  value={formLuogoDescrizione}
-                  onChange={(e) => setFormLuogoDescrizione(e.target.value)}
-                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
-                  placeholder="Es. Postazione attiva per turni estivi o manifestazioni fieristiche"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setModaleNuovoLuogoAperta(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
-                >
-                  Annulla
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>{luogoInModifica ? 'Salva Modifiche Luogo' : 'Crea Luogo con Effetto Immediato'}</span>
-                </button>
+              <div className="shrink-0 border-t border-slate-800 px-5 py-3.5 bg-slate-900 space-y-2">
+                {erroreFormLuogo && (
+                  <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/60 text-rose-200 text-xs font-bold flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>{erroreFormLuogo}</span>
+                  </div>
+                )}
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModaleNuovoLuogoAperta(false)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-black uppercase text-xs flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{luogoInModifica ? 'Salva Modifiche Luogo' : 'Crea Luogo con Effetto Immediato'}</span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>

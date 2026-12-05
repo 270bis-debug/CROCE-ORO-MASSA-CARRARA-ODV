@@ -143,10 +143,18 @@ export function detectCanonicalSedeKey(input: {
   indirizzo?: string;
   coordinate?: { lat?: number; lng?: number };
 }): CanonicalSedeKey | null {
-  const id = (input.id || '').toLowerCase();
-  const cod = (input.codice || '').toLowerCase();
-  const nome = (input.nome || '').toLowerCase();
-  const ind = (input.indirizzo || '').toLowerCase();
+  const id = (input.id || '').toLowerCase().trim();
+  const cod = (input.codice || '').toLowerCase().trim();
+  const nome = (input.nome || '').toLowerCase().trim();
+  const ind = (input.indirizzo || '').toLowerCase().trim();
+
+  // I luoghi di timbratura personalizzati creati manualmente dall'operatore (id = "luogo-<timestamp>")
+  // o le nuove sedi personalizzate ("sede-<timestamp>") non vanno mai fusi/deduplicati con le 5 sedi canoniche.
+  if (/^luogo-\d{10,}$/.test(id) || /^sede-\d{10,}$/.test(id)) {
+    return null;
+  }
+
+  const isNomeSedeUfficiale = /(sede|sezione|croce\s*oro|presidio\s+territoriale|direzione|autoparco)/i.test(nome);
 
   if (
     id === 'luogo-fossone' ||
@@ -156,7 +164,8 @@ export function detectCanonicalSedeKey(input: {
     cod.includes('fossone') ||
     nome.includes('fossone') ||
     nome.includes('monteverde') ||
-    nome.includes('carrara') ||
+    nome === 'carrara' ||
+    (isNomeSedeUfficiale && nome.includes('carrara')) ||
     ind.includes('monteverde') ||
     ind.includes('galilei 150') ||
     approxCoordEqual(input.coordinate, SEDI_CANONICHE.carrara.staleCoords[0]) ||
@@ -185,7 +194,9 @@ export function detectCanonicalSedeKey(input: {
     id === 'sede-sede-massa-ronchi' ||
     id === 'sede-croce-oro-massa' ||
     cod.includes('ronchi') ||
-    nome.includes('ronchi') ||
+    nome === 'ronchi' ||
+    nome === 'massa (ronchi)' ||
+    (isNomeSedeUfficiale && nome.includes('ronchi')) ||
     ind.includes('como, 12') ||
     ind.includes('como 12') ||
     ind.includes('via ronchi 12') ||
@@ -199,8 +210,9 @@ export function detectCanonicalSedeKey(input: {
     id === 'sede-sede-pietrasanta' ||
     id === 'sede-croce-oro-pietrasanta' ||
     cod.includes('pietrasanta') ||
-    nome.includes('pietrasanta') ||
-    nome.includes('versilia') ||
+    nome === 'pietrasanta' ||
+    nome === 'versilia' ||
+    (isNomeSedeUfficiale && (nome.includes('pietrasanta') || nome.includes('versilia'))) ||
     ind.includes('villeparisis') ||
     approxCoordEqual(input.coordinate, SEDI_CANONICHE.pietrasanta.staleCoords[0])
   ) {
@@ -213,8 +225,10 @@ export function detectCanonicalSedeKey(input: {
     id === 'sede-croce-oro-lunigiana' ||
     cod.includes('aulla') ||
     cod.includes('lunigiana') ||
-    nome.includes('lunigiana') ||
-    nome.includes('aulla')
+    nome === 'aulla' ||
+    nome === 'lunigiana' ||
+    nome === 'lunigiana (aulla)' ||
+    (isNomeSedeUfficiale && (nome.includes('lunigiana') || nome.includes('aulla')))
   ) {
     return 'lunigiana';
   }
