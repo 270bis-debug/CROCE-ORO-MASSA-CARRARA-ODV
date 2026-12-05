@@ -29,7 +29,12 @@ import {
   FileText,
   FileSpreadsheet,
   Lock,
-  Upload
+  Upload,
+  Copy,
+  Check,
+  ExternalLink,
+  Monitor,
+  Globe2
 } from 'lucide-react';
 import { ComunicazioneBacheca, CorsoFormazione, SedeAssociativaCompleta } from '../../types/adminTypes';
 import { Volontario } from '../DatabaseVolontariModal';
@@ -60,6 +65,14 @@ import {
   formatDataItalianaCorso,
   calcolaGiorniAlCorso
 } from '../../utils/bachecaCorsi';
+import {
+  isComunicazioneAssociativaCentrale,
+  matchesComunicazioneSezione
+} from '../../utils/raspberryDisplayConfig';
+import {
+  buildBachecaSezioneUrl,
+  VistaBachecaSezioneDisplay
+} from '../VistaBachecaSezione';
 
 interface SezioneBachecaProps {
   comunicazioni: ComunicazioneBacheca[];
@@ -94,6 +107,22 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
   const canShowSubtab = (id: string) => !allowedSubtabs || allowedSubtabs.includes(id);
   const canPubblicaBacheca = canShowSubtab('pubblica');
   const canVediElencoBacheca = canShowSubtab('elenco');
+  const canVediLinkSezioni = canShowSubtab('bacheche_sezione');
+  const [sottoTabAttivo, setSottoTabAttivo] = useState<'elenco' | 'bacheche_sezione'>(() =>
+    canVediElencoBacheca ? 'elenco' : 'bacheche_sezione'
+  );
+  const [linkCopiatoSedeId, setLinkCopiatoSedeId] = useState<string | null>(null);
+  const [anteprimaBachecaSedeId, setAnteprimaBachecaSedeId] = useState<string | null>(null);
+
+  const publicBaseUrl = useMemo(() => {
+    const configured = realtime.getPublicAppUrl();
+    if (configured) return configured.replace(/\/+$/, '');
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+    return '';
+  }, []);
+
   // Filtri di ricerca
   const [ricerca, setRicerca] = useState('');
   const [filtroSede, setFiltroSede] = useState('tutte');
@@ -647,17 +676,163 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
       {/* Sottosezioni Bacheca Autorizzate */}
       <div className="flex items-center gap-2 flex-wrap">
         {canVediElencoBacheca && (
-          <span className="px-3 py-1 rounded-xl bg-violet-950/70 border border-violet-500/40 text-violet-200 text-xs font-black uppercase">
-            1. {getTitoloSottosezione('bacheca', 'elenco', 'Consultazione Bacheca & Avvisi', nomiSubCustom)}
-          </span>
+          <button
+            type="button"
+            onClick={() => setSottoTabAttivo('elenco')}
+            className={`px-3.5 py-2 rounded-xl border text-xs font-black uppercase transition-all cursor-pointer flex items-center gap-1.5 ${
+              sottoTabAttivo === 'elenco'
+                ? 'bg-violet-600 border-violet-400 text-white shadow-lg shadow-violet-950/50'
+                : 'bg-violet-950/70 border-violet-500/40 text-violet-200 hover:bg-violet-900/70'
+            }`}
+          >
+            <Megaphone className="w-3.5 h-3.5" />
+            <span>1. {getTitoloSottosezione('bacheca', 'elenco', 'Consultazione Bacheca & Avvisi', nomiSubCustom)}</span>
+          </button>
         )}
         {canPubblicaBacheca && (
-          <span className="px-3 py-1 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 text-xs font-black uppercase">
-            2. {getTitoloSottosezione('bacheca', 'pubblica', 'Pubblica & Modifica Comunicazioni', nomiSubCustom)}
-          </span>
+          <button
+            type="button"
+            onClick={() => apriNuova()}
+            className="px-3.5 py-2 rounded-xl bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-500/40 text-emerald-200 text-xs font-black uppercase transition-all cursor-pointer flex items-center gap-1.5"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            <span>2. {getTitoloSottosezione('bacheca', 'pubblica', 'Pubblica & Modifica Comunicazioni', nomiSubCustom)}</span>
+          </button>
+        )}
+        {canVediLinkSezioni && (
+          <button
+            type="button"
+            onClick={() => setSottoTabAttivo('bacheche_sezione')}
+            className={`px-3.5 py-2 rounded-xl border text-xs font-black uppercase transition-all cursor-pointer flex items-center gap-1.5 ${
+              sottoTabAttivo === 'bacheche_sezione'
+                ? 'bg-cyan-600 border-cyan-300 text-white shadow-lg shadow-cyan-950/50'
+                : 'bg-cyan-950/70 border-cyan-500/40 text-cyan-200 hover:bg-cyan-900/70'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>3. {getTitoloSottosezione('bacheca', 'bacheche_sezione', 'Link Bacheche di Sezione', nomiSubCustom)} ({sedi.length})</span>
+          </button>
         )}
       </div>
 
+      {/* ------------------------------------------------------------- */}
+      {/* SOTTOSEZIONE 3: LINK BACHECHE DI SEZIONE (SCHERMO DIVISO 20s) */}
+      {/* ------------------------------------------------------------- */}
+      {sottoTabAttivo === 'bacheche_sezione' && canVediLinkSezioni && (
+        <div className="space-y-4 animate-in fade-in">
+          <div className="bg-gradient-to-r from-cyan-950/60 via-slate-900 to-indigo-950/60 border-2 border-cyan-500/40 rounded-2xl p-4 sm:p-5 space-y-2">
+            <div className="flex items-center gap-2 text-cyan-300 font-black text-sm uppercase">
+              <Monitor className="w-4 h-4" />
+              <span>Link Diretti Bacheca di Sezione (Schermo Diviso • Rotazione 20 secondi)</span>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Ogni sezione ha un proprio link dedicato alla bacheca di sezione (apribile direttamente su monitor di sede, tablet o PC senza login):
+              nella <strong>parte superiore</strong> dello schermo compaiono le notizie destinate a <strong>tutte le sezioni</strong>, nella{' '}
+              <strong>parte inferiore</strong> quelle dedicate <strong>alla singola sezione</strong>. Entrambe le fasce mostrano le{' '}
+              <strong>ultime 5 notizie non archiviate</strong>, una notizia alla volta con aggiornamento automatico ogni <strong>20 secondi</strong> e{' '}
+              scorrimento verticale automatico solo se necessario per leggere il testo completo.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {sedi.map((sede) => {
+              const linkSezione = buildBachecaSezioneUrl(publicBaseUrl, sede.id);
+              const countGenerali = Math.min(
+                5,
+                comunicazioni.filter(
+                  (c) => c && c.attiva !== false && !c.isAutoReleaseNote && isComunicazioneAssociativaCentrale(c)
+                ).length
+              );
+              const countSezione = Math.min(
+                5,
+                comunicazioni.filter(
+                  (c) => c && c.attiva !== false && !c.isAutoReleaseNote && matchesComunicazioneSezione(c, sede)
+                ).length
+              );
+              const copiato = linkCopiatoSedeId === sede.id;
+
+              return (
+                <div
+                  key={`link-bacheca-${sede.id}`}
+                  className="bg-slate-900/90 border border-slate-800 hover:border-cyan-500/50 rounded-2xl p-4 flex flex-col justify-between space-y-3 shadow-lg transition-all"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-cyan-300 text-[10px] font-black uppercase">
+                          <Building2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Bacheca di Sezione</span>
+                        </div>
+                        <h3 className="text-sm sm:text-base font-black text-white leading-snug mt-0.5">
+                          {sede.nome}
+                        </h3>
+                        {(sede.indirizzoCompleto || sede.comune) && (
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {[sede.indirizzoCompleto, sede.comune].filter(Boolean).join(' — ')}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-500/40 text-[10px] font-mono font-bold">
+                          Sopra (Tutte): {countGenerali}/5
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 text-[10px] font-mono font-bold">
+                          Sotto (Sezione): {countSezione}/5
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+                      <a
+                        href={linkSezione}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] font-mono text-cyan-300 hover:text-cyan-200 underline truncate"
+                        title={linkSezione}
+                      >
+                        {linkSezione}
+                      </a>
+                      <ExternalLink className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(linkSezione).catch(() => {});
+                        setLinkCopiatoSedeId(sede.id);
+                        mostraAvviso(`✓ Link bacheca di "${sede.nome}" copiato negli appunti!`);
+                        setTimeout(() => setLinkCopiatoSedeId((prev) => (prev === sede.id ? null : prev)), 2500);
+                      }}
+                      className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
+                        copiato
+                          ? 'bg-emerald-600 text-white border-emerald-400'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      }`}
+                    >
+                      {copiato ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiato ? 'Link Copiato!' : 'Copia Link'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setAnteprimaBachecaSedeId(sede.id)}
+                      className="flex-1 px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      <span>Apri Bacheca Sezione</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {sottoTabAttivo === 'elenco' && (
+      <>
       {/* ------------------------------------------------------------- */}
       {/* BARRA STATISTICHE & RIEPILOGO BACHECA                          */}
       {/* ------------------------------------------------------------- */}
@@ -1310,6 +1485,19 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
           })}
         </div>
       ) : null}
+      </>
+      )}
+
+      {/* ANTEPRIMA FULLSCREEN BACHECA DI SEZIONE */}
+      {anteprimaBachecaSedeId && (
+        <div className="fixed inset-0 z-[70] bg-slate-950">
+          <VistaBachecaSezioneDisplay
+            sede={sedi.find((s) => s.id === anteprimaBachecaSedeId) || sedi[0]}
+            comunicazioni={comunicazioni}
+            onClose={() => setAnteprimaBachecaSedeId(null)}
+          />
+        </div>
+      )}
 
       {/* ------------------------------------------------------------- */}
       {/* MODALE CREAZIONE / MODIFICA COMUNICAZIONE                     */}

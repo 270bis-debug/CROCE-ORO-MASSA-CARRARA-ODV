@@ -133,6 +133,28 @@ import { applicaNomiDatabaseDaSync, getNomiDatabaseUpdatedAt } from '../constant
 import { applicaTipologieMezzoDaSync, getTipologieMezzoUpdatedAt } from '../utils/tipologieMezzo';
 import { applicaTipiTurnoDaSync, getTipiTurnoUpdatedAt } from '../utils/tipiTurno';
 import { applicaMetodiPagamentoDaSync } from '../utils/metodiPagamentoStore';
+import {
+  applicaCategorieDotazioneMezziDaSync,
+  getCategorieDotazioneMezziUpdatedAt,
+} from '../utils/categorieDotazioneMezziStore';
+
+const MAGAZZINO_MEZZI_UPDATED_AT_KEY = 'CROCE_ORO_MAGAZZINO_MEZZI_UPDATED_AT';
+function getLocalMagazzinoMezziUpdatedAt(): number {
+  try {
+    const raw = localStorage.getItem(MAGAZZINO_MEZZI_UPDATED_AT_KEY);
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+function saveLocalMagazzinoMezziUpdatedAt(ts: number): void {
+  try {
+    if (Number.isFinite(ts) && ts > 0) {
+      localStorage.setItem(MAGAZZINO_MEZZI_UPDATED_AT_KEY, String(ts));
+    }
+  } catch {}
+}
 
 const GHOST_DEMO_SERVICE_CODES = new Set(['CO-VET-ROSSO-2026-001']);
 
@@ -4660,7 +4682,31 @@ class RealtimeService {
         this.emit('MAGAZZINO_PARTI_UPDATED', { magazzinoParti: payload.magazzinoParti });
       }
       if (Array.isArray(payload.magazzinoMezzi)) {
-        this.emit('MAGAZZINO_MEZZI_UPDATED', { magazzinoMezzi: payload.magazzinoMezzi });
+        const incomingTs =
+          typeof payload.magazzinoMezziUpdatedAt === 'number' && Number.isFinite(payload.magazzinoMezziUpdatedAt)
+            ? payload.magazzinoMezziUpdatedAt
+            : 0;
+        const localTs = Math.max(
+          getLocalMagazzinoMezziUpdatedAt(),
+          typeof this.cloudState.magazzinoMezziUpdatedAt === 'number' ? this.cloudState.magazzinoMezziUpdatedAt : 0
+        );
+        const shouldAccept =
+          (incomingTs > 0 && incomingTs >= localTs) ||
+          (incomingTs === 0 && localTs === 0);
+        if (shouldAccept) {
+          this.cloudState.magazzinoMezzi = payload.magazzinoMezzi;
+          if (incomingTs > 0) {
+            this.cloudState.magazzinoMezziUpdatedAt = incomingTs;
+            saveLocalMagazzinoMezziUpdatedAt(incomingTs);
+          }
+          try {
+            localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify(payload.magazzinoMezzi));
+          } catch {}
+          this.emit('MAGAZZINO_MEZZI_UPDATED', {
+            magazzinoMezzi: payload.magazzinoMezzi,
+            updatedAt: incomingTs,
+          });
+        }
       }
       if (Array.isArray(payload.magazzinoVestiario)) {
         this.emit('MAGAZZINO_VESTIARIO_UPDATED', { magazzinoVestiario: payload.magazzinoVestiario });
@@ -4892,6 +4938,20 @@ class RealtimeService {
           updatedAt: payload.listaAnimaliUpdatedAt,
         });
       }
+      if (Array.isArray(payload.categorieDotazioneMezzi) && payload.categorieDotazioneMezzi.length > 0) {
+        this.cloudState.categorieDotazioneMezzi = payload.categorieDotazioneMezzi;
+        if (payload.categorieDotazioneMezziUpdatedAt) {
+          this.cloudState.categorieDotazioneMezziUpdatedAt = payload.categorieDotazioneMezziUpdatedAt;
+        }
+        applicaCategorieDotazioneMezziDaSync(
+          payload.categorieDotazioneMezzi,
+          payload.categorieDotazioneMezziUpdatedAt
+        );
+        this.emit('CATEGORIE_DOTAZIONE_MEZZI_UPDATED', {
+          lista: payload.categorieDotazioneMezzi,
+          updatedAt: payload.categorieDotazioneMezziUpdatedAt,
+        });
+      }
       if (Array.isArray(payload.metodiPagamentoCustom)) {
         this.cloudState.metodiPagamentoCustom = payload.metodiPagamentoCustom;
         if (payload.metodiPagamentoCustomUpdatedAt) {
@@ -5020,7 +5080,10 @@ class RealtimeService {
       }
       if (Array.isArray(payload.segnalazioniGuastiMezzi)) {
         const incomingTs = typeof payload.segnalazioniGuastiUpdatedAt === 'number' ? payload.segnalazioniGuastiUpdatedAt : 0;
-        if (incomingTs >= getSegnalazioniGuastiUpdatedAt()) {
+        if (
+          incomingTs >= getSegnalazioniGuastiUpdatedAt() &&
+          (incomingTs > 0 || payload.segnalazioniGuastiMezzi.length > 0)
+        ) {
           const merged = mergeSegnalazioniGuastiCloud(payload.segnalazioniGuastiMezzi, incomingTs);
           this.cloudState.segnalazioniGuastiMezzi = merged.lista;
           this.cloudState.segnalazioniGuastiUpdatedAt = merged.updatedAt;
@@ -5979,6 +6042,10 @@ class RealtimeService {
         return {
           magazzinoParti: Array.isArray(this.cloudState.magazzinoParti) ? this.cloudState.magazzinoParti : [],
           magazzinoMezzi: Array.isArray(this.cloudState.magazzinoMezzi) ? this.cloudState.magazzinoMezzi : [],
+          magazzinoMezziUpdatedAt:
+            typeof this.cloudState.magazzinoMezziUpdatedAt === 'number' && this.cloudState.magazzinoMezziUpdatedAt > 0
+              ? this.cloudState.magazzinoMezziUpdatedAt
+              : getLocalMagazzinoMezziUpdatedAt() || undefined,
           magazzinoVestiario: Array.isArray(this.cloudState.magazzinoVestiario) ? this.cloudState.magazzinoVestiario : [],
           attrezzatureOperative: Array.isArray(this.cloudState.attrezzatureOperative) ? this.cloudState.attrezzatureOperative : [],
           movimentiMagazzino: Array.isArray(this.cloudState.movimentiMagazzino) ? this.cloudState.movimentiMagazzino : [],
@@ -6044,6 +6111,10 @@ class RealtimeService {
           richiesteModificaDocumentiUpdatedAt: this.cloudState.richiesteModificaDocumentiUpdatedAt || undefined,
           listaAnimali: Array.isArray(this.cloudState.listaAnimali) ? this.cloudState.listaAnimali : undefined,
           listaAnimaliUpdatedAt: this.cloudState.listaAnimaliUpdatedAt || undefined,
+          categorieDotazioneMezzi: Array.isArray(this.cloudState.categorieDotazioneMezzi)
+            ? this.cloudState.categorieDotazioneMezzi
+            : undefined,
+          categorieDotazioneMezziUpdatedAt: this.cloudState.categorieDotazioneMezziUpdatedAt || undefined,
           rubricaNumeriUtili: Array.isArray(this.cloudState.rubricaNumeriUtili) ? this.cloudState.rubricaNumeriUtili : undefined,
           rubricaNumeriUtiliUpdatedAt: this.cloudState.rubricaNumeriUtiliUpdatedAt || undefined,
           modelliAttestatiCategoria:
@@ -6393,6 +6464,7 @@ class RealtimeService {
         patch: {
           magazzinoParti: snapshot.magazzinoParti || [],
           magazzinoMezzi: snapshot.magazzinoMezzi || [],
+          magazzinoMezziUpdatedAt: getLocalMagazzinoMezziUpdatedAt() || Date.now(),
           magazzinoVestiario: snapshot.magazzinoVestiario || [],
           attrezzatureOperative: snapshot.attrezzatureOperative || [],
           movimentiMagazzino: snapshot.movimentiMagazzino || [],
@@ -6576,7 +6648,11 @@ class RealtimeService {
         id: 'magazzino',
         patch: {
           magazzinoParti: snapshot.magazzinoParti || this.cloudState.magazzinoParti || [],
-          magazzinoMezzi: snapshot.magazzinoMezzi || this.cloudState.magazzinoMezzi || [],
+          magazzinoMezzi: Array.isArray(snapshot.magazzinoMezzi)
+            ? snapshot.magazzinoMezzi
+            : (this.cloudState.magazzinoMezzi || []),
+          magazzinoMezziUpdatedAt:
+            getLocalMagazzinoMezziUpdatedAt() || this.cloudState.magazzinoMezziUpdatedAt || Date.now(),
           magazzinoVestiario: snapshot.magazzinoVestiario || this.cloudState.magazzinoVestiario || [],
           attrezzatureOperative: snapshot.attrezzatureOperative || this.cloudState.attrezzatureOperative || [],
           movimentiMagazzino: snapshot.movimentiMagazzino || this.cloudState.movimentiMagazzino || [],
@@ -7034,6 +7110,26 @@ class RealtimeService {
     // uno snapshot Express riavviato/vuoto (es. dopo deploy o restart server) NON deve MAI sovrascriverli!
     for (const [k, v] of Object.entries(incomingState)) {
       if (k === 'volontari' || k === 'volontariEliminatiIds' || k === 'loggedSessions' || k === 'turni') continue;
+
+      if (k === 'magazzinoMezzi') {
+        const localTs = Math.max(
+          getLocalMagazzinoMezziUpdatedAt(),
+          typeof this.cloudState.magazzinoMezziUpdatedAt === 'number' ? this.cloudState.magazzinoMezziUpdatedAt : 0
+        );
+        const incomingTs =
+          typeof incomingState.magazzinoMezziUpdatedAt === 'number' && Number.isFinite(incomingState.magazzinoMezziUpdatedAt)
+            ? incomingState.magazzinoMezziUpdatedAt
+            : 0;
+        if (localTs > 0 && (incomingTs === 0 || incomingTs < localTs)) {
+          // Rispetta lo stato locale/cloud più recente (incluso lo svuotamento [] dopo eliminazione!)
+          continue;
+        }
+        if (Array.isArray(v) && (incomingTs >= localTs && (incomingTs > 0 || v.length > 0))) {
+          this.cloudState.magazzinoMezzi = v;
+          if (incomingTs > 0) this.cloudState.magazzinoMezziUpdatedAt = incomingTs;
+        }
+        continue;
+      }
 
       const isProtectedKey = Object.prototype.hasOwnProperty.call(localStorageKeyByStateKey, k);
       if (isProtectedKey) {
@@ -8326,7 +8422,20 @@ class RealtimeService {
         break;
       case 'UPDATE_MAGAZZINO_MEZZI':
         if (Array.isArray(data?.magazzinoMezzi)) {
-          this.scheduleShardWrite('magazzino', { magazzinoMezzi: data.magazzinoMezzi });
+          const ts =
+            typeof data?.updatedAt === 'number' && Number.isFinite(data.updatedAt) && data.updatedAt > 0
+              ? data.updatedAt
+              : Math.max(Date.now(), getLocalMagazzinoMezziUpdatedAt() + 1);
+          this.cloudState.magazzinoMezzi = data.magazzinoMezzi;
+          this.cloudState.magazzinoMezziUpdatedAt = ts;
+          saveLocalMagazzinoMezziUpdatedAt(ts);
+          this.scheduleShardWrite('magazzino', {
+            magazzinoMezzi: data.magazzinoMezzi,
+            magazzinoMezziUpdatedAt: ts,
+          });
+          if (this.firebaseSession.isAuthorized) {
+            this.flushShardToFirestore('magazzino').catch(() => {});
+          }
         }
         break;
       case 'UPDATE_INDIRIZZI_COLLEZIONATI':
@@ -8503,6 +8612,17 @@ class RealtimeService {
             listaAnimaliUpdatedAt: ts,
           });
           this.writeRadioLiveStateToCloud('general');
+        }
+        break;
+      case 'UPDATE_CATEGORIE_DOTAZIONE_MEZZI':
+        if (Array.isArray(data?.lista)) {
+          const ts = data?.updatedAt || Date.now();
+          this.cloudState.categorieDotazioneMezzi = data.lista;
+          this.cloudState.categorieDotazioneMezziUpdatedAt = ts;
+          this.scheduleShardWrite('config', {
+            categorieDotazioneMezzi: data.lista,
+            categorieDotazioneMezziUpdatedAt: ts,
+          });
         }
         break;
       case 'UPDATE_NOTIFICHE_SERVIZI_PROGRAMMATI':
@@ -10499,26 +10619,43 @@ class RealtimeService {
     }
   }
 
-  public syncMagazzinoMezzi(magazzinoMezzi: any[]) {
-    this.send('UPDATE_MAGAZZINO_MEZZI', { magazzinoMezzi });
+  public syncMagazzinoMezzi(magazzinoMezzi: any[], updatedAtOverride?: number) {
+    const prevTs = Math.max(
+      getLocalMagazzinoMezziUpdatedAt(),
+      typeof this.cloudState.magazzinoMezziUpdatedAt === 'number' ? this.cloudState.magazzinoMezziUpdatedAt : 0
+    );
+    const updatedAt =
+      typeof updatedAtOverride === 'number' && Number.isFinite(updatedAtOverride) && updatedAtOverride > 0
+        ? updatedAtOverride
+        : Math.max(Date.now(), prevTs + 1);
+    this.cloudState.magazzinoMezzi = magazzinoMezzi;
+    this.cloudState.magazzinoMezziUpdatedAt = updatedAt;
+    saveLocalMagazzinoMezziUpdatedAt(updatedAt);
+    this.send('UPDATE_MAGAZZINO_MEZZI', { magazzinoMezzi, updatedAt });
     if (!this.isServerlessStaticHost()) {
       try {
         const baseUrl = this.getApiBaseUrl();
         fetch(`${baseUrl}/api/magazzino-mezzi/dotazioni`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ magazzinoMezzi }),
+          body: JSON.stringify({ magazzinoMezzi, updatedAt }),
           cache: 'no-store',
         }).catch(() => {});
       } catch {}
     }
   }
 
-  public async fetchMagazzinoMezzi(): Promise<{ magazzinoParti: any[]; magazzinoMezzi: any[] } | null> {
+  public async fetchMagazzinoMezzi(): Promise<{
+    magazzinoParti: any[];
+    magazzinoMezzi: any[];
+    magazzinoMezziUpdatedAt?: number;
+  } | null> {
     if (Array.isArray(this.cloudState.magazzinoParti) || Array.isArray(this.cloudState.magazzinoMezzi)) {
       return {
         magazzinoParti: Array.isArray(this.cloudState.magazzinoParti) ? this.cloudState.magazzinoParti : [],
         magazzinoMezzi: Array.isArray(this.cloudState.magazzinoMezzi) ? this.cloudState.magazzinoMezzi : [],
+        magazzinoMezziUpdatedAt:
+          typeof this.cloudState.magazzinoMezziUpdatedAt === 'number' ? this.cloudState.magazzinoMezziUpdatedAt : 0,
       };
     }
     try {
@@ -10530,6 +10667,8 @@ class RealtimeService {
           return {
             magazzinoParti: Array.isArray(data.magazzinoParti) ? data.magazzinoParti : [],
             magazzinoMezzi: Array.isArray(data.magazzinoMezzi) ? data.magazzinoMezzi : [],
+            magazzinoMezziUpdatedAt:
+              typeof data.magazzinoMezziUpdatedAt === 'number' ? data.magazzinoMezziUpdatedAt : 0,
           };
         }
       }
@@ -10726,6 +10865,13 @@ class RealtimeService {
     this.cloudState.listaAnimali = lista;
     this.cloudState.listaAnimaliUpdatedAt = updatedAt;
     this.send('UPDATE_LISTA_ANIMALI', { lista, updatedAt });
+  }
+
+  public syncCategorieDotazioneMezzi(lista: string[], updatedAtOverride?: number) {
+    const updatedAt = updatedAtOverride || getCategorieDotazioneMezziUpdatedAt() || Date.now();
+    this.cloudState.categorieDotazioneMezzi = lista;
+    this.cloudState.categorieDotazioneMezziUpdatedAt = updatedAt;
+    this.send('UPDATE_CATEGORIE_DOTAZIONE_MEZZI', { lista, updatedAt });
   }
 
   public syncNotificheServiziProgrammati(notifiche: any[], updatedAtOverride?: number) {

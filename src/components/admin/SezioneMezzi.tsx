@@ -81,12 +81,19 @@ import {
 } from '../../utils/rifornimentiStore';
 import {
   GUASTI_MEZZI_UPDATED_EVENT,
+  GravitaGuastoMezzo,
   SegnalazioneGuastoMezzo,
   StatoSegnalazioneGuasto,
+  TipoSegnalazioneGuasto,
   generaPdfSchedaGuastoSinistro,
   getSegnalazioniGuastiMezzi,
   salvaSegnalazioniGuastiMezzi
 } from '../../utils/guastiMezziStore';
+import {
+  useCategorieDotazioneMezzi,
+  salvaCategorieDotazioneMezzi,
+  resetCategorieDotazioneMezzi
+} from '../../utils/categorieDotazioneMezziStore';
 import { realtime } from '../../services/realtime';
 import {
   isUtenteAdminOTesoriere,
@@ -271,6 +278,16 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   // Registro Rifornimenti Carburante (sincronizzato con rifornimentiStore + Cloud)
   const [rifornimenti, setRifornimenti] = useState<RifornimentoCarburante[]>(() => getRifornimentiMezzi());
 
+  // Categorie Dotazione Mezzi personalizzabili (con le 5 predefinite incluse)
+  const categorieDotazione = useCategorieDotazioneMezzi();
+  const [mostraGestioneCategorieDotazione, setMostraGestioneCategorieDotazione] = useState(false);
+  const [nuovaCategoriaDotazioneInput, setNuovaCategoriaDotazioneInput] = useState('');
+  const [categoriaDotEditIdx, setCategoriaDotEditIdx] = useState<number | null>(null);
+  const [categoriaDotEditVal, setCategoriaDotEditVal] = useState('');
+  const [dotazioneInModifica, setDotazioneInModifica] = useState<DotazioneMagazzinoMezzo | null>(null);
+  const [dotazioneDaEliminareId, setDotazioneDaEliminareId] = useState<string | null>(null);
+  const [confermaSvuotaDotazioni, setConfermaSvuotaDotazioni] = useState(false);
+
   // Registro Segnalazioni Guasti, Danni & Sinistri Mezzi (con foto e PDF)
   const [guastiMezzi, setGuastiMezzi] = useState<SegnalazioneGuastoMezzo[]>(() => getSegnalazioniGuastiMezzi());
   const [filtroStatoGuasti, setFiltroStatoGuasti] = useState<'tutti' | StatoSegnalazioneGuasto>('tutti');
@@ -278,6 +295,24 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   const [guastoEditNoteId, setGuastoEditNoteId] = useState<string | null>(null);
   const [guastoNoteInput, setGuastoNoteInput] = useState('');
   const [guastoCostoInput, setGuastoCostoInput] = useState('');
+  const [guastoDaEliminareId, setGuastoDaEliminareId] = useState<string | null>(null);
+  const [modaleGuastoAperta, setModaleGuastoAperta] = useState(false);
+  const [guastoInModifica, setGuastoInModifica] = useState<SegnalazioneGuastoMezzo | null>(null);
+  const [formGuastoMezzoSigla, setFormGuastoMezzoSigla] = useState('');
+  const [formGuastoTipo, setFormGuastoTipo] = useState<TipoSegnalazioneGuasto>('Guasto Meccanico');
+  const [formGuastoGravita, setFormGuastoGravita] = useState<GravitaGuastoMezzo>('Attenzione / Con Riserva');
+  const [formGuastoStato, setFormGuastoStato] = useState<StatoSegnalazioneGuasto>('Aperta');
+  const [formGuastoDataOra, setFormGuastoDataOra] = useState('');
+  const [formGuastoLuogo, setFormGuastoLuogo] = useState('');
+  const [formGuastoKm, setFormGuastoKm] = useState('');
+  const [formGuastoSegnalatoDa, setFormGuastoSegnalatoDa] = useState('');
+  const [formGuastoDescrizione, setFormGuastoDescrizione] = useState('');
+  const [formGuastoFermo, setFormGuastoFermo] = useState(false);
+  const [formGuastoTerzi, setFormGuastoTerzi] = useState(false);
+  const [formGuastoControparte, setFormGuastoControparte] = useState('');
+  const [formGuastoNoteOfficina, setFormGuastoNoteOfficina] = useState('');
+  const [formGuastoCosto, setFormGuastoCosto] = useState('');
+  const [formGuastoFoto, setFormGuastoFoto] = useState<string[]>([]);
 
   useEffect(() => {
     const onRifUpdate = () => {
@@ -340,11 +375,229 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   };
 
   const handleEliminaGuasto = (id: string) => {
+    const rimosso = guastiMezzi.find((g) => g.id === id);
     const next = guastiMezzi.filter((g) => g.id !== id);
     const saved = salvaSegnalazioniGuastiMezzi(next);
     setGuastiMezzi(saved.lista);
+    setGuastoDaEliminareId(null);
     realtime.syncSegnalazioniGuastiMezzi(saved.lista, saved.updatedAt);
+    if (!isAdmin && rimosso) {
+      inviaNotificaModificaAdmin(
+        'mezzi',
+        'Segnalazione guasto/sinistro rimossa',
+        `${operatoreCorrente} ha eliminato la segnalazione ${rimosso.tipo} sul mezzo ${rimosso.mezzoSigla} (${rimosso.dataOra}).`,
+        operatoreCorrente
+      );
+    }
     avvisa('✓ Segnalazione guasto eliminata.');
+  };
+
+  const apriNuovoGuasto = () => {
+    const primoMezzo = mezziOrdinati[0];
+    setGuastoInModifica(null);
+    setFormGuastoMezzoSigla(primoMezzo?.sigla || '');
+    setFormGuastoTipo('Guasto Meccanico');
+    setFormGuastoGravita('Attenzione / Con Riserva');
+    setFormGuastoStato('Aperta');
+    setFormGuastoDataOra(formatDateTimeItaly());
+    setFormGuastoLuogo('');
+    setFormGuastoKm(primoMezzo?.chilometraggioAttuale ? String(primoMezzo.chilometraggioAttuale) : '');
+    setFormGuastoSegnalatoDa(operatoreCorrente || 'Operatore Mezzi');
+    setFormGuastoDescrizione('');
+    setFormGuastoFermo(false);
+    setFormGuastoTerzi(false);
+    setFormGuastoControparte('');
+    setFormGuastoNoteOfficina('');
+    setFormGuastoCosto('');
+    setFormGuastoFoto([]);
+    setModaleGuastoAperta(true);
+  };
+
+  const apriModificaGuasto = (g: SegnalazioneGuastoMezzo) => {
+    setGuastoInModifica(g);
+    setFormGuastoMezzoSigla(g.mezzoSigla);
+    setFormGuastoTipo(g.tipo);
+    setFormGuastoGravita(g.gravita);
+    setFormGuastoStato(g.stato);
+    setFormGuastoDataOra(g.dataOra || formatDateTimeItaly());
+    setFormGuastoLuogo(g.luogo || '');
+    setFormGuastoKm(g.kmMezzo ? String(g.kmMezzo) : '');
+    setFormGuastoSegnalatoDa(g.segnalatoDaNome || operatoreCorrente || 'Operatore Mezzi');
+    setFormGuastoDescrizione(g.descrizione || '');
+    setFormGuastoFermo(Boolean(g.richiestoFermoImmediato));
+    setFormGuastoTerzi(Boolean(g.coinvoltiTerzi));
+    setFormGuastoControparte(g.datiControparte || '');
+    setFormGuastoNoteOfficina(g.noteOfficina || '');
+    setFormGuastoCosto(g.costoRiparazione ? String(g.costoRiparazione) : '');
+    setFormGuastoFoto(Array.isArray(g.fotoBase64) ? [...g.fotoBase64] : []);
+    setModaleGuastoAperta(true);
+  };
+
+  const handleAllegaFotoGuasto = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const slots = Math.max(0, 3 - formGuastoFoto.length);
+    Array.from(files).slice(0, slots).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 900;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            const ratio = Math.min(maxDim / w, maxDim / h);
+            w = Math.round(w * ratio);
+            h = Math.round(h * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, w, h);
+            const compressed = canvas.toDataURL('image/jpeg', 0.72);
+            setFormGuastoFoto((prev) => (prev.length < 3 ? [...prev, compressed] : prev));
+          }
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = '';
+  };
+
+  const handleSalvaGuastoForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formGuastoMezzoSigla || !formGuastoDescrizione.trim()) return;
+    const mezzoSel = mezzi.find((m) => m.sigla === formGuastoMezzoSigla);
+    const kmNum = parseInt(formGuastoKm, 10);
+    const costoNum = parseFloat(formGuastoCosto);
+    const nowTs = Date.now();
+
+    const record: SegnalazioneGuastoMezzo = {
+      id: guastoInModifica?.id || `guasto-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
+      mezzoSigla: formGuastoMezzoSigla,
+      mezzoTarga: mezzoSel?.targa || guastoInModifica?.mezzoTarga,
+      mezzoModello: mezzoSel?.modello || guastoInModifica?.mezzoModello,
+      tipo: formGuastoTipo,
+      gravita: formGuastoGravita,
+      descrizione: formGuastoDescrizione.trim(),
+      luogo: formGuastoLuogo.trim() || undefined,
+      kmMezzo: !isNaN(kmNum) && kmNum > 0 ? kmNum : undefined,
+      dataOra: formGuastoDataOra.trim() || formatDateTimeItaly(),
+      segnalatoDaId: guastoInModifica?.segnalatoDaId,
+      segnalatoDaNome: formGuastoSegnalatoDa.trim() || operatoreCorrente || 'Operatore Mezzi',
+      sezione: mezzoSel?.sedeStazionamento || guastoInModifica?.sezione,
+      fotoBase64: formGuastoFoto.length > 0 ? formGuastoFoto : undefined,
+      richiestoFermoImmediato: formGuastoFermo || formGuastoGravita === 'Critico / Fuori Servizio',
+      coinvoltiTerzi: formGuastoTerzi,
+      datiControparte: formGuastoTerzi ? (formGuastoControparte.trim() || undefined) : undefined,
+      stato: formGuastoStato,
+      noteOfficina: formGuastoNoteOfficina.trim() || undefined,
+      costoRiparazione: !isNaN(costoNum) && costoNum > 0 ? costoNum : undefined,
+      gestitaDa: operatoreCorrente || guastoInModifica?.gestitaDa,
+      dataChiusura: formGuastoStato === 'Risolta' ? (guastoInModifica?.dataChiusura || formatDateTimeItaly()) : undefined,
+      updatedAt: nowTs,
+    };
+
+    const next = guastoInModifica
+      ? guastiMezzi.map((g) => (g.id === guastoInModifica.id ? record : g))
+      : [record, ...guastiMezzi];
+
+    const saved = salvaSegnalazioniGuastiMezzi(next);
+    setGuastiMezzi(saved.lista);
+    realtime.syncSegnalazioniGuastiMezzi(saved.lista, saved.updatedAt);
+
+    if (record.richiestoFermoImmediato && record.stato !== 'Risolta' && mezzoSel && mezzoSel.stato !== 'Fuori Servizio') {
+      onAggiornaMezzi(
+        mezzi.map((m) =>
+          m.sigla === record.mezzoSigla
+            ? { ...m, stato: 'Fuori Servizio', motivoFuoriServizio: `${record.tipo}: ${record.descrizione.slice(0, 80)}` }
+            : m
+        )
+      );
+    }
+
+    onNotificaRadio?.(
+      `${guastoInModifica ? '✏️ GUASTO/SINISTRO MODIFICATO' : '🚨 NUOVO GUASTO/SINISTRO'}: ${record.mezzoSigla} • ${record.tipo} (${record.gravita}) — ${operatoreCorrente}.`,
+      'mezzo'
+    );
+    if (!isAdmin) {
+      inviaNotificaModificaAdmin(
+        'mezzi',
+        guastoInModifica ? 'Modifica guasto/sinistro mezzo' : 'Nuova segnalazione guasto/sinistro',
+        `${operatoreCorrente} ha ${guastoInModifica ? 'modificato' : 'inserito'} la segnalazione ${record.tipo} su ${record.mezzoSigla} (${record.gravita}, stato: ${record.stato}).`,
+        operatoreCorrente
+      );
+    }
+
+    setModaleGuastoAperta(false);
+    setGuastoInModifica(null);
+    avvisa(guastoInModifica ? `✓ Segnalazione ${record.mezzoSigla} aggiornata.` : `✓ Segnalazione ${record.mezzoSigla} registrata.`);
+  };
+
+  // Gestione Liste Categorie Dotazione (aggiungi / modifica / rimuovi / ripristina)
+  const handleAggiungiCategoriaDotazione = () => {
+    const clean = nuovaCategoriaDotazioneInput.trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    if (categorieDotazione.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      avvisa(`La categoria "${clean}" è già presente nella lista.`);
+      return;
+    }
+    const res = salvaCategorieDotazioneMezzi([...categorieDotazione, clean]);
+    realtime.syncCategorieDotazioneMezzi(res.lista, res.updatedAt);
+    setNuovaCategoriaDotazioneInput('');
+    avvisa(`✓ Categoria dotazione "${clean}" aggiunta al menu.`);
+  };
+
+  const handleSalvaModificaCategoriaDotazione = (idx: number) => {
+    const oldName = categorieDotazione[idx];
+    const clean = categoriaDotEditVal.trim().replace(/\s+/g, ' ');
+    if (!clean || !oldName) {
+      setCategoriaDotEditIdx(null);
+      return;
+    }
+    if (categorieDotazione.some((c, i) => i !== idx && c.toLowerCase() === clean.toLowerCase())) {
+      avvisa(`Esiste già una categoria chiamata "${clean}".`);
+      return;
+    }
+    const nextList = categorieDotazione.map((c, i) => (i === idx ? clean : c));
+    const res = salvaCategorieDotazioneMezzi(nextList);
+    realtime.syncCategorieDotazioneMezzi(res.lista, res.updatedAt);
+    // Aggiorna automaticamente le dotazioni che usavano il vecchio nome categoria
+    if (oldName !== clean && magazzinoMezzi.some((d) => d.categoria === oldName)) {
+      onAggiornaMagazzinoMezzi(
+        magazzinoMezzi.map((d) => (d.categoria === oldName ? { ...d, categoria: clean } : d))
+      );
+    }
+    if (formDotCategoria === oldName) {
+      setFormDotCategoria(clean);
+    }
+    setCategoriaDotEditIdx(null);
+    setCategoriaDotEditVal('');
+    avvisa(`✓ Categoria "${oldName}" rinominata in "${clean}".`);
+  };
+
+  const handleEliminaCategoriaDotazione = (idx: number) => {
+    if (categorieDotazione.length <= 1) {
+      avvisa('Deve rimanere almeno una categoria dotazione attiva.');
+      return;
+    }
+    const target = categorieDotazione[idx];
+    const nextList = categorieDotazione.filter((_, i) => i !== idx);
+    const res = salvaCategorieDotazioneMezzi(nextList);
+    realtime.syncCategorieDotazioneMezzi(res.lista, res.updatedAt);
+    if (formDotCategoria === target) {
+      setFormDotCategoria(res.lista[0] || 'Ossigeno & Respirazione');
+    }
+    avvisa(`✓ Categoria dotazione "${target}" rimossa.`);
+  };
+
+  const handleRipristinaCategorieDotazioneDefault = () => {
+    const res = resetCategorieDotazioneMezzi();
+    realtime.syncCategorieDotazioneMezzi(res.lista, res.updatedAt);
+    avvisa('✓ Categorie dotazione predefinite ripristinate.');
   };
 
   const handleAggiungiRifornimento = (nuovo: RifornimentoCarburante) => {
@@ -1074,16 +1327,24 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   };
 
   const eliminaManutenzioniAutonomamente = (ids: string[]) => {
-    if (!puoGestireFattureAutonomamente || ids.length === 0) return;
+    if (ids.length === 0) return;
     const idSet = new Set(ids);
     const rimosse = manutenzioni.filter((m) => idSet.has(m.id));
     onAggiornaManutenzioni(manutenzioni.filter((m) => !idSet.has(m.id)));
     setSelectedManutIds((prev) => prev.filter((id) => !idSet.has(id)));
     setManutenzioneDaEliminare(null);
     onNotificaRadio?.(
-      `🗑️ FATTURE TAGLIANDI: ${operatoreCorrente} ha rimosso ${rimosse.length} intervento/fattura (${rimosse.map((r) => `${r.mezzoSigla} ${r.fatturaNumero || r.dataIntervento}`).join(', ')}).`,
+      `🗑️ MANUTENZIONI/TAGLIANDI: ${operatoreCorrente} ha rimosso ${rimosse.length} intervento/fattura (${rimosse.map((r) => `${r.mezzoSigla} ${r.fatturaNumero || r.dataIntervento}`).join(', ')}).`,
       'sistema'
     );
+    if (!isAdmin) {
+      inviaNotificaModificaAdmin(
+        'mezzi',
+        'Rimozione manutenzione/tagliando mezzo',
+        `${operatoreCorrente} ha rimosso ${rimosse.length} intervento/i (${rimosse.map((r) => `${r.mezzoSigla} ${r.fatturaNumero || r.dataIntervento}`).join(', ')}).`,
+        operatoreCorrente
+      );
+    }
     avvisa(`✓ ${rimosse.length} intervento/fattura tagliando rimosso con successo.`);
   };
 
@@ -1198,10 +1459,6 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
     }
 
     if (manutenzioneInModifica) {
-      if (!puoGestireFattureAutonomamente) {
-        avvisa('⛔ Solo Amministratore o Tesoriere possono modificare direttamente una fattura di tagliando.');
-        return;
-      }
       const aggiornata: InterventoManutenzione = {
         ...manutenzioneInModifica,
         mezzoSigla: formManutMezzoSigla,
@@ -1220,9 +1477,17 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
       setModaleNuovaManutenzioneAperta(false);
       setManutenzioneInModifica(null);
       onNotificaRadio?.(
-        `✏️ FATTURA TAGLIANDO MODIFICATA: ${operatoreCorrente} ha aggiornato ${aggiornata.mezzoSigla} (${aggiornata.fatturaNumero || aggiornata.dataIntervento} • € ${aggiornata.costoTotale.toFixed(2)}).`,
+        `✏️ MANUTENZIONE/TAGLIANDO MODIFICATA: ${operatoreCorrente} ha aggiornato ${aggiornata.mezzoSigla} (${aggiornata.fatturaNumero || aggiornata.dataIntervento} • € ${aggiornata.costoTotale.toFixed(2)}).`,
         'sistema'
       );
+      if (!isAdmin) {
+        inviaNotificaModificaAdmin(
+          'mezzi',
+          'Modifica manutenzione/tagliando mezzo',
+          `${operatoreCorrente} ha modificato l'intervento su ${aggiornata.mezzoSigla} (${aggiornata.tipoIntervento} • ${aggiornata.dataIntervento} • € ${aggiornata.costoTotale.toFixed(2)}).`,
+          operatoreCorrente
+        );
+      }
       avvisa(`✓ Intervento/fattura tagliando per ${aggiornata.mezzoSigla} modificato con successo.`);
       return;
     }
@@ -1290,23 +1555,30 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
     }
   };
 
-  // Salva Dotazione Magazzino Mezzi
+  // Salva Dotazione Magazzino Mezzi (Nuova o Modifica)
   const handleSalvaDotazione = (e: React.FormEvent) => {
     e.preventDefault();
+    const isEdit = Boolean(dotazioneInModifica);
     const nuovaDotazione: DotazioneMagazzinoMezzo = {
-      id: `dot-${Date.now()}`,
+      id: dotazioneInModifica?.id || `dot-${Date.now()}`,
       mezzoSigla: formDotMezzoSigla,
-      nomeOggetto: formDotNome,
-      categoria: formDotCategoria,
-      matricola: formDotMatricola,
-      quantita: Number(formDotQuantita),
+      nomeOggetto: formDotNome.trim(),
+      categoria: formDotCategoria || categorieDotazione[0] || 'Ossigeno & Respirazione',
+      matricola: formDotMatricola.trim(),
+      quantita: Math.max(1, Number(formDotQuantita) || 1),
       pressioneBar: formDotBar ? Number(formDotBar) : undefined,
       dataScadenzaRevisione: formDotScadenza,
       stato: formDotStato,
-      note: formDotNote
+      note: formDotNote.trim()
     };
 
-    onAggiornaMagazzinoMezzi([nuovaDotazione, ...magazzinoMezzi]);
+    if (isEdit && dotazioneInModifica) {
+      onAggiornaMagazzinoMezzi(
+        magazzinoMezzi.map((d) => (d.id === dotazioneInModifica.id ? nuovaDotazione : d))
+      );
+    } else {
+      onAggiornaMagazzinoMezzi([nuovaDotazione, ...magazzinoMezzi]);
+    }
 
     // Verifica immediata scadenza dotazione mezzo (bombole O2, estintori, collaudi)
     if (nuovaDotazione.dataScadenzaRevisione) {
@@ -1328,20 +1600,25 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
           dettagli: `${nuovaDotazione.nomeOggetto}${nuovaDotazione.matricola ? ` (Matr: ${nuovaDotazione.matricola})` : ''} - Scadenza collaudo/revisione dotazione mezzo`,
           sedeStazionamento: mezzoMatch?.sedeStazionamento
         };
-        inviaEmailScadenzeAutomatico([alertDot], `Inserimento dotazione con scadenza su ${nuovaDotazione.mezzoSigla}`, true);
+        inviaEmailScadenzeAutomatico([alertDot], `${isEdit ? 'Aggiornamento' : 'Inserimento'} dotazione con scadenza su ${nuovaDotazione.mezzoSigla}`, true);
       }
     }
 
     setModaleNuovaDotazioneAperta(false);
+    setDotazioneInModifica(null);
     if (!isAdmin) {
       inviaNotificaModificaAdmin(
         'mezzi',
-        'Aggiornamento dotazioni mezzo',
-        `Aggiunta dotazione ${nuovaDotazione.nomeOggetto} (${nuovaDotazione.quantita} pz) su mezzo ${nuovaDotazione.mezzoSigla}`,
+        isEdit ? 'Modifica dotazione mezzo' : 'Aggiornamento dotazioni mezzo',
+        `${isEdit ? 'Modificata' : 'Aggiunta'} dotazione ${nuovaDotazione.nomeOggetto} (${nuovaDotazione.quantita} pz, cat. ${nuovaDotazione.categoria}) su mezzo ${nuovaDotazione.mezzoSigla}`,
         operatoreCorrente
       );
     }
-    avvisa(`Dotazione "${nuovaDotazione.nomeOggetto}" aggiunta a ${nuovaDotazione.mezzoSigla}.`);
+    avvisa(
+      isEdit
+        ? `Dotazione "${nuovaDotazione.nomeOggetto}" aggiornata su ${nuovaDotazione.mezzoSigla}.`
+        : `Dotazione "${nuovaDotazione.nomeOggetto}" aggiunta a ${nuovaDotazione.mezzoSigla}.`
+    );
   };
 
   // Mezzi sempre ordinati in ordine alfanumerico A-Z e numerico crescente
@@ -2309,35 +2586,14 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                 {selectedManutIds.length} fattura/e tagliandi selezionata/e
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                {puoGestireFattureAutonomamente ? (
-                  <button
-                    type="button"
-                    onClick={() => eliminaManutenzioniAutonomamente(selectedManutIds)}
-                    className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] uppercase flex items-center gap-1 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Rimuovi Selezionate</span>
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => apriModaleRichiestaFatture('modifica', selectedManutIds)}
-                      className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] uppercase flex items-center gap-1 cursor-pointer"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                      <span>Chiedi Modifica ({selectedManutIds.length})</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => apriModaleRichiestaFatture('rimozione', selectedManutIds)}
-                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] uppercase flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Chiedi Rimozione ({selectedManutIds.length})</span>
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  onClick={() => eliminaManutenzioniAutonomamente(selectedManutIds)}
+                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] uppercase flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Rimuovi Selezionate ({selectedManutIds.length})</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setSelectedManutIds([])}
@@ -2440,45 +2696,22 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          {puoGestireFattureAutonomamente ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => apriModificaManutenzione(man)}
-                                className="p-1.5 rounded-lg bg-blue-950/70 hover:bg-blue-900 text-blue-300 border border-blue-800/60 cursor-pointer"
-                                title="Modifica fattura / intervento tagliando (Admin / Tesoriere)"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setManutenzioneDaEliminare(man)}
-                                className="p-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/60 cursor-pointer"
-                                title="Rimuovi fattura / intervento tagliando (Admin / Tesoriere)"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => apriModaleRichiestaFatture('modifica', [man.id])}
-                                className="px-2 py-1 rounded-lg bg-blue-950/70 hover:bg-blue-900 text-blue-300 border border-blue-800/60 text-[10px] font-bold cursor-pointer"
-                                title="Richiedi modifica ad Amministratore o Tesoriere"
-                              >
-                                Chiedi Modifica
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => apriModaleRichiestaFatture('rimozione', [man.id])}
-                                className="px-2 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/60 text-[10px] font-bold cursor-pointer"
-                                title="Richiedi rimozione ad Amministratore o Tesoriere"
-                              >
-                                Chiedi Rimozione
-                              </button>
-                            </>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => apriModificaManutenzione(man)}
+                            className="p-1.5 rounded-lg bg-blue-950/70 hover:bg-blue-900 text-blue-300 border border-blue-800/60 cursor-pointer"
+                            title="Modifica manutenzione / tagliando"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setManutenzioneDaEliminare(man)}
+                            className="p-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/60 cursor-pointer"
+                            title="Elimina manutenzione / tagliando"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -2508,32 +2741,63 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              {magazzinoMezzi.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMostraGestioneCategorieDotazione((prev) => !prev)}
+                className={`px-3 py-2 rounded-xl border font-bold text-xs uppercase flex items-center gap-1.5 active:scale-95 cursor-pointer transition-colors ${
+                  mostraGestioneCategorieDotazione
+                    ? 'bg-indigo-600 text-white border-indigo-400'
+                    : 'bg-slate-950 hover:bg-slate-800 text-indigo-300 border-indigo-500/40'
+                }`}
+              >
+                <Tags className="w-4 h-4" />
+                <span>Liste Categorie Dotazione ({categorieDotazione.length})</span>
+              </button>
+              {magazzinoMezzi.length > 0 && !confermaSvuotaDotazioni && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (confirm('Sei sicuro di voler eliminare tutte le dotazioni registrate per i mezzi?')) {
-                      onAggiornaMagazzinoMezzi([]);
-                      avvisa('Tutte le dotazioni mezzi sono state rimosse.');
-                    }
-                  }}
+                  onClick={() => setConfermaSvuotaDotazioni(true)}
                   className="px-3 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-500/40 font-bold text-xs uppercase flex items-center gap-1.5 active:scale-95 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4 text-red-400" />
                   <span>Svuota Dotazioni</span>
                 </button>
               )}
+              {confermaSvuotaDotazioni && (
+                <div className="flex items-center gap-1.5 bg-rose-950/90 border border-rose-500/60 px-2.5 py-1.5 rounded-xl">
+                  <span className="text-[11px] font-bold text-rose-200">Eliminare tutte?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAggiornaMagazzinoMezzi([]);
+                      setConfermaSvuotaDotazioni(false);
+                      avvisa('✓ Tutte le dotazioni mezzi sono state rimosse definitivamente.');
+                    }}
+                    className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black uppercase cursor-pointer"
+                  >
+                    Conferma
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfermaSvuotaDotazioni(false)}
+                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer"
+                  >
+                    Annulla
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => {
-                  setFormDotMezzoSigla(mezzi[0]?.sigla || 'T4609');
+                  setDotazioneInModifica(null);
+                  setFormDotMezzoSigla(mezziOrdinati[0]?.sigla || 'T4609');
                   setFormDotNome('');
-                  setFormDotCategoria('Ossigeno & Respirazione');
+                  setFormDotCategoria(categorieDotazione[0] || 'Ossigeno & Respirazione');
                   setFormDotMatricola('');
                   setFormDotQuantita(1);
                   setFormDotBar(200);
                   setFormDotScadenza('2028-12-31');
-                  setFormDotStato('Pronto all\'Uso');
+                  setFormDotStato("Pronto all'Uso");
                   setFormDotNote('');
                   setModaleNuovaDotazioneAperta(true);
                 }}
@@ -2545,6 +2809,135 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
             </div>
           </div>
 
+          {/* Pannello Gestione Liste Categorie Dotazione (modificabile da chi ha accesso alla sottosezione) */}
+          {mostraGestioneCategorieDotazione && (
+            <div className="bg-slate-950 p-4 rounded-2xl border border-indigo-500/40 space-y-3 shadow-xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-black text-indigo-300 uppercase flex items-center gap-1.5">
+                    <Tags className="w-4 h-4" />
+                    <span>Liste Categorie Dotazione Bordo ({categorieDotazione.length})</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Tutte le categorie presenti qui compaiono automaticamente nel menu &quot;Categoria Dotazione&quot; quando clicchi su Nuova Dotazione Bordo. Puoi creare nuove categorie, rinominare o rimuovere quelle esistenti.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRipristinaCategorieDotazioneDefault}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer self-start"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Ripristina 5 Predefinite</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={nuovaCategoriaDotazioneInput}
+                  onChange={(e) => setNuovaCategoriaDotazioneInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAggiungiCategoriaDotazione();
+                    }
+                  }}
+                  placeholder="Nuova categoria dotazione (es. Soccorso Veterinario, Protezione Civile, Radio & Telecomunicazioni...)"
+                  className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAggiungiCategoriaDotazione}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  <span>Aggiungi Categoria</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {categorieDotazione.map((cat, idx) => {
+                  const isEditingCat = categoriaDotEditIdx === idx;
+                  const countUso = magazzinoMezzi.filter((d) => d.categoria === cat).length;
+                  return (
+                    <div
+                      key={`${cat}-${idx}`}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800"
+                    >
+                      {isEditingCat ? (
+                        <div className="flex items-center gap-1.5 flex-1">
+                          <input
+                            type="text"
+                            value={categoriaDotEditVal}
+                            onChange={(e) => setCategoriaDotEditVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleSalvaModificaCategoriaDotazione(idx);
+                              } else if (e.key === 'Escape') {
+                                setCategoriaDotEditIdx(null);
+                              }
+                            }}
+                            autoFocus
+                            className="flex-1 px-2 py-1 rounded-lg bg-slate-950 border border-indigo-400 text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSalvaModificaCategoriaDotazione(idx)}
+                            className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                            title="Salva nome categoria"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCategoriaDotEditIdx(null)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            title="Annulla"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">{cat}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {countUso} {countUso === 1 ? 'dotazione associata' : 'dotazioni associate'}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCategoriaDotEditIdx(idx);
+                                setCategoriaDotEditVal(cat);
+                              }}
+                              className="p-1.5 rounded-lg bg-blue-950/60 hover:bg-blue-900 text-blue-300 cursor-pointer"
+                              title="Modifica nome categoria"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleEliminaCategoriaDotazione(idx)}
+                              disabled={categorieDotazione.length <= 1}
+                              className="p-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900 text-rose-300 disabled:opacity-40 cursor-pointer"
+                              title="Elimina categoria"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {magazzinoMezzi.length === 0 ? (
             <div className="bg-slate-950 p-10 rounded-3xl border border-slate-800 text-center text-slate-400">
               <Package className="w-10 h-10 text-slate-600 mx-auto mb-2" />
@@ -2553,56 +2946,102 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {magazzinoMezzi.map((dot) => (
-                <div
-                  key={dot.id}
-                  className="bg-slate-950 p-4 rounded-2xl border border-slate-800 shadow-md space-y-3 flex flex-col justify-between"
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="font-mono font-black text-xs text-amber-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-700">
-                          Mezzo {dot.mezzoSigla}
-                        </span>
-                        <h4 className="font-black text-white text-sm mt-1.5">{dot.nomeOggetto}</h4>
-                        <span className="text-[10px] text-slate-400 uppercase font-bold">{dot.categoria}</span>
+              {magazzinoMezzi.map((dot) => {
+                const isConfirmDelete = dotazioneDaEliminareId === dot.id;
+                return (
+                  <div
+                    key={dot.id}
+                    className="bg-slate-950 p-4 rounded-2xl border border-slate-800 shadow-md space-y-3 flex flex-col justify-between"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono font-black text-xs text-amber-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-700">
+                            Mezzo {dot.mezzoSigla}
+                          </span>
+                          <h4 className="font-black text-white text-sm mt-1.5">{dot.nomeOggetto}</h4>
+                          <span className="text-[10px] text-indigo-300 uppercase font-bold">{dot.categoria}</span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700/50 text-[10px] font-bold">
+                            {dot.stato}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDotazioneInModifica(dot);
+                              setFormDotMezzoSigla(dot.mezzoSigla);
+                              setFormDotNome(dot.nomeOggetto);
+                              setFormDotCategoria(dot.categoria);
+                              setFormDotMatricola(dot.matricola || '');
+                              setFormDotQuantita(dot.quantita || 1);
+                              setFormDotBar(dot.pressioneBar);
+                              setFormDotScadenza(dot.dataScadenzaRevisione || '');
+                              setFormDotStato(dot.stato);
+                              setFormDotNote(dot.note || '');
+                              setModaleNuovaDotazioneAperta(true);
+                            }}
+                            className="p-1.5 rounded-lg bg-blue-950/50 hover:bg-blue-900 text-blue-300 hover:text-white transition-colors cursor-pointer"
+                            title="Modifica dotazione"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDotazioneDaEliminareId(isConfirmDelete ? null : dot.id)}
+                            className="p-1.5 rounded-lg bg-red-950/40 hover:bg-red-900 text-red-400 hover:text-white transition-colors cursor-pointer"
+                            title="Elimina dotazione"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700/50 text-[10px] font-bold">
-                          {dot.stato}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (confirm(`Rimuovere "${dot.nomeOggetto}" dal mezzo ${dot.mezzoSigla}?`)) {
-                              onAggiornaMagazzinoMezzi(magazzinoMezzi.filter(d => d.id !== dot.id));
-                              avvisa('Dotazione rimossa.');
-                            }
-                          }}
-                          className="p-1.5 rounded-lg bg-red-950/40 hover:bg-red-900 text-red-400 hover:text-white transition-colors"
-                          title="Elimina dotazione"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="space-y-1 text-xs text-slate-300 bg-slate-900 p-2.5 rounded-xl border border-slate-800">
-                      {dot.matricola && <div>Matricola: <span className="font-mono text-white">{dot.matricola}</span></div>}
-                      {dot.pressioneBar !== undefined && (
-                        <div className="flex items-center gap-1 font-mono text-emerald-400 font-bold">
-                          <Gauge className="w-3.5 h-3.5" /> Pressione: {dot.pressioneBar} BAR
+
+                      {isConfirmDelete && (
+                        <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-500/60 flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-rose-200 font-bold">Eliminare questa dotazione?</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onAggiornaMagazzinoMezzi(magazzinoMezzi.filter((d) => d.id !== dot.id));
+                                setDotazioneDaEliminareId(null);
+                                avvisa('✓ Dotazione rimossa definitivamente.');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black uppercase text-[10px] cursor-pointer"
+                            >
+                              Elimina
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDotazioneDaEliminareId(null)}
+                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[10px] cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </div>
                         </div>
                       )}
-                      {dot.dataScadenzaRevisione && (
-                        <div className="flex items-center gap-1 text-slate-400">
-                          <Calendar className="w-3 h-3 text-amber-400" /> Scadenza Revisione: {dot.dataScadenzaRevisione}
-                        </div>
-                      )}
-                      {dot.note && <div className="text-[11px] text-slate-400 italic mt-1">{dot.note}</div>}
+
+                      <div className="space-y-1 text-xs text-slate-300 bg-slate-900 p-2.5 rounded-xl border border-slate-800">
+                        <div>Quantità: <span className="font-mono text-white font-bold">{dot.quantita || 1} pz</span></div>
+                        {dot.matricola && <div>Matricola: <span className="font-mono text-white">{dot.matricola}</span></div>}
+                        {dot.pressioneBar !== undefined && (
+                          <div className="flex items-center gap-1 font-mono text-emerald-400 font-bold">
+                            <Gauge className="w-3.5 h-3.5" /> Pressione: {dot.pressioneBar} BAR
+                          </div>
+                        )}
+                        {dot.dataScadenzaRevisione && (
+                          <div className="flex items-center gap-1 text-slate-400">
+                            <Calendar className="w-3 h-3 text-amber-400" /> Scadenza Revisione: {dot.dataScadenzaRevisione}
+                          </div>
+                        )}
+                        {dot.note && <div className="text-[11px] text-slate-400 italic mt-1">{dot.note}</div>}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2974,14 +3413,14 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
         );
         return (
           <div className="space-y-4">
-            <div className="bg-slate-900 p-4 rounded-2xl border border-rose-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-slate-900 p-4 rounded-2xl border border-rose-500/40 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm sm:text-base font-black text-white uppercase flex items-center gap-2">
                   <ShieldAlert className="w-5 h-5 text-rose-400" />
                   <span>Segnalazioni Guasti, Danni &amp; Sinistri Mezzi ({guastiMezzi.length})</span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Segnalazioni inviate in tempo reale dai volontari in turno con foto allegate, stato officina e scheda PDF per assicurazione/meccanico.
+                  Inserisci, modifica o rimuovi segnalazioni di guasti, danni e sinistri con foto allegate, stato officina e scheda PDF.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2999,6 +3438,14 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                     {st === 'tutti' ? `Tutte (${guastiMezzi.length})` : st}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={apriNuovoGuasto}
+                  className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-[11px] uppercase inline-flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  <span>Nuova Segnalazione</span>
+                </button>
               </div>
             </div>
 
@@ -3182,7 +3629,16 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => apriModificaGuasto(g)}
+                            className="px-2.5 py-1.5 rounded-lg bg-blue-950/70 hover:bg-blue-900 text-blue-300 border border-blue-800/60 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            title="Modifica completa segnalazione guasto / sinistro"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>Modifica</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => generaPdfSchedaGuastoSinistro(g)}
@@ -3191,11 +3647,29 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                             <FileText className="w-3.5 h-3.5" />
                             <span>Scheda PDF</span>
                           </button>
-                          {isAdmin && (
+                          {guastoDaEliminareId === g.id ? (
+                            <div className="inline-flex items-center gap-1 bg-rose-950/90 border border-rose-500/60 px-2 py-1 rounded-lg">
+                              <span className="text-[10px] font-bold text-rose-200">Eliminare?</span>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminaGuasto(g.id)}
+                                className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black uppercase cursor-pointer"
+                              >
+                                Sì
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setGuastoDaEliminareId(null)}
+                                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => handleEliminaGuasto(g.id)}
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-900 text-slate-400 hover:text-white cursor-pointer"
+                              onClick={() => setGuastoDaEliminareId(g.id)}
+                              className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 hover:text-white border border-rose-800/60 cursor-pointer"
                               title="Elimina segnalazione"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -4200,28 +4674,31 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
         </div>
       )}
 
-      {/* MODALE NUOVA DOTAZIONE MAGAZZINO MEZZI */}
+      {/* MODALE NUOVA / MODIFICA DOTAZIONE MAGAZZINO MEZZI */}
       {modaleNuovaDotazioneAperta && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-slate-900 border-2 border-amber-500/50 rounded-3xl max-w-lg w-full p-5 shadow-2xl text-slate-200 space-y-4">
+          <div className="bg-slate-900 border-2 border-amber-500/50 rounded-3xl max-w-lg w-full max-h-[92dvh] overflow-y-auto p-5 shadow-2xl text-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <Package className="w-5 h-5 text-amber-400" />
                 <h3 className="text-base font-black text-white uppercase">
-                  Nuova Dotazione Bordo Mezzo
+                  {dotazioneInModifica ? 'Modifica Dotazione Bordo Mezzo' : 'Nuova Dotazione Bordo Mezzo'}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setModaleNuovaDotazioneAperta(false)}
-                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+                onClick={() => {
+                  setModaleNuovaDotazioneAperta(false);
+                  setDotazioneInModifica(null);
+                }}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleSalvaDotazione} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-400 font-bold mb-1">Mezzo Assegnato</label>
                   <select
@@ -4240,14 +4717,14 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                   <label className="block text-slate-400 font-bold mb-1">Categoria Dotazione</label>
                   <select
                     value={formDotCategoria}
-                    onChange={(e) => setFormDotCategoria(e.target.value as any)}
+                    onChange={(e) => setFormDotCategoria(e.target.value)}
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
                   >
-                    <option value="Ossigeno & Respirazione">Ossigeno & Respirazione</option>
-                    <option value="Antincendio">Antincendio (Estintori)</option>
-                    <option value="Emergenza Stradale">Emergenza Stradale (Catene/Triangoli)</option>
-                    <option value="Attrezzi Bordo">Attrezzi Bordo & Binda</option>
-                    <option value="Sanitario Bordo">Sanitario Bordo (Aspiratori/Zaini)</option>
+                    {Array.from(new Set([...categorieDotazione, ...(formDotCategoria ? [formDotCategoria] : [])])).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -4264,7 +4741,17 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Quantità</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={formDotQuantita}
+                    onChange={(e) => setFormDotQuantita(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                  />
+                </div>
                 <div>
                   <label className="block text-slate-400 font-bold mb-1">Matricola</label>
                   <input
@@ -4279,7 +4766,7 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                   <label className="block text-slate-400 font-bold mb-1">Pressione (BAR)</label>
                   <input
                     type="number"
-                    value={formDotBar || ''}
+                    value={formDotBar ?? ''}
                     onChange={(e) => setFormDotBar(e.target.value ? Number(e.target.value) : undefined)}
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
                     placeholder="es. 200"
@@ -4296,20 +4783,310 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Stato Dotazione</label>
+                  <select
+                    value={formDotStato}
+                    onChange={(e) => setFormDotStato(e.target.value as DotazioneMagazzinoMezzo['stato'])}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                  >
+                    <option value="Pronto all'Uso">Pronto all&apos;Uso</option>
+                    <option value="Da Ricaricare">Da Ricaricare</option>
+                    <option value="In Revisione">In Revisione</option>
+                    <option value="Scaduto">Scaduto</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Note</label>
+                  <input
+                    type="text"
+                    value={formDotNote}
+                    onChange={(e) => setFormDotNote(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                    placeholder="Eventuali note di bordo..."
+                  />
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setModaleNuovaDotazioneAperta(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold"
+                  onClick={() => {
+                    setModaleNuovaDotazioneAperta(false);
+                    setDotazioneInModifica(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
                 >
                   Annulla
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95"
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Aggiungi Dotazione</span>
+                  <span>{dotazioneInModifica ? 'Salva Modifiche' : 'Aggiungi Dotazione'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE NUOVA / MODIFICA SEGNALAZIONE GUASTO O SINISTRO */}
+      {modaleGuastoAperta && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-slate-900 border-2 border-rose-500/60 rounded-3xl max-w-2xl w-full max-h-[92dvh] overflow-y-auto p-5 shadow-2xl text-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-rose-400" />
+                <h3 className="text-base font-black text-white uppercase">
+                  {guastoInModifica ? `Modifica Segnalazione — ${guastoInModifica.mezzoSigla}` : 'Nuova Segnalazione Guasto / Sinistro'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setModaleGuastoAperta(false);
+                  setGuastoInModifica(null);
+                }}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSalvaGuastoForm} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Mezzo *</label>
+                  <select
+                    required
+                    value={formGuastoMezzoSigla}
+                    onChange={(e) => {
+                      const sigla = e.target.value;
+                      setFormGuastoMezzoSigla(sigla);
+                      if (!guastoInModifica) {
+                        const m = mezzi.find((x) => x.sigla === sigla);
+                        if (m?.chilometraggioAttuale) setFormGuastoKm(String(m.chilometraggioAttuale));
+                      }
+                    }}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-amber-400 font-mono font-bold"
+                  >
+                    {mezziOrdinati.map((m) => (
+                      <option key={m.id} value={m.sigla}>
+                        {m.sigla} — {m.modello} ({m.targa})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Tipologia Evento *</label>
+                  <select
+                    value={formGuastoTipo}
+                    onChange={(e) => setFormGuastoTipo(e.target.value as TipoSegnalazioneGuasto)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                  >
+                    <option value="Guasto Meccanico">Guasto Meccanico</option>
+                    <option value="Danno Carrozzeria">Danno Carrozzeria</option>
+                    <option value="Sinistro Stradale">Sinistro Stradale</option>
+                    <option value="Guasto Apparecchiature / Sanitario">Guasto Apparecchiature / Sanitario</option>
+                    <option value="Pneumatici / Freni / Luci">Pneumatici / Freni / Luci</option>
+                    <option value="Altro">Altro</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Gravità *</label>
+                  <select
+                    value={formGuastoGravita}
+                    onChange={(e) => setFormGuastoGravita(e.target.value as GravitaGuastoMezzo)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                  >
+                    <option value="Lieve / Utilizzabile">Lieve / Utilizzabile</option>
+                    <option value="Attenzione / Con Riserva">Attenzione / Con Riserva</option>
+                    <option value="Critico / Fuori Servizio">Critico / Fuori Servizio</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Stato Pratica</label>
+                  <select
+                    value={formGuastoStato}
+                    onChange={(e) => setFormGuastoStato(e.target.value as StatoSegnalazioneGuasto)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                  >
+                    <option value="Aperta">Aperta</option>
+                    <option value="In Officina / Presa in Carico">In Officina / Presa in Carico</option>
+                    <option value="Risolta">Risolta</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Data e Ora</label>
+                  <input
+                    type="text"
+                    value={formGuastoDataOra}
+                    onChange={(e) => setFormGuastoDataOra(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                    placeholder="GG/MM/AAAA HH:MM"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Luogo Evento</label>
+                  <input
+                    type="text"
+                    value={formGuastoLuogo}
+                    onChange={(e) => setFormGuastoLuogo(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                    placeholder="es. Via Aurelia / Autoparco"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Chilometraggio (km)</label>
+                  <input
+                    type="number"
+                    value={formGuastoKm}
+                    onChange={(e) => setFormGuastoKm(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                    placeholder="es. 142500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Segnalato da</label>
+                  <input
+                    type="text"
+                    value={formGuastoSegnalatoDa}
+                    onChange={(e) => setFormGuastoSegnalatoDa(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                    placeholder="Nome operatore / volontario"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 font-bold mb-1">Descrizione Dettagliata Guasto / Sinistro *</label>
+                <textarea
+                  required
+                  rows={3}
+                  value={formGuastoDescrizione}
+                  onChange={(e) => setFormGuastoDescrizione(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                  placeholder="Descrivi il guasto meccanico, danno carrozzeria o dinamica del sinistro..."
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950 p-3 rounded-xl border border-slate-800">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-rose-300">
+                  <input
+                    type="checkbox"
+                    checked={formGuastoFermo}
+                    onChange={(e) => setFormGuastoFermo(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 text-rose-500"
+                  />
+                  <span>Richiedi fermo immediato (Fuori Servizio)</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-amber-300">
+                  <input
+                    type="checkbox"
+                    checked={formGuastoTerzi}
+                    onChange={(e) => setFormGuastoTerzi(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 text-amber-500"
+                  />
+                  <span>Coinvolti terzi / CID assicurativo</span>
+                </label>
+                {formGuastoTerzi && (
+                  <div className="sm:col-span-2">
+                    <input
+                      type="text"
+                      value={formGuastoControparte}
+                      onChange={(e) => setFormGuastoControparte(e.target.value)}
+                      className="w-full p-2 rounded-lg bg-slate-900 border border-amber-500/40 text-white"
+                      placeholder="Dati controparte, targa, compagnia assicurativa, testimoni..."
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-400 font-bold mb-1">Note Officina / Riparazione</label>
+                  <input
+                    type="text"
+                    value={formGuastoNoteOfficina}
+                    onChange={(e) => setFormGuastoNoteOfficina(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                    placeholder="Esito officina, ricambi ordinati..."
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Costo Riparazione (€)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={formGuastoCosto}
+                    onChange={(e) => setFormGuastoCosto(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                    placeholder="0.00"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-slate-400 font-bold">Foto Allegati (max 3)</label>
+                  {formGuastoFoto.length < 3 && (
+                    <label className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold cursor-pointer border border-slate-700">
+                      + Allega Foto
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={handleAllegaFotoGuasto}
+                        className="hidden"
+                      />
+                    </label>
+                  )}
+                </div>
+                {formGuastoFoto.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {formGuastoFoto.map((src, idx) => (
+                      <div key={idx} className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-700">
+                        <img src={src} alt={`Allegato ${idx + 1}`} className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setFormGuastoFoto((prev) => prev.filter((_, i) => i !== idx))}
+                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center text-[10px] font-black cursor-pointer"
+                          title="Rimuovi foto"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModaleGuastoAperta(false);
+                    setGuastoInModifica(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{guastoInModifica ? 'Salva Modifiche' : 'Registra Segnalazione'}</span>
                 </button>
               </div>
             </form>

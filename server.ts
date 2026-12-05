@@ -537,6 +537,8 @@ export interface ServerState {
   posizioniVolontariLive?: Record<string, any>;
   listaAnimali?: string[];
   listaAnimaliUpdatedAt?: number;
+  categorieDotazioneMezzi?: string[];
+  categorieDotazioneMezziUpdatedAt?: number;
   notificheServiziProgrammati?: any[];
   notificheServiziProgrammatiUpdatedAt?: number;
   convocazioniAssemblee?: any[];
@@ -551,6 +553,7 @@ export interface ServerState {
   codiciEliminati?: string[];
   magazzinoParti?: any[];
   magazzinoMezzi?: any[];
+  magazzinoMezziUpdatedAt?: number;
   magazzinoVestiario?: any[];
   attrezzatureOperative?: any[];
   movimentiMagazzino?: any[];
@@ -1088,6 +1091,9 @@ function loadPersistedState(): ServerState {
           codiciEliminati: ensureCodiciEliminati(parsed.codiciEliminati),
           magazzinoParti: filterDemoMagazzinoParti(parsed.magazzinoParti),
           magazzinoMezzi: filterDemoMagazzinoMezzi(parsed.magazzinoMezzi),
+          magazzinoMezziUpdatedAt: typeof parsed.magazzinoMezziUpdatedAt === 'number' ? parsed.magazzinoMezziUpdatedAt : 0,
+          categorieDotazioneMezzi: Array.isArray(parsed.categorieDotazioneMezzi) ? parsed.categorieDotazioneMezzi : undefined,
+          categorieDotazioneMezziUpdatedAt: typeof parsed.categorieDotazioneMezziUpdatedAt === 'number' ? parsed.categorieDotazioneMezziUpdatedAt : 0,
           magazzinoVestiario: Array.isArray(parsed.magazzinoVestiario) ? parsed.magazzinoVestiario : undefined,
           attrezzatureOperative: Array.isArray(parsed.attrezzatureOperative) ? parsed.attrezzatureOperative : undefined,
           movimentiMagazzino: Array.isArray(parsed.movimentiMagazzino) ? parsed.movimentiMagazzino : undefined,
@@ -1283,6 +1289,9 @@ function loadPersistedState(): ServerState {
     codiciEliminati: ['CO-VET-ROSSO-2026-001'],
     magazzinoParti: [],
     magazzinoMezzi: [],
+    magazzinoMezziUpdatedAt: 0,
+    categorieDotazioneMezzi: undefined,
+    categorieDotazioneMezziUpdatedAt: 0,
     corsiFormazione: [],
     indirizziCollezionati: [],
     radioPtt: {
@@ -5630,12 +5639,18 @@ async function startServer() {
           case 'UPDATE_MAGAZZINO_MEZZI': {
             const list = Array.isArray(data?.magazzinoMezzi) ? data.magazzinoMezzi : (Array.isArray(data) ? data : null);
             if (list) {
-              state.magazzinoMezzi = filterDemoMagazzinoMezzi(list);
-              persistState();
-              broadcast({
-                type: 'MAGAZZINO_MEZZI_UPDATED',
-                magazzinoMezzi: state.magazzinoMezzi
-              });
+              const incomingTs = typeof data?.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : Date.now();
+              const currTs = typeof state.magazzinoMezziUpdatedAt === 'number' ? state.magazzinoMezziUpdatedAt : 0;
+              if (currTs === 0 || incomingTs >= currTs) {
+                state.magazzinoMezzi = filterDemoMagazzinoMezzi(list);
+                state.magazzinoMezziUpdatedAt = incomingTs;
+                persistState();
+                broadcast({
+                  type: 'MAGAZZINO_MEZZI_UPDATED',
+                  magazzinoMezzi: state.magazzinoMezzi,
+                  updatedAt: state.magazzinoMezziUpdatedAt
+                });
+              }
             }
             break;
           }
@@ -6039,6 +6054,24 @@ async function startServer() {
                   type: 'LISTA_ANIMALI_UPDATED',
                   lista: state.listaAnimali,
                   updatedAt: state.listaAnimaliUpdatedAt,
+                });
+              }
+            }
+            break;
+          }
+
+          case 'UPDATE_CATEGORIE_DOTAZIONE_MEZZI': {
+            if (Array.isArray(data?.lista)) {
+              const incomingTs = typeof data?.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : Date.now();
+              const currTs = typeof state.categorieDotazioneMezziUpdatedAt === 'number' ? state.categorieDotazioneMezziUpdatedAt : 0;
+              if (currTs === 0 || incomingTs >= currTs) {
+                state.categorieDotazioneMezzi = data.lista;
+                state.categorieDotazioneMezziUpdatedAt = incomingTs;
+                persistState();
+                broadcast({
+                  type: 'CATEGORIE_DOTAZIONE_MEZZI_UPDATED',
+                  lista: state.categorieDotazioneMezzi,
+                  updatedAt: state.categorieDotazioneMezziUpdatedAt,
                 });
               }
             }
@@ -7211,7 +7244,8 @@ async function startServer() {
     return res.json({
       success: true,
       magazzinoParti: state.magazzinoParti || [],
-      magazzinoMezzi: state.magazzinoMezzi || []
+      magazzinoMezzi: state.magazzinoMezzi || [],
+      magazzinoMezziUpdatedAt: state.magazzinoMezziUpdatedAt || 0
     });
   });
 
@@ -7236,13 +7270,25 @@ async function startServer() {
       ? req.body.magazzinoMezzi
       : (Array.isArray(req.body) ? req.body : null);
     if (list) {
-      state.magazzinoMezzi = filterDemoMagazzinoMezzi(list);
-      persistState();
-      broadcast({
-        type: 'MAGAZZINO_MEZZI_UPDATED',
-        magazzinoMezzi: state.magazzinoMezzi
+      const incomingTs = typeof req.body?.updatedAt === 'number' && Number.isFinite(req.body.updatedAt) ? req.body.updatedAt : Date.now();
+      const currTs = typeof state.magazzinoMezziUpdatedAt === 'number' ? state.magazzinoMezziUpdatedAt : 0;
+      if (currTs === 0 || incomingTs >= currTs) {
+        state.magazzinoMezzi = filterDemoMagazzinoMezzi(list);
+        state.magazzinoMezziUpdatedAt = incomingTs;
+        persistState();
+        broadcast({
+          type: 'MAGAZZINO_MEZZI_UPDATED',
+          magazzinoMezzi: state.magazzinoMezzi,
+          updatedAt: state.magazzinoMezziUpdatedAt
+        });
+      }
+      const safeList = Array.isArray(state.magazzinoMezzi) ? state.magazzinoMezzi : [];
+      return res.json({
+        success: true,
+        count: safeList.length,
+        magazzinoMezzi: safeList,
+        updatedAt: state.magazzinoMezziUpdatedAt
       });
-      return res.json({ success: true, count: state.magazzinoMezzi.length, magazzinoMezzi: state.magazzinoMezzi });
     }
     return res.status(400).json({ success: false, error: 'Dati dotazioni mezzi non validi' });
   });

@@ -141,7 +141,7 @@ export interface DotazioneMagazzinoMezzo {
   id: string;
   mezzoSigla: string; // a quale mezzo è assegnato (oppure "Scorta Centrale")
   nomeOggetto: string; // es. "Bombola Ossigeno 5L", "Estintore Polvere 2kg", "Catene da Neve"
-  categoria: 'Ossigeno & Respirazione' | 'Antincendio' | 'Emergenza Stradale' | 'Attrezzi Bordo' | 'Sanitario Bordo';
+  categoria: string;
   matricola?: string;
   quantita: number;
   pressioneBar?: number; // per bombole O2

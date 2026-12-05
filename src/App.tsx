@@ -97,6 +97,9 @@ const ModalGestioneDisplayRaspberry = lazy(() =>
 const VistaDedicataRaspberrySenzaLogin = lazy(() =>
   import('./components/VistaDedicataRaspberrySenzaLogin').then(m => ({ default: m.VistaDedicataRaspberrySenzaLogin }))
 );
+const VistaDedicataBachecaSezioneSenzaLogin = lazy(() =>
+  import('./components/VistaBachecaSezione').then(m => ({ default: m.VistaDedicataBachecaSezioneSenzaLogin }))
+);
 const VistaTimbraturaCorsoEsterno = lazy(() =>
   import('./components/VistaTimbraturaCorsoEsterno').then(m => ({ default: m.VistaTimbraturaCorsoEsterno }))
 );
@@ -1349,6 +1352,20 @@ export default function App() {
   // Link dedicato Display Raspberry di Sezione (senza login obbligatorio — /?view=raspberry&sede=...)
   const isDedicatedRaspberryPage = useMemo(() => isDedicatedRaspberryUrl(), []);
 
+  // Link dedicato Bacheca di Sezione (senza login obbligatorio — /?view=bacheca-sezione&sede=...)
+  const isDedicatedBachecaSezionePage = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname.toLowerCase();
+    const s = window.location.search.toLowerCase();
+    const h = window.location.hash.toLowerCase();
+    return (
+      p.includes('/bacheca-sezione') ||
+      s.includes('view=bacheca-sezione') ||
+      s.includes('bacheca_sezione=') ||
+      h.includes('bacheca-sezione')
+    );
+  }, []);
+
   // Link dedicato Timbratura Corso per Esterni senza account (/?view=timbratura-corso&token=...)
   const isDedicatedExternalCoursePage = useMemo(() => isDedicatedExternalCourseUrl(), []);
   const externalCourseToken = useMemo(() => getExternalCourseTokenFromUrl(), []);
@@ -1727,13 +1744,40 @@ export default function App() {
   const isArticoloMagazzinoParti = (item: any) =>
     Boolean(item && typeof item === 'object' && item.giacenza !== undefined && item.scortaMinima !== undefined && !item.nomeOggetto);
 
+  const MAGAZZINO_MEZZI_TS_KEY = 'CROCE_ORO_MAGAZZINO_MEZZI_UPDATED_AT';
+  const DOTAZIONE_PURGE_V580_KEY = 'CROCE_ORO_DOTAZIONE_MEZZI_CLEANED_V580';
+  const getLocalMagazzinoMezziTs = (): number => {
+    try {
+      const n = Number(localStorage.getItem(MAGAZZINO_MEZZI_TS_KEY) || 0);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const setLocalMagazzinoMezziTs = (ts: number) => {
+    try {
+      if (Number.isFinite(ts) && ts > 0) localStorage.setItem(MAGAZZINO_MEZZI_TS_KEY, String(ts));
+    } catch {}
+  };
+
   const [magazzinoMezzi, setMagazzinoMezzi] = useState<DotazioneMagazzinoMezzo[]>(() => {
     try {
       const saved = localStorage.getItem('CROCE_ORO_MAGAZZINO_MEZZI');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          return parsed.filter((d: any) => d && !isDemoDotazioneId(d.id) && !isArticoloMagazzinoParti(d));
+          const clean = parsed.filter((d: any) => d && !isDemoDotazioneId(d.id) && !isArticoloMagazzinoParti(d));
+          // Pulizia una-tantum v5.8.0 della voce residua bloccata prima del fix timestamp
+          const alreadyCleaned = localStorage.getItem(DOTAZIONE_PURGE_V580_KEY) === '1';
+          const localTs = getLocalMagazzinoMezziTs();
+          if (!alreadyCleaned && localTs === 0 && clean.length === 1) {
+            const purgeTs = Date.now();
+            localStorage.setItem(DOTAZIONE_PURGE_V580_KEY, '1');
+            localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify([]));
+            localStorage.setItem(MAGAZZINO_MEZZI_TS_KEY, String(purgeTs));
+            return [];
+          }
+          return clean;
         }
       }
     } catch {}
@@ -1743,20 +1787,67 @@ export default function App() {
   useEffect(() => {
     magazzinoMezziRef.current = magazzinoMezzi;
   }, [magazzinoMezzi]);
-  const lastMagazzinoMezziLocalEditRef = useRef<number>(0);
+  const lastMagazzinoMezziLocalEditRef = useRef<number>(getLocalMagazzinoMezziTs());
   const justClearedMagazzinoMezziRef = useRef<boolean>(false);
   const hasMigratedMagazzinoMezziRef = useRef<boolean>(false);
 
-  const handleAggiornaMagazzinoMezzi = (nuovo: DotazioneMagazzinoMezzo[]) => {
+  const handleAggiornaMagazzinoMezzi = useCallback((nuovo: DotazioneMagazzinoMezzo[]) => {
     const filtrati = nuovo.filter((d: any) => d && !isDemoDotazioneId(d.id) && !isArticoloMagazzinoParti(d));
-    lastMagazzinoMezziLocalEditRef.current = Date.now();
+    const nextTs = Math.max(Date.now(), getLocalMagazzinoMezziTs() + 1, lastMagazzinoMezziLocalEditRef.current + 1);
+    lastMagazzinoMezziLocalEditRef.current = nextTs;
     justClearedMagazzinoMezziRef.current = filtrati.length === 0;
     setMagazzinoMezzi(filtrati);
     try {
       localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify(filtrati));
+      localStorage.setItem(MAGAZZINO_MEZZI_TS_KEY, String(nextTs));
+      localStorage.setItem(DOTAZIONE_PURGE_V580_KEY, '1');
     } catch {}
-    realtime.syncMagazzinoMezzi(filtrati);
-  };
+    realtime.syncMagazzinoMezzi(filtrati, nextTs);
+  }, []);
+
+  const applicaMagazzinoMezziRemotoSafe = useCallback(
+    (incomingList: any[], incomingTsRaw?: number) => {
+      const filtrati = (Array.isArray(incomingList) ? incomingList : []).filter(
+        (d: any) => d && !isDemoDotazioneId(d.id) && !isArticoloMagazzinoParti(d)
+      );
+      const incomingTs =
+        typeof incomingTsRaw === 'number' && Number.isFinite(incomingTsRaw) && incomingTsRaw > 0
+          ? incomingTsRaw
+          : 0;
+      const localTs = Math.max(getLocalMagazzinoMezziTs(), lastMagazzinoMezziLocalEditRef.current);
+
+      // Pulizia una-tantum v5.8.0 se arriva dal cloud la vecchia voce singola non timestampata
+      let alreadyCleaned = false;
+      try {
+        alreadyCleaned = localStorage.getItem(DOTAZIONE_PURGE_V580_KEY) === '1';
+      } catch {}
+      if (!alreadyCleaned && incomingTs === 0 && filtrati.length === 1) {
+        handleAggiornaMagazzinoMezzi([]);
+        return;
+      }
+
+      if (localTs > 0 && (incomingTs === 0 || incomingTs < localTs)) {
+        // Stato locale più recente (es. svuotamento appena eseguito): non riesumare voci eliminate
+        if (incomingTs === 0 && magazzinoMezziRef.current.length === 0) {
+          realtime.syncMagazzinoMezzi([], localTs);
+        }
+        return;
+      }
+      if ((Date.now() - lastMagazzinoMezziLocalEditRef.current) < 2500 && incomingTs <= lastMagazzinoMezziLocalEditRef.current) {
+        return;
+      }
+
+      setMagazzinoMezzi(filtrati);
+      if (incomingTs > 0) {
+        setLocalMagazzinoMezziTs(incomingTs);
+        lastMagazzinoMezziLocalEditRef.current = Math.max(lastMagazzinoMezziLocalEditRef.current, incomingTs);
+      }
+      try {
+        localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify(filtrati));
+      } catch {}
+    },
+    [handleAggiornaMagazzinoMezzi]
+  );
 
   // 4a. Magazzino Parti / Ricambi Mezzi (Tagliandi, oli, lubrificanti, lampadine, ricambi) con sincronizzazione server & recupero locale
   const [magazzinoParti, setMagazzinoParti] = useState<ArticoloMagazzinoMezzi[]>(() => {
@@ -4615,6 +4706,8 @@ export default function App() {
     url: string;
     googleMapsUrl?: string;
     telefonoChiamante?: string;
+    targetType?: 'persona' | 'mezzo';
+    targetLabel?: string;
   } | null>(null);
 
   // Form Centrale Operativa
@@ -5464,13 +5557,7 @@ export default function App() {
         }
       }
       if (Array.isArray(s.magazzinoMezzi)) {
-        if (s.magazzinoMezzi.length > 0 && (Date.now() - lastMagazzinoMezziLocalEditRef.current) > 3000) {
-          setMagazzinoMezzi(s.magazzinoMezzi);
-          try { localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify(s.magazzinoMezzi)); } catch {}
-        } else if (s.magazzinoMezzi.length === 0 && magazzinoMezziRef.current.length > 0 && !justClearedMagazzinoMezziRef.current && !hasMigratedMagazzinoMezziRef.current) {
-          hasMigratedMagazzinoMezziRef.current = true;
-          realtime.syncMagazzinoMezzi(magazzinoMezziRef.current);
-        }
+        applicaMagazzinoMezziRemotoSafe(s.magazzinoMezzi, s.magazzinoMezziUpdatedAt);
       }
       if (s.activeShift && s.activeShift.attivo) {
         setSessioneTurno(prev => {
@@ -9474,6 +9561,43 @@ export default function App() {
     realtime.centraleUpdateArchivedService(servizioAggiornato);
   };
 
+  // Dichiara manualmente accettato un servizio in attesa di avvio (rimuove evidenziazione lilla)
+  // Consentito a chiunque abbia accesso alla sottosezione Archivio Fogli di Viaggio
+  const handleDichiaraServizioAccettatoArchivio = (item: PdfArchiveItem) => {
+    if (!item || !item.inAttesaInizio) return;
+    const operatoreNome = utenteCentrale?.nome
+      ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
+      : 'Operatore Centrale';
+    const updatedItem: PdfArchiveItem = {
+      ...item,
+      inAttesaInizio: false
+    };
+    setArchivioPDF((prev) =>
+      prev.map((s) => (s.id === item.id || s.codice === item.codice ? updatedItem : s))
+    );
+    if (pdfSelezionato && (pdfSelezionato.id === item.id || pdfSelezionato.codice === item.codice)) {
+      setPdfSelezionato(updatedItem);
+    }
+    realtime.centraleUpdateArchivedService(updatedItem);
+
+    // Aggiorna anche l'eventuale notifica di servizio programmato così non riappare in attesa di avvio
+    const listNotif = loadNotificheServiziProgrammati();
+    if (listNotif.some((n) => n.codice === item.codice && !n.servizioIniziato)) {
+      const aggNotif = segnaServizioProgrammatoIniziato(
+        listNotif,
+        item.codice,
+        item.volontarioNome || operatoreNome
+      );
+      const saved = saveNotificheServiziProgrammati(aggNotif, true);
+      realtime.syncNotificheServiziProgrammati(saved.lista, saved.updatedAt);
+    }
+
+    aggiungiNotifica(
+      `✓ ARCHIVIO: Servizio ${item.codice} dichiarato accettato da ${operatoreNome} (evidenziazione lilla rimossa).`,
+      'centrale'
+    );
+  };
+
   // Richiesta di rimozione singolo servizio dal database (Amministratore)
   const chiediConfermaEliminaSingolo = (item: PdfArchiveItem) => {
     if (!isCentraleAdmin) {
@@ -12239,7 +12363,9 @@ export default function App() {
       testo: testoCondivisione,
       url: liveTrackingUrl,
       googleMapsUrl,
-      telefonoChiamante: telChiamante
+      telefonoChiamante: telChiamante,
+      targetType,
+      targetLabel
     });
 
     setTelefonoDestinatarioWhatsApp(telChiamante);
@@ -14576,13 +14702,7 @@ KM TOTALI: ${kmTot} KM`;
           }
         }
         if (Array.isArray(s.magazzinoMezzi)) {
-          if (s.magazzinoMezzi.length > 0 && (Date.now() - lastMagazzinoMezziLocalEditRef.current) > 3000) {
-            setMagazzinoMezzi(s.magazzinoMezzi);
-            try { localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify(s.magazzinoMezzi)); } catch {}
-          } else if (s.magazzinoMezzi.length === 0 && magazzinoMezziRef.current.length > 0 && !justClearedMagazzinoMezziRef.current && !hasMigratedMagazzinoMezziRef.current) {
-            hasMigratedMagazzinoMezziRef.current = true;
-            realtime.syncMagazzinoMezzi(magazzinoMezziRef.current);
-          }
+          applicaMagazzinoMezziRemotoSafe(s.magazzinoMezzi, s.magazzinoMezziUpdatedAt);
         }
         if (Array.isArray(s.magazzinoVestiario) && s.magazzinoVestiario.length > 0) {
           setMagazzinoVestiario(s.magazzinoVestiario);
@@ -14876,13 +14996,7 @@ KM TOTALI: ${kmTot} KM`;
           }
         }
         if (Array.isArray(s.magazzinoMezzi)) {
-          if (s.magazzinoMezzi.length > 0 && (Date.now() - lastMagazzinoMezziLocalEditRef.current) > 3000) {
-            setMagazzinoMezzi(s.magazzinoMezzi);
-            try { localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify(s.magazzinoMezzi)); } catch {}
-          } else if (s.magazzinoMezzi.length === 0 && magazzinoMezziRef.current.length > 0 && !justClearedMagazzinoMezziRef.current && !hasMigratedMagazzinoMezziRef.current) {
-            hasMigratedMagazzinoMezziRef.current = true;
-            realtime.syncMagazzinoMezzi(magazzinoMezziRef.current);
-          }
+          applicaMagazzinoMezziRemotoSafe(s.magazzinoMezzi, s.magazzinoMezziUpdatedAt);
         }
         if (Array.isArray(s.magazzinoVestiario) && s.magazzinoVestiario.length > 0) {
           setMagazzinoVestiario(s.magazzinoVestiario);
@@ -17276,10 +17390,7 @@ KM TOTALI: ${kmTot} KM`;
       }),
       realtime.on('MAGAZZINO_MEZZI_UPDATED', (payload: any) => {
         if (Array.isArray(payload?.magazzinoMezzi)) {
-          setMagazzinoMezzi(payload.magazzinoMezzi);
-          try {
-            localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify(payload.magazzinoMezzi));
-          } catch {}
+          applicaMagazzinoMezziRemotoSafe(payload.magazzinoMezzi, payload.updatedAt);
         }
       }),
       realtime.on('INDIRIZZI_COLLEZIONATI_UPDATED', (payload: any) => {
@@ -17650,15 +17761,7 @@ KM TOTALI: ${kmTot} KM`;
         }
       }
       if (Array.isArray(remoteMag.magazzinoMezzi)) {
-        if (remoteMag.magazzinoMezzi.length > 0) {
-          setMagazzinoMezzi(remoteMag.magazzinoMezzi);
-          try {
-            localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify(remoteMag.magazzinoMezzi));
-          } catch {}
-        } else if (magazzinoMezziRef.current.length > 0 && !justClearedMagazzinoMezziRef.current && !hasMigratedMagazzinoMezziRef.current) {
-          hasMigratedMagazzinoMezziRef.current = true;
-          realtime.syncMagazzinoMezzi(magazzinoMezziRef.current);
-        }
+        applicaMagazzinoMezziRemotoSafe(remoteMag.magazzinoMezzi, remoteMag.magazzinoMezziUpdatedAt);
       }
     }).catch(() => {});
 
@@ -18289,6 +18392,18 @@ KM TOTALI: ${kmTot} KM`;
           initialSedi={sediAssociative}
           initialComunicazioni={comunicazioniBacheca}
           initialTimbrature={timbratureVolontari}
+        />
+      </Suspense>
+    );
+  }
+
+  // Bacheca di Sezione dedicata accessibile via link diretto senza login obbligatorio (/?view=bacheca-sezione&sede=...)
+  if (isDedicatedBachecaSezionePage) {
+    return (
+      <Suspense fallback={<LazyViewFallback label="Caricamento Bacheca di Sezione..." />}>
+        <VistaDedicataBachecaSezioneSenzaLogin
+          initialSedi={sediAssociative}
+          initialComunicazioni={comunicazioniBacheca}
         />
       </Suspense>
     );
@@ -20100,6 +20215,8 @@ KM TOTALI: ${kmTot} KM`;
               googleMapsApiKey={googleMapsApiKey}
               mapsQuotaExceeded={mapsQuotaExceeded}
               serviziArchivio={archivioPDF}
+              noteDiDebito={noteDiDebito}
+              ricevuteContabilita={ricevuteContabilita}
               operatoreCorrente={utenteCentrale?.nome ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}` : 'Amministratore'}
               isAdmin={isCentraleAdmin}
               isTesoriere={isTesoriereContatti}
@@ -26989,6 +27106,17 @@ KM TOTALI: ${kmTot} KM`;
 
                           {/* Pulsanti Azione Mobile Responsive */}
                           <div className={`pt-2 border-t flex items-center gap-1.5 flex-wrap ${haDonazione ? 'border-purple-300' : 'border-slate-800'}`}>
+                            {isInAttesaInizio && (
+                              <button
+                                type="button"
+                                onClick={() => handleDichiaraServizioAccettatoArchivio(item)}
+                                className="w-full py-1.5 px-2.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer border border-purple-300/60"
+                                title="Dichiara il servizio accettato manualmente (es. volontario ha dimenticato di confermare o disallineamento app) e rimuovi l'evidenziazione lilla"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Dichiara Accettato (Rimuovi Lilla)</span>
+                              </button>
+                            )}
                             {item.inAttesaKm ? (
                               <button
                                 type="button"
@@ -27284,6 +27412,17 @@ KM TOTALI: ${kmTot} KM`;
                               </td>
                               <td className="p-2.5 text-right">
                                 <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                {isInAttesaInizio && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDichiaraServizioAccettatoArchivio(item)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-black text-[10px] flex items-center gap-1 shadow-md active:scale-95 transition-all ring-1 ring-purple-300 cursor-pointer shrink-0"
+                                    title="Dichiara manualmente accettato il servizio (es. mancata conferma volontario o problema di allineamento app) e rimuovi l'evidenziazione lilla"
+                                  >
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>Dichiara Accettato</span>
+                                  </button>
+                                )}
                                 {/* Se i KM sono mancanti, mostra in evidenza il pulsante per farsi comunicare e inserire i KM */}
                                 {item.inAttesaKm ? (
                                   <button
@@ -27890,6 +28029,18 @@ KM TOTALI: ${kmTot} KM`;
                 </button>
               )}
 
+              {pdfSelezionato.inAttesaInizio && (
+                <button
+                  type="button"
+                  onClick={() => handleDichiaraServizioAccettatoArchivio(pdfSelezionato)}
+                  className="py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer border border-purple-300/60"
+                  title="Dichiara il servizio accettato e rimuovi l'evidenziazione lilla dall'archivio"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Dichiara Accettato</span>
+                </button>
+              )}
+
               {/* Modifica Scheda nel Database (Operatore Mittente di Centrale) */}
               {ruolo === 'admin' && (
                 <button
@@ -27930,6 +28081,7 @@ KM TOTALI: ${kmTot} KM`;
           operatoreLoggatoId={utenteCentrale?.id}
           isAdminCentrale={isCentraleAdmin}
           flottaMezzi={FLOTTA_COMPLETA}
+          sedi={sediAssociative}
           onClose={() => setFoglioInModifica(null)}
           onSave={handleSalvaModificheFoglioViaggio}
         />
@@ -29474,19 +29626,26 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE CONDIVISIONE POSIZIONE LIVE MEZZO (DURATA MASSIMA 1 ORA) */}
       {/* ------------------------------------------------------------- */}
       {modalCondividiPosizioneAperta && (
-        <div className="fixed inset-0 bg-slate-950/85 z-[120] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
-          <div className="bg-slate-900 border-2 border-indigo-500 rounded-2xl max-w-lg w-full p-5 shadow-2xl text-slate-100 flex flex-col gap-4">
-            
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-xl font-black shrink-0 shadow-lg shadow-indigo-600/30 animate-pulse">
+        <div
+          className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm z-[120] flex items-center justify-center p-2.5 sm:p-4 animate-in fade-in duration-200 overflow-hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModalCondividiPosizioneAperta(false);
+          }}
+        >
+          <div className="bg-slate-900 border-2 border-indigo-500 rounded-2xl max-w-lg w-full max-h-[92dvh] shadow-2xl text-slate-100 flex flex-col overflow-hidden">
+            {/* Header fisso */}
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 sm:px-5 py-3.5 bg-slate-900/95 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-lg font-black shrink-0 shadow-lg shadow-indigo-600/30">
                   📍
                 </div>
-                <div>
-                  <h3 className="text-base font-black uppercase text-indigo-300">
-                    Condivisione Posizione Mezzo Live
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black uppercase text-indigo-300 truncate">
+                    {infoCondivisionePosizione?.targetType === 'persona'
+                      ? 'Condivisione Posizione Volontario Live'
+                      : 'Condivisione Posizione Mezzo Live'}
                   </h3>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-[11px] text-slate-400 leading-tight">
                     Condividi la posizione in tempo reale tramite app di messaggistica (Durata max: 1 Ora)
                   </p>
                 </div>
@@ -29494,313 +29653,338 @@ KM TOTALI: ${kmTot} KM`;
               <button
                 type="button"
                 onClick={() => setModalCondividiPosizioneAperta(false)}
-                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center text-sm font-bold"
+                className="w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-sm font-bold shrink-0 cursor-pointer border border-slate-700"
+                title="Chiudi finestra"
               >
                 ✕
               </button>
             </div>
 
-            {/* Scheda Riepilogo Dati e Validità */}
-            <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">Mezzo Monitorato:</span>
-                <span className="font-bold text-amber-400">
-                  {sessioneTurno.attivo && sessioneTurno.mezzoScelto
-                    ? sessioneTurno.mezzoScelto
-                    : (missione ? missione.mezzoAssegnato : (mezzoEffettivo || 'T4606 Ambulanza'))}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">Coordinate GPS:</span>
-                <span className="font-mono text-emerald-400 font-bold">
-                  {posizioneVolontario.lat.toFixed(5)}, {posizioneVolontario.lng.toFixed(5)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">Validità Collegamento:</span>
-                <span className="bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded font-black text-[11px] border border-indigo-500/40">
-                  ⏱️ 1 ORA MASSIMA {infoCondivisionePosizione?.orarioScadenza ? `(fino alle ${infoCondivisionePosizione.orarioScadenza})` : ''}
-                </span>
-              </div>
-              {missione && (
-                <div className="flex items-center justify-between text-xs border-t border-slate-800 pt-1.5 mt-1.5">
-                  <span className="text-slate-400">Intervento Collegato:</span>
-                  <span className="text-white font-bold truncate max-w-[240px]">
-                    {missione.codice} - {missione.indirizzo}
+            {/* Corpo scorrevole (mai tagliato su PC o smartphone) */}
+            <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-4">
+              {/* Scheda Riepilogo Dati e Validità */}
+              <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-400">
+                    {infoCondivisionePosizione?.targetType === 'persona' ? 'Volontario Monitorato:' : 'Mezzo Monitorato:'}
+                  </span>
+                  <span className="font-bold text-amber-400 text-right truncate">
+                    {infoCondivisionePosizione?.targetLabel ||
+                      (sessioneTurno.attivo && sessioneTurno.mezzoScelto
+                        ? sessioneTurno.mezzoScelto
+                        : (missione ? missione.mezzoAssegnato : (mezzoEffettivo || 'T4606 Ambulanza')))}
                   </span>
                 </div>
-              )}
-            </div>
-
-            {/* Box Invio Messaggio WhatsApp Business */}
-            <div className="p-3.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 text-xs space-y-3 shadow-inner">
-              <div className="flex items-center justify-between gap-2 border-b border-emerald-500/20 pb-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <span className="text-xl">💬</span>
-                  <div>
-                    <div className="font-bold text-emerald-300 flex items-center gap-1.5 flex-wrap">
-                      <span>WhatsApp Business Ufficiale</span>
-                      <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded font-mono font-bold">1H LIVE</span>
-                      <span className="text-[9px] bg-sky-500/20 text-sky-300 px-1.5 py-0.5 rounded border border-sky-500/30 font-bold flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
-                        Meta Cloud API Attiva
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-emerald-400/90">
-                      Numero mittente: <strong className="font-mono text-white text-xs">{NUMERO_WHATSAPP_BUSINESS_MITTENTE}</strong>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setMostraConfigWhatsApp(prev => !prev)}
-                    className="text-[10px] bg-slate-900/90 hover:bg-slate-800 text-amber-300 border border-amber-500/30 px-2 py-1 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                    title="Configura o verifica l'ID Numero Meta (Phone Number ID)"
-                  >
-                    ⚙️ {whatsappPhoneId ? `Phone ID: ${whatsappPhoneId.slice(-4)}` : 'Imposta Phone ID'}
-                  </button>
-                  <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full font-bold">
-                    Invio Centrale
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-400">Coordinate GPS:</span>
+                  <span className="font-mono text-emerald-400 font-bold">
+                    {(infoCondivisionePosizione?.lat ?? posizioneVolontario.lat).toFixed(5)}, {(infoCondivisionePosizione?.lng ?? posizioneVolontario.lng).toFixed(5)}
                   </span>
                 </div>
+                <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
+                  <span className="text-slate-400">Validità Collegamento:</span>
+                  <span className="bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded font-black text-[11px] border border-indigo-500/40">
+                    ⏱️ 1 ORA MASSIMA {infoCondivisionePosizione?.orarioScadenza ? `(fino alle ${infoCondivisionePosizione.orarioScadenza})` : ''}
+                  </span>
+                </div>
+                {missione && (
+                  <div className="flex items-center justify-between gap-2 text-xs border-t border-slate-800 pt-1.5 mt-1.5">
+                    <span className="text-slate-400 shrink-0">Intervento Collegato:</span>
+                    <span className="text-white font-bold truncate max-w-[240px]">
+                      {missione.codice} - {missione.indirizzo}
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {/* Sezione Configurazione Phone Number ID Meta (espandibile o mostrata se mancante) */}
-              {mostraConfigWhatsApp && (
-                <div className="p-2.5 rounded-xl bg-slate-900/95 border border-sky-500/40 space-y-2">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-sky-300">
-                    <span>📱 Configurazione Meta Cloud API (0585625410):</span>
-                    <span className="text-[9.5px] text-emerald-400">Token di Sistema Permanente Connesso ✅</span>
+              {/* Box Invio Messaggio WhatsApp Business */}
+              <div className="p-3.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 text-xs space-y-3 shadow-inner">
+                <div className="flex items-center justify-between gap-2 border-b border-emerald-500/20 pb-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xl">💬</span>
+                    <div>
+                      <div className="font-bold text-emerald-300 flex items-center gap-1.5 flex-wrap">
+                        <span>WhatsApp Business Ufficiale</span>
+                        <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded font-mono font-bold">1H LIVE</span>
+                        <span className="text-[9px] bg-sky-500/20 text-sky-300 px-1.5 py-0.5 rounded border border-sky-500/30 font-bold flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                          Meta Cloud API Attiva
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-emerald-400/90">
+                        Numero mittente: <strong className="font-mono text-white text-xs">{NUMERO_WHATSAPP_BUSINESS_MITTENTE}</strong>
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-300 mb-1">
-                      ID del numero di telefono Meta (Phone Number ID):
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={whatsappPhoneId}
-                        onChange={(e) => setWhatsappPhoneId(e.target.value)}
-                        placeholder="Es. 102938475610293 (da Meta for Developers -> WhatsApp -> Configurazione API)"
-                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-xs focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                      />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMostraConfigWhatsApp(prev => !prev)}
+                      className="text-[10px] bg-slate-900/90 hover:bg-slate-800 text-amber-300 border border-amber-500/30 px-2 py-1 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                      title="Configura o verifica l'ID Numero Meta (Phone Number ID)"
+                    >
+                      ⚙️ {whatsappPhoneId ? `Phone ID: ${whatsappPhoneId.slice(-4)}` : 'Imposta Phone ID'}
+                    </button>
+                    <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full font-bold">
+                      Invio Centrale
+                    </span>
+                  </div>
+                </div>
+
+                {/* Sezione Configurazione Phone Number ID Meta */}
+                {mostraConfigWhatsApp && (
+                  <div className="p-2.5 rounded-xl bg-slate-900/95 border border-sky-500/40 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-sky-300">
+                      <span>📱 Configurazione Meta Cloud API (0585625410):</span>
+                      <span className="text-[9.5px] text-emerald-400">Token di Sistema Permanente Connesso ✅</span>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-300 mb-1">
+                        ID del numero di telefono Meta (Phone Number ID):
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={whatsappPhoneId}
+                          onChange={(e) => setWhatsappPhoneId(e.target.value)}
+                          placeholder="Es. 102938475610293 (da Meta for Developers -> WhatsApp -> Configurazione API)"
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-xs focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => salvaConfigWhatsAppPhoneId(whatsappPhoneId.trim())}
+                          className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-black text-xs uppercase cursor-pointer"
+                        >
+                          Salva
+                        </button>
+                      </div>
+                      <p className="text-[9.5px] text-slate-400 mt-1">
+                        Lo trovi nel pannello Meta Developers sotto <em>WhatsApp &gt; Configurazione API &gt; ID del numero di telefono</em>.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Destinatario: Telefono del Chiamante */}
+                <div>
+                  <label className="block text-[11px] font-bold text-emerald-200 uppercase mb-1">
+                    📱 Numero Destinatario (Chiamante / Segnalante sul posto):
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="tel"
+                      value={telefonoDestinatarioWhatsApp}
+                      onChange={(e) => setTelefonoDestinatarioWhatsApp(e.target.value)}
+                      placeholder="Es: 3471234567 (Numero del chiamante registrato su WhatsApp)"
+                      className="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-emerald-500/50 text-white text-xs font-mono focus:ring-2 focus:ring-emerald-400 focus:outline-none"
+                    />
+                    {(missione?.telefono || formTelefono) && (
                       <button
                         type="button"
-                        onClick={() => salvaConfigWhatsAppPhoneId(whatsappPhoneId.trim())}
-                        className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-black text-xs uppercase cursor-pointer"
+                        onClick={() => setTelefonoDestinatarioWhatsApp((missione?.telefono || formTelefono || '').trim())}
+                        className="px-2.5 py-2 rounded-lg bg-emerald-900/60 hover:bg-emerald-800 text-emerald-300 text-[10px] font-bold border border-emerald-500/30 whitespace-nowrap cursor-pointer"
+                        title="Reimposta con il telefono registrato sulla scheda chiamante"
                       >
-                        Salva
+                        Ripristina ({missione?.telefono || formTelefono})
                       </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Il destinatario combacia con il recapito del chiamante scritto dall'operatore. Il messaggio partirà dall'account WhatsApp Business <strong>{NUMERO_WHATSAPP_BUSINESS_MITTENTE}</strong>.
+                  </p>
+                </div>
+
+                {/* Feedback Esito Invio Cloud API */}
+                {whatsappEsito && (
+                  <div className={`p-2.5 rounded-xl text-xs flex items-center justify-between gap-2 ${
+                    whatsappEsito.tipo === 'successo'
+                      ? 'bg-emerald-900/90 border border-emerald-400 text-emerald-100'
+                      : 'bg-amber-950/90 border border-amber-500/50 text-amber-200'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      <span className="text-base">{whatsappEsito.tipo === 'successo' ? '✅' : '⚠️'}</span>
+                      <span className="font-semibold">{whatsappEsito.msg}</span>
                     </div>
-                    <p className="text-[9.5px] text-slate-400 mt-1">
-                      Lo trovi nel pannello Meta Developers sotto <em>WhatsApp &gt; Configurazione API &gt; ID del numero di telefono</em>.
-                    </p>
+                    {whatsappEsito.tipo === 'errore' && (
+                      <a
+                        href={`https://api.whatsapp.com/send?phone=${formattaTelefonoPerWhatsApp((telefonoDestinatarioWhatsApp || missione?.telefono || formTelefono || '').trim())}&text=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] uppercase shrink-0"
+                      >
+                        Usa Web Fallback
+                      </a>
+                    )}
                   </div>
+                )}
+
+                {/* Pulsanti di Invio WhatsApp */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={whatsappInvioInCorso}
+                    onClick={inviaWhatsAppCloudApi}
+                    className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50 active:scale-[0.99] transition-all cursor-pointer border border-emerald-400/40 disabled:opacity-50"
+                  >
+                    {whatsappInvioInCorso ? (
+                      <span className="animate-spin text-base">⏳</span>
+                    ) : (
+                      <span className="text-base">⚡</span>
+                    )}
+                    <span>
+                      {whatsappInvioInCorso ? 'TRASMISSIONE...' : 'INVIA DIRETTO (CLOUD API)'}
+                    </span>
+                  </button>
+
+                  <a
+                    href={(() => {
+                      const targetNum = (telefonoDestinatarioWhatsApp || missione?.telefono || formTelefono || '').trim();
+                      const numFormatted = targetNum ? formattaTelefonoPerWhatsApp(targetNum) : '';
+                      return numFormatted
+                        ? `https://api.whatsapp.com/send?phone=${numFormatted}&text=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`
+                        : `https://api.whatsapp.com/send?text=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`;
+                    })()}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => {
+                      const targetNum = (telefonoDestinatarioWhatsApp || missione?.telefono || formTelefono || '').trim();
+                      aggiungiNotifica(
+                        targetNum
+                          ? `📲 WhatsApp aperto per il destinatario (${targetNum}).`
+                          : '📲 WhatsApp aperto per la condivisione posizione live.',
+                        'centrale'
+                      );
+                    }}
+                    className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 font-bold text-xs uppercase flex items-center justify-center gap-2 border border-emerald-500/40 shadow active:scale-[0.99] transition-all cursor-pointer text-center"
+                  >
+                    <span className="text-base">💬</span>
+                    <span>APRI IN WHATSAPP WEB/APP</span>
+                  </a>
                 </div>
-              )}
+              </div>
 
-              {/* Destinatario: Telefono del Chiamante */}
-              <div>
-                <label className="block text-[11px] font-bold text-emerald-200 uppercase mb-1">
-                  📱 Numero Destinatario (Chiamante / Segnalante sul posto):
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="tel"
-                    value={telefonoDestinatarioWhatsApp}
-                    onChange={(e) => setTelefonoDestinatarioWhatsApp(e.target.value)}
-                    placeholder="Es: 3471234567 (Numero del chiamante registrato su WhatsApp)"
-                    className="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-emerald-500/50 text-white text-xs font-mono focus:ring-2 focus:ring-emerald-400 focus:outline-none"
-                  />
-                  {(missione?.telefono || formTelefono) && (
-                    <button
-                      type="button"
-                      onClick={() => setTelefonoDestinatarioWhatsApp((missione?.telefono || formTelefono || '').trim())}
-                      className="px-2.5 py-2 rounded-lg bg-emerald-900/60 hover:bg-emerald-800 text-emerald-300 text-[10px] font-bold border border-emerald-500/30 whitespace-nowrap cursor-pointer"
-                      title="Reimposta con il telefono registrato sulla scheda chiamante"
-                    >
-                      Ripristina ({missione?.telefono || formTelefono})
-                    </button>
-                  )}
+              {/* Anteprima Testo Ufficiale Trasmesso */}
+              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-1">
+                <div className="flex items-center justify-between text-[10px] uppercase font-bold text-slate-400">
+                  <span>Anteprima Messaggio Trasmesso:</span>
+                  <span className="text-amber-400 font-mono">1 Ora Massima</span>
                 </div>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Il destinatario combacia con il recapito del chiamante scritto dall'operatore. Il messaggio partirà dall'account WhatsApp Business <strong>{NUMERO_WHATSAPP_BUSINESS_MITTENTE}</strong>.
-                </p>
+                <pre className="text-xs font-sans text-slate-200 whitespace-pre-wrap break-words select-all font-medium bg-slate-900/80 p-2.5 rounded-lg border border-slate-800/80 leading-relaxed">
+                  {infoCondivisionePosizione?.testo}
+                </pre>
               </div>
 
-              {/* Feedback Esito Invio Cloud API */}
-              {whatsappEsito && (
-                <div className={`p-2.5 rounded-xl text-xs flex items-center justify-between gap-2 ${
-                  whatsappEsito.tipo === 'successo'
-                    ? 'bg-emerald-900/90 border border-emerald-400 text-emerald-100'
-                    : 'bg-amber-950/90 border border-amber-500/50 text-amber-200'
-                }`}>
-                  <div className="flex items-center gap-2">
-                    <span className="text-base">{whatsappEsito.tipo === 'successo' ? '✅' : '⚠️'}</span>
-                    <span className="font-semibold">{whatsappEsito.msg}</span>
-                  </div>
-                  {whatsappEsito.tipo === 'errore' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetNum = (telefonoDestinatarioWhatsApp || missione?.telefono || formTelefono || '').trim();
-                        const numFormatted = formattaTelefonoPerWhatsApp(targetNum);
-                        const url = `https://api.whatsapp.com/send?phone=${numFormatted}&text=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`;
-                        window.open(url, '_blank');
-                      }}
-                      className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] uppercase shrink-0"
-                    >
-                      Usa Web Fallback
-                    </button>
-                  )}
+              {/* Canali Alternativi di Condivisione Rapida (zero duplicati) */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                  Altri Canali di Trasmissione:
                 </div>
-              )}
 
-              {/* Pulsanti di Invio WhatsApp */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                {/* 1. INVIO DIRETTO META CLOUD API */}
-                <button
-                  type="button"
-                  disabled={whatsappInvioInCorso}
-                  onClick={inviaWhatsAppCloudApi}
-                  className="py-3 px-3 rounded-xl bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50 active:scale-[0.99] transition-all cursor-pointer border border-emerald-400/40 disabled:opacity-50"
-                >
-                  {whatsappInvioInCorso ? (
-                    <span className="animate-spin text-base">⏳</span>
-                  ) : (
-                    <span className="text-base">⚡</span>
-                  )}
-                  <span>
-                    {whatsappInvioInCorso ? 'TRASMISSIONE IN CORSO...' : 'INVIA DIRETTO (CLOUD API)'}
-                  </span>
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {/* 1. SMS NATIVO */}
+                  <a
+                    href={`sms:${(telefonoDestinatarioWhatsApp || missione?.telefono || formTelefono || '').trim()}?body=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`}
+                    onClick={() => aggiungiNotifica("📲 Posizione live pronta per l'invio tramite SMS.", "centrale")}
+                    className="py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 text-center cursor-pointer"
+                  >
+                    <span className="text-base">💬</span>
+                    <span>Invia via SMS</span>
+                  </a>
 
-                {/* 2. INVIO WEB / DESKTOP (FALLBACK 1-CLIC) */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetNum = (telefonoDestinatarioWhatsApp || missione?.telefono || formTelefono || '').trim();
-                    if (!targetNum) {
-                      aggiungiNotifica("⚠️ Inserisci il numero di telefono del chiamante per aprire WhatsApp!", "allarme");
-                      return;
-                    }
-                    const numFormatted = formattaTelefonoPerWhatsApp(targetNum);
-                    const url = `https://api.whatsapp.com/send?phone=${numFormatted}&text=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`;
-                    window.open(url, '_blank');
-                    aggiungiNotifica(`📲 WhatsApp aperto per il chiamante (${targetNum}) dal numero ${NUMERO_WHATSAPP_BUSINESS_MITTENTE}.`, "centrale");
-                  }}
-                  className="py-3 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 font-bold text-xs uppercase flex items-center justify-center gap-2 border border-emerald-500/40 shadow active:scale-[0.99] transition-all cursor-pointer"
-                >
-                  <span className="text-base">💬</span>
-                  <span>APRI IN WHATSAPP WEB/APP</span>
-                </button>
-              </div>
-            </div>
+                  {/* 2. TELEGRAM */}
+                  <a
+                    href={`https://t.me/share/url?url=${encodeURIComponent(infoCondivisionePosizione?.url || '')}&text=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => aggiungiNotifica("📲 Posizione live condivisa tramite Telegram.", "centrale")}
+                    className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg shadow-sky-900/30 transition-transform active:scale-95 text-center cursor-pointer"
+                  >
+                    <span className="text-base">✈️</span>
+                    <span>Telegram</span>
+                  </a>
 
-            {/* Anteprima Testo Ufficiale Trasmesso */}
-            <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-[10px] uppercase font-bold text-slate-400">
-                <span>Anteprima Messaggio Trasmesso:</span>
-                <span className="text-amber-400 font-mono">1 Ora Massima</span>
-              </div>
-              <pre className="text-xs font-sans text-slate-200 whitespace-pre-wrap select-all font-medium bg-slate-900/80 p-2.5 rounded-lg border border-slate-800/80 leading-relaxed">
-                {infoCondivisionePosizione?.testo}
-              </pre>
-            </div>
+                  {/* 3. EMAIL */}
+                  <a
+                    href={`mailto:?subject=${encodeURIComponent(`Posizione Live Croce Oro - ${infoCondivisionePosizione?.targetLabel || 'Mezzo/Personale'}`)}&body=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`}
+                    onClick={() => aggiungiNotifica("📧 Posizione live pronta per l'invio tramite Email.", "centrale")}
+                    className="py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 text-center cursor-pointer"
+                  >
+                    <span className="text-base">✉️</span>
+                    <span>Invia via Email</span>
+                  </a>
 
-            {/* Canali Alternativi di Condivisione Rapida */}
-            <div className="space-y-2">
-              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Altri Canali di Trasmissione:
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {/* 1. SMS NATIVO AL CHIAMANTE */}
-                <a
-                  href={`sms:${(telefonoDestinatarioWhatsApp || missione?.telefono || formTelefono || '')}?body=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`}
-                  onClick={() => aggiungiNotifica("📲 Posizione live inviata tramite SMS.", "centrale")}
-                  className="py-3 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 text-center cursor-pointer"
-                >
-                  <span className="text-base">✉️</span>
-                  <span>Invia via SMS</span>
-                </a>
-
-                {/* 2. TELEGRAM */}
-                <a
-                  href={`https://t.me/share/url?url=${encodeURIComponent(infoCondivisionePosizione?.url || '')}&text=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => aggiungiNotifica("📲 Posizione live inviata tramite Telegram.", "centrale")}
-                  className="py-3 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg shadow-sky-900/30 transition-transform active:scale-95 text-center cursor-pointer"
-                >
-                  <span className="text-base">✈️</span>
-                  <span>Telegram</span>
-                </a>
-
-                {/* 3. SMS NATIVO */}
-                <a
-                  href={`sms:${(missione?.telefono || formTelefono || '')}?body=${encodeURIComponent(infoCondivisionePosizione?.testo || '')}`}
-                  onClick={() => aggiungiNotifica("📲 Posizione live inviata tramite SMS.", "centrale")}
-                  className="py-3 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 text-center cursor-pointer"
-                >
-                  <span className="text-base">✉️</span>
-                  <span>Invia via SMS</span>
-                </a>
-
-                {/* 4. CONDIVIDI NATIVO (Qualsiasi App del Dispositivo) */}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (typeof navigator !== 'undefined') {
-                      if ('share' in navigator) {
-                        try {
-                          await (navigator as any).share({
-                            title: 'Posizione Mezzo Croce Oro Massa Carrara (1 Ora)',
-                            text: infoCondivisionePosizione?.testo,
-                            url: infoCondivisionePosizione?.url
-                          });
-                          aggiungiNotifica("📲 Posizione live condivisa via menu di sistema.", "centrale");
-                          return;
-                        } catch {}
+                  {/* 4. CONDIVIDI NATIVO (Qualsiasi App del Dispositivo) */}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (typeof navigator !== 'undefined') {
+                        if ('share' in navigator) {
+                          try {
+                            await (navigator as any).share({
+                              title: `Posizione Live Croce Oro - ${infoCondivisionePosizione?.targetLabel || 'Operativo'}`,
+                              text: infoCondivisionePosizione?.testo,
+                              url: infoCondivisionePosizione?.url
+                            });
+                            aggiungiNotifica("📲 Posizione live condivisa via menu di sistema.", "centrale");
+                            return;
+                          } catch {}
+                        }
+                        if (navigator.clipboard) {
+                          navigator.clipboard.writeText(infoCondivisionePosizione?.testo || '');
+                          aggiungiNotifica("📋 Testo e coordinate copiate negli appunti.", "centrale");
+                        }
                       }
+                    }}
+                    className="py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 text-center cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4 text-white" />
+                    <span>Menu Condivisione</span>
+                  </button>
+                </div>
+
+                {/* 5. COPIA LINK & TESTO + GOOGLE MAPS */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
                       if (navigator.clipboard) {
                         navigator.clipboard.writeText(infoCondivisionePosizione?.testo || '');
-                        aggiungiNotifica("📋 Testo e coordinate copiate negli appunti.", "centrale");
+                        aggiungiNotifica("📋 Testo e link di localizzazione copiati negli appunti!", "centrale");
                       }
-                    }
-                  }}
-                  className="py-3 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 text-center cursor-pointer"
-                >
-                  <Share2 className="w-4 h-4 text-white" />
-                  <span>Menu Condivisione</span>
-                </button>
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Copy className="w-4 h-4 text-amber-400" />
+                    <span>Copia Testo Rapido</span>
+                  </button>
+                  {infoCondivisionePosizione?.googleMapsUrl && (
+                    <a
+                      href={infoCondivisionePosizione.googleMapsUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer text-center"
+                    >
+                      <span>🗺️</span>
+                      <span>Apri su Google Maps</span>
+                    </a>
+                  )}
+                </div>
               </div>
-
-              {/* 5. COPIA LINK & TESTO */}
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(infoCondivisionePosizione?.testo || '');
-                  aggiungiNotifica("📋 Testo e link di localizzazione copiati negli appunti!", "centrale");
-                }}
-                className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all mt-1 cursor-pointer"
-              >
-                <Copy className="w-4 h-4 text-amber-400" />
-                <span>Copia Testo per Incolla Rapido</span>
-              </button>
             </div>
 
-            <div className="flex justify-end pt-2 border-t border-slate-800">
+            {/* Footer fisso sempre visibile */}
+            <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-t border-slate-800 bg-slate-900/95 shrink-0">
+              <span className="text-[11px] text-slate-400">
+                Link live attivo per 60 minuti dalla generazione
+              </span>
               <button
                 type="button"
                 onClick={() => setModalCondividiPosizioneAperta(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-slate-700 transition-colors cursor-pointer"
               >
                 Chiudi
               </button>
             </div>
-
           </div>
         </div>
       )}

@@ -27,9 +27,11 @@ import {
   FileCheck2,
   RefreshCw,
   Navigation,
-  Map as MapIcon
+  Map as MapIcon,
+  Receipt,
+  Link2
 } from 'lucide-react';
-import { ContattoEsterno, TipoContattoEsterno, IndirizzoCollezionato } from '../../types/adminTypes';
+import { ContattoEsterno, TipoContattoEsterno, IndirizzoCollezionato, NotaDiDebito, RicevutaContabile } from '../../types/adminTypes';
 import { inviaNotificaModificaAdmin } from '../../utils/notificaModificaAdmin';
 import { MappaIndirizzoCollezionato } from './MappaIndirizzoCollezionato';
 import { formatISODateItaly } from '../../utils/italianTime';
@@ -45,6 +47,8 @@ interface SezioneContattiProps {
   googleMapsApiKey?: string;
   mapsQuotaExceeded?: boolean;
   serviziArchivio?: any[];
+  noteDiDebito?: NotaDiDebito[];
+  ricevuteContabilita?: RicevutaContabile[];
   operatoreCorrente?: string;
   isAdmin?: boolean;
   isTesoriere?: boolean;
@@ -54,6 +58,45 @@ interface SezioneContattiProps {
   onApriNumeriUtili?: () => void;
 }
 
+interface DocumentoCollegatoContatto {
+  id: string;
+  tipo: 'nota_debito' | 'ricevuta_donazione' | 'ricevuta';
+  etichettaTipo: string;
+  numero: string;
+  dataEmissione: string;
+  importo: number;
+  stato: string;
+  metodoPagamento?: string;
+  causale?: string;
+  codiceServizio?: string;
+  servizioCollegato?: {
+    codice: string;
+    data?: string;
+    mezzo?: string;
+    ambito?: string;
+    indirizzo?: string;
+  };
+}
+
+const normalizeContactText = (val?: string): string =>
+  (val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+const normalizeFiscalId = (val?: string): string => {
+  const cleaned = (val || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!cleaned || cleaned.length < 6) return '';
+  if (cleaned === 'ND' || cleaned === 'NONSPECIFICATO' || cleaned === 'NONINDICATO' || cleaned === 'PRIVATO') return '';
+  return cleaned;
+};
+
+const formatDataBreve = (iso?: string): string => {
+  if (!iso) return '-';
+  if (/^\d{4}-\d{2}-\d{2}/.test(iso)) {
+    const [y, m, d] = iso.slice(0, 10).split('-');
+    return `${d}/${m}/${y}`;
+  }
+  return iso;
+};
+
 export const SezioneContatti: React.FC<SezioneContattiProps> = ({
   contatti,
   onAggiornaContatti,
@@ -62,6 +105,8 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
   googleMapsApiKey = '',
   mapsQuotaExceeded = false,
   serviziArchivio = [],
+  noteDiDebito = [],
+  ricevuteContabilita = [],
   operatoreCorrente = 'Amministratore',
   isAdmin = true,
   isTesoriere = false,
@@ -94,11 +139,13 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
   // Modale Indirizzo Collezionato & Mappa Pin
   const [modaleIndirizzoAperta, setModaleIndirizzoAperta] = useState(false);
   const [indirizzoInModifica, setIndirizzoInModifica] = useState<IndirizzoCollezionato | null>(null);
+  const [indirizzoDaEliminare, setIndirizzoDaEliminare] = useState<IndirizzoCollezionato | null>(null);
 
   // Modale Nuovo / Modifica Contatto
   const [modaleAperta, setModaleAperta] = useState(false);
   const [contattoInModifica, setContattoInModifica] = useState<ContattoEsterno | null>(null);
   const [contattoDaEliminare, setContattoDaEliminare] = useState<ContattoEsterno | null>(null);
+  const [servizioDettaglioAperto, setServizioDettaglioAperto] = useState<{ codice: string; data?: string; mezzo?: string; ambito?: string; indirizzo?: string; chiamante?: string; destinazione?: string; kmTotali?: number } | null>(null);
 
   // Campi Form Anagrafica
   const [formTipo, setFormTipo] = useState<TipoContattoEsterno>('fornitore');
@@ -159,12 +206,180 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
     );
   }
 
-  // Filtraggio contatti
+  // Indice rapido servizi archivio per collegamento da codice servizio
+  const mappaServiziByCodice = useMemo(() => {
+    const map = new Map<string, any>();
+    (serviziArchivio || []).forEach((s) => {
+      const code = (s?.codice || '').trim().toUpperCase();
+      if (code) map.set(code, s);
+    });
+    return map;
+  }, [serviziArchivio]);
+
+  // Unione anagrafiche manuali + destinatari di Note di Debito e Ricevute di Donazioni (anche già emesse)
+  const { tuttiContatti, autoDerivedIds } = useMemo(() => {
+    const lista: ContattoEsterno[] = [...(contatti || [])];
+    const derivedIds = new Set<string>();
+
+    const trovaEsistente = (nome: string, cfPiva?: string, email?: string) => {
+      const nName = normalizeContactText(nome);
+      const nCf = normalizeFiscalId(cfPiva);
+      const nMail = normalizeContactText(email);
+      return lista.find((c) => {
+        const cCf = normalizeFiscalId(c.partitaIvaCodiceFiscale);
+        if (nCf && cCf && nCf === cCf) return true;
+        const cName = normalizeContactText(c.ragioneSociale);
+        if (nName && cName && nName === cName) return true;
+        if (nMail && nMail.includes('@') && normalizeContactText(c.email) === nMail) return true;
+        return false;
+      });
+    };
+
+    // 1. Destinatari Note di Debito (anche già emesse)
+    (noteDiDebito || []).forEach((nota) => {
+      const nome = (nota.debitoreIntestatario || '').trim();
+      if (!nome) return;
+      if (trovaEsistente(nome, nota.partitaIvaCodiceFiscale, nota.emailDestinatario)) return;
+      const autoId = `auto-nd-${nota.id}`;
+      derivedIds.add(autoId);
+      lista.push({
+        id: autoId,
+        tipo: 'cliente_ente',
+        ragioneSociale: nome,
+        partitaIvaCodiceFiscale: (nota.partitaIvaCodiceFiscale || '').trim().toUpperCase() || 'Non specificato',
+        indirizzo: (nota.indirizzoDebitore || '').trim() || 'Indirizzo da completare',
+        citta: '',
+        cap: '',
+        provincia: '',
+        telefono: (nota.telefonoDebitore || '').trim(),
+        email: (nota.emailDestinatario || '').trim(),
+        pec: (nota.pecDestinatario || '').trim() || undefined,
+        note: `Anagrafica inclusa automaticamente da Nota di Debito n. ${nota.numeroProgressivo} del ${formatDataBreve(nota.dataEmissione)}.`,
+        dataCreazione: nota.dataEmissione || formatISODateItaly()
+      });
+    });
+
+    // 2. Destinatari Ricevute Contabili & Donazioni (anche già emesse)
+    (ricevuteContabilita || []).forEach((ric) => {
+      const nome = (ric.intestatario || '').trim();
+      if (!nome) return;
+      if (trovaEsistente(nome, ric.codiceFiscalePartitaIva, ric.emailDestinatario)) return;
+      const isDonazione = (ric.tipologia || '').toLowerCase().includes('donazione');
+      const autoId = `auto-ric-${ric.id}`;
+      derivedIds.add(autoId);
+      lista.push({
+        id: autoId,
+        tipo: isDonazione ? 'donatore' : 'cliente_ente',
+        ragioneSociale: nome,
+        partitaIvaCodiceFiscale: (ric.codiceFiscalePartitaIva || '').trim().toUpperCase() || 'Non specificato',
+        indirizzo: (ric.indirizzoIntestatario || '').trim() || 'Indirizzo da completare',
+        citta: '',
+        cap: '',
+        provincia: '',
+        telefono: (ric.telefonoIntestatario || '').trim(),
+        email: (ric.emailDestinatario || '').trim(),
+        pec: (ric.pecDestinatario || '').trim() || undefined,
+        note: `Anagrafica inclusa automaticamente da ${ric.tipologia} n. ${ric.numeroProgressivo} del ${formatDataBreve(ric.dataEmissione)}.`,
+        donazioneOrigineIntervento: isDonazione
+          ? {
+              codiceServizio: ric.codiceServizioRiferimento?.trim() || undefined,
+              dataIntervento: ric.dataEmissione || formatISODateItaly(),
+              importo: Number(ric.importoTotale) || 0,
+              metodoPagamento: ric.metodoPagamento || 'Contanti',
+              note: `Ricevuta n. ${ric.numeroProgressivo}${ric.causale ? ` — ${ric.causale}` : ''}`
+            }
+          : undefined,
+        dataCreazione: ric.dataEmissione || formatISODateItaly()
+      });
+    });
+
+    return { tuttiContatti: lista, autoDerivedIds: derivedIds };
+  }, [contatti, noteDiDebito, ricevuteContabilita]);
+
+  // Associazione Note di Debito e Ricevute di Donazioni (anche già emesse) + servizio collegato per ogni scheda anagrafica
+  const documentiPerContatto = useMemo(() => {
+    const result = new Map<string, DocumentoCollegatoContatto[]>();
+
+    const buildServizioInfo = (codiceServ?: string) => {
+      const code = (codiceServ || '').trim();
+      if (!code) return undefined;
+      const s = mappaServiziByCodice.get(code.toUpperCase());
+      if (!s) return { codice: code };
+      return {
+        codice: s.codice || code,
+        data: s.data,
+        mezzo: s.mezzo,
+        ambito: s.ambito,
+        indirizzo: s.indirizzoIntervento || s.indirizzo
+      };
+    };
+
+    tuttiContatti.forEach((c) => {
+      const cName = normalizeContactText(c.ragioneSociale);
+      const cCf = normalizeFiscalId(c.partitaIvaCodiceFiscale);
+      const cMail = normalizeContactText(c.email);
+      const docs: DocumentoCollegatoContatto[] = [];
+
+      const matchPersona = (nome?: string, cfPiva?: string, email?: string) => {
+        const dCf = normalizeFiscalId(cfPiva);
+        if (cCf && dCf && cCf === dCf) return true;
+        const dName = normalizeContactText(nome);
+        if (cName && dName && (cName === dName || (cName.length >= 5 && dName.includes(cName)) || (dName.length >= 5 && cName.includes(dName)))) return true;
+        const dMail = normalizeContactText(email);
+        if (cMail && cMail.includes('@') && dMail && cMail === dMail) return true;
+        return false;
+      };
+
+      (noteDiDebito || []).forEach((nota) => {
+        if (matchPersona(nota.debitoreIntestatario, nota.partitaIvaCodiceFiscale, nota.emailDestinatario)) {
+          docs.push({
+            id: `nd-${nota.id}`,
+            tipo: 'nota_debito',
+            etichettaTipo: 'Nota di Debito',
+            numero: nota.numeroProgressivo || nota.id,
+            dataEmissione: nota.dataEmissione || '',
+            importo: Number(nota.importoTotale) || 0,
+            stato: nota.stato || 'Emessa',
+            causale: nota.causale,
+            codiceServizio: nota.codiceServizioRiferimento?.trim() || undefined,
+            servizioCollegato: buildServizioInfo(nota.codiceServizioRiferimento)
+          });
+        }
+      });
+
+      (ricevuteContabilita || []).forEach((ric) => {
+        if (matchPersona(ric.intestatario, ric.codiceFiscalePartitaIva, ric.emailDestinatario)) {
+          const isDonazione = (ric.tipologia || '').toLowerCase().includes('donazione');
+          docs.push({
+            id: `ric-${ric.id}`,
+            tipo: isDonazione ? 'ricevuta_donazione' : 'ricevuta',
+            etichettaTipo: isDonazione ? 'Ricevuta Donazione' : (ric.tipologia || 'Ricevuta'),
+            numero: ric.numeroProgressivo || ric.id,
+            dataEmissione: ric.dataEmissione || '',
+            importo: Number(ric.importoTotale) || 0,
+            stato: ric.stato || 'Emessa',
+            metodoPagamento: ric.metodoPagamento,
+            causale: ric.causale,
+            codiceServizio: ric.codiceServizioRiferimento?.trim() || undefined,
+            servizioCollegato: buildServizioInfo(ric.codiceServizioRiferimento)
+          });
+        }
+      });
+
+      docs.sort((a, b) => (b.dataEmissione || '').localeCompare(a.dataEmissione || ''));
+      result.set(c.id, docs);
+    });
+
+    return result;
+  }, [tuttiContatti, noteDiDebito, ricevuteContabilita, mappaServiziByCodice]);
+
+  // Filtraggio contatti (include ricerca su numero nota di debito / ricevuta e codice servizio collegato)
   const contattiFiltrati = useMemo(() => {
-    return contatti.filter((c) => {
+    return tuttiContatti.filter((c) => {
       if (!canShowSubtab(c.tipo)) return false;
       const matchTipo = filtroTipo === 'tutti' || c.tipo === filtroTipo;
       const query = ricerca.toLowerCase().trim();
+      const docs = documentiPerContatto.get(c.id) || [];
       const matchQuery =
         !query ||
         c.ragioneSociale.toLowerCase().includes(query) ||
@@ -175,11 +390,17 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
         c.telefono.includes(query) ||
         c.email.toLowerCase().includes(query) ||
         (c.donazioneOrigineIntervento?.codiceServizio &&
-          c.donazioneOrigineIntervento.codiceServizio.toLowerCase().includes(query));
+          c.donazioneOrigineIntervento.codiceServizio.toLowerCase().includes(query)) ||
+        docs.some(
+          (d) =>
+            d.numero.toLowerCase().includes(query) ||
+            (d.codiceServizio && d.codiceServizio.toLowerCase().includes(query)) ||
+            (d.causale && d.causale.toLowerCase().includes(query))
+        );
 
       return matchTipo && matchQuery;
     });
-  }, [contatti, filtroTipo, ricerca]);
+  }, [tuttiContatti, documentiPerContatto, filtroTipo, ricerca]);
 
   // Filtraggio Indirizzi Collezionati
   const indirizziFiltrati = useMemo(() => {
@@ -221,9 +442,15 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
 
   const handleEliminaIndirizzoCollezionato = (item: IndirizzoCollezionato) => {
     if (!onAggiornaIndirizziCollezionati) return;
-    if (!confirm(`Eliminare l'indirizzo collezionato "${item.nome ? `${item.nome} — ` : ''}${item.indirizzo}"?`)) {
+    setIndirizzoDaEliminare(item);
+  };
+
+  const confermaEliminaIndirizzoCollezionato = () => {
+    if (!onAggiornaIndirizziCollezionati || !indirizzoDaEliminare) {
+      setIndirizzoDaEliminare(null);
       return;
     }
+    const item = indirizzoDaEliminare;
     const rimasti = indirizziCollezionati.filter((i) => i.id !== item.id);
     onAggiornaIndirizziCollezionati(rimasti);
     if (!isAdmin) {
@@ -235,6 +462,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
       );
     }
     mostraAvviso(`Indirizzo "${item.nome || item.indirizzo}" eliminato.`);
+    setIndirizzoDaEliminare(null);
   };
 
   const importaIndirizziDaServizi = () => {
@@ -288,13 +516,13 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
     }
   };
 
-  // Conteggi per categoria
+  // Conteggi per categoria (inclusi destinatari da Note di Debito e Ricevute)
   const conteggi = {
-    tutti: contatti.length,
-    fornitore: contatti.filter((c) => c.tipo === 'fornitore').length,
-    officina: contatti.filter((c) => c.tipo === 'officina').length,
-    cliente_ente: contatti.filter((c) => c.tipo === 'cliente_ente').length,
-    donatore: contatti.filter((c) => c.tipo === 'donatore').length,
+    tutti: tuttiContatti.length,
+    fornitore: tuttiContatti.filter((c) => c.tipo === 'fornitore').length,
+    officina: tuttiContatti.filter((c) => c.tipo === 'officina').length,
+    cliente_ente: tuttiContatti.filter((c) => c.tipo === 'cliente_ente').length,
+    donatore: tuttiContatti.filter((c) => c.tipo === 'donatore').length,
     indirizzi_collezionati: indirizziCollezionati.length
   };
 
@@ -380,7 +608,11 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
       note: formDonazNote.trim() || undefined
     } : undefined;
 
-    if (contattoInModifica) {
+    const esisteGiaInRubrica = contattoInModifica
+      ? contatti.some((c) => c.id === contattoInModifica.id)
+      : false;
+
+    if (contattoInModifica && esisteGiaInRubrica) {
       const aggiornati = contatti.map((c) => {
         if (c.id === contattoInModifica.id) {
           return {
@@ -651,14 +883,14 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                 Macrocategoria 10 • Riservata Amministratore
               </span>
               <span className="text-[10px] font-mono text-slate-400">
-                Totale: {contatti.length} anagrafiche
+                Totale: {tuttiContatti.length} anagrafiche
               </span>
             </div>
             <h2 className="text-lg sm:text-2xl font-black text-white uppercase tracking-wider mt-0.5">
               {titoloDbContatti}
             </h2>
             <p className="text-xs text-slate-300 leading-snug">
-              Anagrafiche complete fornitori DPI e ricambi, officine manutenzioni, debitori note di debito, donatori da interventi e indirizzi collezionati con mappa GPS.
+              Anagrafiche complete fornitori DPI e ricambi, officine manutenzioni, destinatari note di debito e ricevute di donazioni (con elenco documenti emessi e servizi collegati) e indirizzi collezionati con mappa GPS.
             </p>
           </div>
         </div>
@@ -843,7 +1075,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
               placeholder={
                 filtroTipo === 'indirizzi_collezionati'
                   ? 'Cerca nome assegnato, indirizzo o note...'
-                  : 'Cerca nome, P.IVA, CF, comune...'
+                  : 'Cerca nome, P.IVA, CF, comune, n. nota debito / ricevuta o codice servizio...'
               }
               className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-400"
             />
@@ -1026,6 +1258,8 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {contattiFiltrati.map((c) => {
+            const isAutoDoc = autoDerivedIds.has(c.id);
+            const docsContatto = documentiPerContatto.get(c.id) || [];
             return (
               <div
                 key={c.id}
@@ -1034,17 +1268,27 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                 <div className="space-y-2.5">
                   {/* Riga Tipologia & Azioni */}
                   <div className="flex items-center justify-between gap-2">
-                    {getBadgeTipo(c.tipo)}
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {getBadgeTipo(c.tipo)}
+                      {isAutoDoc && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 text-[9px] font-bold uppercase"
+                          title="Anagrafica inclusa automaticamente dai documenti contabili emessi; clicca Modifica per salvarla e completarla in rubrica."
+                        >
+                          Da Documenti
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => apriModificaContatto(c)}
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                        title="Modifica Anagrafica"
+                        title={isAutoDoc ? 'Completa e salva in rubrica' : 'Modifica Anagrafica'}
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
-                      {canDeleteAnagrafiche && (
+                      {canDeleteAnagrafiche && !isAutoDoc && (
                         <button
                           type="button"
                           onClick={() => handleEliminaContatto(c)}
@@ -1149,6 +1393,104 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                     </div>
                   )}
 
+                  {/* ELENCO NOTE DI DEBITO E RICEVUTE DI DONAZIONI COLLEGATE (ANCHE GIÀ EMESSE) */}
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-indigo-500/30 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wide text-indigo-300 flex items-center gap-1.5">
+                        <Receipt className="w-3.5 h-3.5 text-indigo-400" />
+                        <span>Note di Debito &amp; Ricevute ({docsContatto.length})</span>
+                      </span>
+                      {docsContatto.length > 0 && (
+                        <span className="text-[10px] font-mono font-bold text-emerald-300">
+                          Tot. € {docsContatto.reduce((acc, d) => acc + (d.importo || 0), 0).toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+
+                    {docsContatto.length === 0 ? (
+                      <div className="text-[10.5px] text-slate-500 italic">
+                        Nessuna nota di debito o ricevuta di donazione emessa per questa anagrafica.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                        {docsContatto.map((doc) => {
+                          const srvMatch = doc.codiceServizio
+                            ? mappaServiziByCodice.get(doc.codiceServizio.toUpperCase())
+                            : undefined;
+                          return (
+                            <div
+                              key={doc.id}
+                              className={`p-2 rounded-lg border text-[10.5px] space-y-1 ${
+                                doc.tipo === 'nota_debito'
+                                  ? 'bg-purple-950/30 border-purple-500/35'
+                                  : 'bg-emerald-950/30 border-emerald-500/35'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                                <span
+                                  className={`font-black uppercase text-[9.5px] px-1.5 py-0.5 rounded ${
+                                    doc.tipo === 'nota_debito'
+                                      ? 'bg-purple-500/20 text-purple-200'
+                                      : 'bg-emerald-500/20 text-emerald-200'
+                                  }`}
+                                >
+                                  {doc.etichettaTipo}
+                                </span>
+                                <span className="font-mono font-bold text-white">
+                                  N. {doc.numero}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300 font-mono">
+                                <span className="flex items-center gap-1">
+                                  <Calendar className="w-3 h-3 text-slate-400" />
+                                  Emessa: {formatDataBreve(doc.dataEmissione)}
+                                </span>
+                                <span className="font-bold text-amber-300">
+                                  € {doc.importo.toFixed(2)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-1.5 text-[9.5px] text-slate-400">
+                                <span>Stato: <strong className="text-slate-200">{doc.stato}</strong></span>
+                                {doc.metodoPagamento && (
+                                  <span className="truncate max-w-[130px]">{doc.metodoPagamento}</span>
+                                )}
+                              </div>
+                              {doc.codiceServizio && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setServizioDettaglioAperto({
+                                      codice: srvMatch?.codice || doc.codiceServizio!,
+                                      data: srvMatch?.data,
+                                      mezzo: srvMatch?.mezzo,
+                                      ambito: srvMatch?.ambito,
+                                      indirizzo: srvMatch?.indirizzoIntervento || srvMatch?.indirizzo,
+                                      chiamante: srvMatch?.chiamante,
+                                      destinazione: srvMatch?.destinazione,
+                                      kmTotali: srvMatch?.kmTotali
+                                    })
+                                  }
+                                  className="w-full mt-1 px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[10px] font-mono font-bold flex items-center justify-between gap-1 transition-colors cursor-pointer text-left"
+                                  title="Visualizza riepilogo del servizio collegato"
+                                >
+                                  <span className="flex items-center gap-1 truncate">
+                                    <Link2 className="w-3 h-3 text-amber-400 shrink-0" />
+                                    <span className="truncate">Servizio: {doc.codiceServizio}</span>
+                                  </span>
+                                  {doc.servizioCollegato?.mezzo && (
+                                    <span className="text-[9.5px] text-amber-300 shrink-0">
+                                      {doc.servizioCollegato.mezzo}
+                                    </span>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Note generali se presenti */}
                   {c.note && !c.donazioneOrigineIntervento && (
                     <div className="text-[11px] text-slate-400 italic line-clamp-2">
@@ -1158,7 +1500,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                 </div>
 
                 <div className="text-[9px] text-slate-500 font-mono pt-2 border-t border-slate-800/80 flex items-center justify-between">
-                  <span>Registrato il {c.dataCreazione}</span>
+                  <span>{isAutoDoc ? `Emesso dal ${formatDataBreve(c.dataCreazione)}` : `Registrato il ${c.dataCreazione}`}</span>
                   <span className="uppercase text-indigo-400">Croce Oro</span>
                 </div>
               </div>
@@ -1592,6 +1934,125 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                 className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase cursor-pointer"
               >
                 Elimina Definitivamente
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modale Conferma Eliminazione Indirizzo Collezionato */}
+      {indirizzoDaEliminare && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-slate-900 border border-red-500/40 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-black text-white uppercase tracking-wide">
+                  Elimina Indirizzo Collezionato
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Eliminare l&apos;indirizzo{' '}
+                  <strong className="text-white">
+                    &quot;{indirizzoDaEliminare.nome ? `${indirizzoDaEliminare.nome} — ` : ''}{indirizzoDaEliminare.indirizzo}&quot;
+                  </strong>?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIndirizzoDaEliminare(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={confermaEliminaIndirizzoCollezionato}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase cursor-pointer"
+              >
+                Elimina Indirizzo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modale Riepilogo Servizio Collegato a Nota di Debito / Ricevuta */}
+      {servizioDettaglioAperto && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-slate-900 border border-amber-500/50 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-amber-400" />
+                <h3 className="text-sm font-black text-white uppercase">
+                  Servizio Collegato
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setServizioDettaglioAperto(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-xs text-slate-200">
+              <div className="flex justify-between gap-2 py-1 border-b border-slate-800/70">
+                <span className="text-slate-400">Codice Missione:</span>
+                <strong className="font-mono text-amber-300">{servizioDettaglioAperto.codice}</strong>
+              </div>
+              {servizioDettaglioAperto.data && (
+                <div className="flex justify-between gap-2 py-1 border-b border-slate-800/70">
+                  <span className="text-slate-400">Data / Ora:</span>
+                  <strong className="font-mono">{servizioDettaglioAperto.data}</strong>
+                </div>
+              )}
+              {servizioDettaglioAperto.mezzo && (
+                <div className="flex justify-between gap-2 py-1 border-b border-slate-800/70">
+                  <span className="text-slate-400">Mezzo:</span>
+                  <strong className="font-mono text-emerald-300">{servizioDettaglioAperto.mezzo}</strong>
+                </div>
+              )}
+              {servizioDettaglioAperto.ambito && (
+                <div className="flex justify-between gap-2 py-1 border-b border-slate-800/70">
+                  <span className="text-slate-400">Ambito:</span>
+                  <strong>{servizioDettaglioAperto.ambito}</strong>
+                </div>
+              )}
+              {servizioDettaglioAperto.indirizzo && (
+                <div className="py-1 border-b border-slate-800/70">
+                  <span className="text-slate-400 block mb-0.5">Indirizzo Intervento:</span>
+                  <strong className="text-white">{servizioDettaglioAperto.indirizzo}</strong>
+                </div>
+              )}
+              {servizioDettaglioAperto.destinazione && (
+                <div className="py-1 border-b border-slate-800/70">
+                  <span className="text-slate-400 block mb-0.5">Destinazione:</span>
+                  <strong className="text-white">{servizioDettaglioAperto.destinazione}</strong>
+                </div>
+              )}
+              {typeof servizioDettaglioAperto.kmTotali === 'number' && servizioDettaglioAperto.kmTotali > 0 && (
+                <div className="flex justify-between gap-2 py-1">
+                  <span className="text-slate-400">KM Percorsi:</span>
+                  <strong className="font-mono text-cyan-300">{servizioDettaglioAperto.kmTotali} KM</strong>
+                </div>
+              )}
+              {!servizioDettaglioAperto.data && !servizioDettaglioAperto.mezzo && (
+                <p className="text-[11px] text-slate-400 italic pt-1">
+                  Riferimento registrato sul documento contabile; il foglio di viaggio non è presente nell&apos;archivio locale corrente.
+                </p>
+              )}
+            </div>
+            <div className="flex justify-end pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setServizioDettaglioAperto(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs cursor-pointer"
+              >
+                Chiudi
               </button>
             </div>
           </div>

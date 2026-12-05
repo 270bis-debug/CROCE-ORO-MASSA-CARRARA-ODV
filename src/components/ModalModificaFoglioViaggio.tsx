@@ -16,13 +16,15 @@ import {
   CreditCard,
   FileText,
   Lock,
-  RotateCcw
+  RotateCcw,
+  Landmark
 } from 'lucide-react';
 import { TIPOLOGIE_SERVIZIO_ISTITUTO, TIPOLOGIE_PROTEZIONE_CIVILE } from '../data/tipologieServizio';
 import { isServizioVeterinario } from '../utils/pdfGenerator';
 import { formatTimeItaly, getCurrentYearItaly } from '../utils/italianTime';
 import { useMetodiPagamentoCustom, formattaEtichettaMetodoPagamento } from '../utils/metodiPagamentoStore';
 import { useListaAnimali } from '../utils/animaliStore';
+import { getDatiCartaIntestata } from '../utils/cartaIntestataStore';
 
 export interface OperativeTimes {
   partenza?: string;
@@ -117,6 +119,16 @@ interface ModalModificaFoglioViaggioProps {
   operatoreLoggatoId?: string;
   isAdminCentrale: boolean;
   flottaMezzi?: string[];
+  sedi?: Array<{
+    id?: string;
+    nome?: string;
+    isSedeLegale?: boolean;
+    bancaAppoggio?: string;
+    ibanBanca?: string;
+    bancaPoste?: string;
+    ibanPoste?: string;
+    ccPostale?: string;
+  }>;
   onClose: () => void;
   onSave: (itemAggiornato: ModificaFoglioViaggioItem) => void;
 }
@@ -155,6 +167,7 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
   operatoreLoggatoId,
   isAdminCentrale,
   flottaMezzi = FLOTTA_DEFAULT,
+  sedi = [],
   onClose,
   onSave
 }) => {
@@ -257,22 +270,40 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
 
   const metodiPagamentoCustom = useMetodiPagamentoCustom();
   const metodiDonazioneCustom = React.useMemo(
-    () => metodiPagamentoCustom.filter((m) => m.attivo && (m.tipo === 'entrambi' || m.tipo === 'donazioni')),
+    () => metodiPagamentoCustom.filter((m) => m.attivo),
     [metodiPagamentoCustom]
   );
+
+  // Coordinate Bancarie & Postali ufficiali dalla macrocategoria Contabilità / Carta Intestata
+  const infoCartaIntestata = getDatiCartaIntestata();
+  const sedeRiferimento = React.useMemo(
+    () => (sedi || []).find((s) => s.isSedeLegale) || (sedi || [])[0],
+    [sedi]
+  );
+  const bancaCreditAgricole = sedeRiferimento?.bancaAppoggio || infoCartaIntestata.bancaAppoggio || 'Credit Agricole';
+  const ibanCreditAgricole = sedeRiferimento?.ibanBanca || infoCartaIntestata.ibanBanca || 'IT79M0623024500000046980317';
+  const bancaPoste = sedeRiferimento?.bancaPoste || infoCartaIntestata.bancaPoste || 'POSTE ITALIANE';
+  const ibanPoste = sedeRiferimento?.ibanPoste || infoCartaIntestata.ibanPoste || 'IT40P0760113600001007035676';
+  const ccPostale = sedeRiferimento?.ccPostale || infoCartaIntestata.ccPostale || '00001007035676';
+
+  const metodoBonificoBancarioVal = `Bonifico Bancario - ${bancaCreditAgricole} (IBAN: ${ibanCreditAgricole})`;
+  const metodoBonificoPostaleVal = `Bonifico / C/C Postale - ${bancaPoste} (IBAN: ${ibanPoste} / C/C ${ccPostale})`;
 
   const donazioneInit = destInfo?.donazione || {};
   const [donazioneRicevuta, setDonazioneRicevuta] = useState(Boolean(donazioneInit.ricevuta || (donazioneInit.somma && donazioneInit.somma > 0)));
   const [donazioneSomma, setDonazioneSomma] = useState<number>(Number(donazioneInit.somma) || 0);
   const [donazioneMetodo, setDonazioneMetodo] = useState<string>(donazioneInit.metodo || '');
+  const [donazioneDonatore, setDonazioneDonatore] = useState<string>(donazioneInit.donatore || '');
+  const [donazioneNote, setDonazioneNote] = useState<string>(donazioneInit.note || '');
+  const [erroreValidazione, setErroreValidazione] = useState<string | null>(null);
 
   // 7. MANOVRE EFFETTUATE / PATOLOGIE (Volontario)
   const [manovreEffettuatePatologie, setManovreEffettuatePatologie] = useState(
     item.manovreEffettuatePatologie || destInfo?.manovreEffettuatePatologie || ''
   );
 
-  // Tab di navigazione interna per una compilazione ordinata ed efficace
-  const [sezioneAttiva, setSezioneAttiva] = useState<'centrale' | 'animale' | 'volontario' | 'tempi_km' | 'note_manovre'>('centrale');
+  // Tab di navigazione interna per una compilazione ordinata ed efficace (6 sezioni)
+  const [sezioneAttiva, setSezioneAttiva] = useState<'centrale' | 'animale' | 'volontario' | 'tempi_km' | 'note_manovre' | 'donazioni'>('centrale');
 
   // Verifica se la missione è a carattere veterinario o se è istituto / protezione civile
   const isVetMissione = isServizioVeterinario({ ambito, codice, sottoAmbitoVet, testoCompleto: item.testoCompleto });
@@ -282,12 +313,13 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
 
   const handleSalva = () => {
     if (!puoModificare) return;
+    setErroreValidazione(null);
 
-    // Se è presente un importo di donazione, la dichiarazione di Contanti o POS è strettamente obbligatoria
+    // Se è presente un importo di donazione, la scelta del metodo è obbligatoria
     if ((donazioneRicevuta || donazioneSomma > 0) && donazioneSomma > 0) {
       if (!donazioneMetodo) {
-        alert(`Hai inserito una donazione di € ${donazioneSomma}: devi dichiarare obbligatoriamente se la donazione è stata effettuata in Contanti o con il POS spuntando la relativa casella!`);
-        setSezioneAttiva('volontario');
+        setErroreValidazione(`Hai inserito una donazione di € ${donazioneSomma}: seleziona obbligatoriamente il metodo di pagamento nella sezione "6. Donazioni & Offerte"!`);
+        setSezioneAttiva('donazioni');
         return;
       }
     }
@@ -334,10 +366,12 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
         medicoVeterinarioDiTurno: medicoVeterinario.trim() || undefined,
         noteClinicheConsegna: noteCliniche.trim() || undefined
       },
-      donazione: donazioneRicevuta ? {
+      donazione: donazioneRicevuta && donazioneSomma > 0 ? {
         ricevuta: true,
         somma: donazioneSomma,
-        metodo: donazioneMetodo
+        metodo: donazioneMetodo,
+        donatore: donazioneDonatore.trim() || undefined,
+        note: donazioneNote.trim() || undefined
       } : undefined,
       manovreEffettuatePatologie: manovreEffettuatePatologie.trim() || undefined
     };
@@ -392,21 +426,25 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
     }
     docTesto += `- Fine Missione: ${updatedTempi.fineMissione || '-'}\n`;
     docTesto += `- Rientro in Sede: ${updatedTempi.rientro || '-'}\n`;
-    if (isVetMissione && (updatedProprietario || donazioneRicevuta || strutturaRicevente.trim())) {
+    if (isVetMissione && (updatedProprietario || (donazioneRicevuta && donazioneSomma > 0) || strutturaRicevente.trim())) {
       docTesto += `--------------------------------------------------\n`;
       docTesto += `SCHEDA CONSEGNA DESTINAZIONE & FIRME:\n`;
       if (updatedProprietario) {
         docTesto += `PROPRIETARIO: ${updatedProprietario.nome} ${updatedProprietario.cognome}\n`;
         docTesto += `RESIDENZA: ${updatedProprietario.indirizzo || '-'}, ${updatedProprietario.comune || '-'} (${updatedProprietario.provincia || '-'}), CAP ${updatedProprietario.cap || '-'}\n`;
       }
-      if (donazioneRicevuta) {
+      if (donazioneRicevuta && donazioneSomma > 0) {
         const metodoLabel = donazioneMetodo === 'pos' ? 'POS Elettronico' : donazioneMetodo === 'contanti' ? 'Contanti' : (donazioneMetodo || 'Contanti');
-        docTesto += `DONAZIONE RICEVUTA: € ${donazioneSomma} (${metodoLabel})\n`;
+        docTesto += `DONAZIONE RICEVUTA: € ${donazioneSomma} (${metodoLabel})${donazioneDonatore.trim() ? ` — Donatore: ${donazioneDonatore.trim()}` : ''}${donazioneNote.trim() ? ` — Note: ${donazioneNote.trim()}` : ''}\n`;
       }
       if (strutturaRicevente.trim()) {
         docTesto += `STRUTTURA RICEVENTE: ${strutturaRicevente.trim()}\n`;
       }
       docTesto += `FIRME DIGITALI: Acquisite a bordo mezzo su display\n`;
+    } else if (!isVetMissione && donazioneRicevuta && donazioneSomma > 0) {
+      const metodoLabel = donazioneMetodo === 'pos' ? 'POS Elettronico' : donazioneMetodo === 'contanti' ? 'Contanti' : (donazioneMetodo || 'Contanti');
+      docTesto += `--------------------------------------------------\n`;
+      docTesto += `DONAZIONE RICEVUTA: € ${donazioneSomma} (${metodoLabel})${donazioneDonatore.trim() ? ` — Donatore: ${donazioneDonatore.trim()}` : ''}${donazioneNote.trim() ? ` — Note: ${donazioneNote.trim()}` : ''}\n`;
     }
     const manovreTesto = manovreEffettuatePatologie.trim();
     if (manovreTesto) {
@@ -579,7 +617,40 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
           >
             5. Manovre & Patologie
           </button>
+          <button
+            type="button"
+            onClick={() => setSezioneAttiva('donazioni')}
+            className={`px-3 py-2 rounded-t-lg font-bold transition-all border-b-2 whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
+              sezioneAttiva === 'donazioni'
+                ? 'border-purple-400 text-purple-300 bg-slate-800/80 shadow-sm'
+                : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+            }`}
+          >
+            <HeartHandshake className="w-3.5 h-3.5 text-purple-400" />
+            <span>6. Donazioni & Offerte</span>
+            {donazioneRicevuta && donazioneSomma > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-purple-500/25 text-purple-200 font-mono text-[10px]">
+                €{donazioneSomma}
+              </span>
+            )}
+          </button>
         </div>
+
+        {erroreValidazione && (
+          <div className="mx-4 mt-3 p-3 rounded-xl bg-red-950/70 border border-red-500/60 text-red-200 text-xs font-bold flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{erroreValidazione}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErroreValidazione(null)}
+              className="p-1 rounded hover:bg-red-900/50 text-red-300 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* CORPO DEL MODULO EDITABILE */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 bg-slate-900/60">
@@ -1667,6 +1738,325 @@ export const ModalModificaFoglioViaggio: React.FC<ModalModificaFoglioViaggioProp
                   placeholder="Inserisci eventuali manovre sanitarie effettuate, patologie riscontrate o note sul servizio effettuato..."
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white text-xs leading-relaxed focus:ring-2 focus:ring-emerald-400 focus:outline-none resize-y"
                 />
+              </div>
+            </div>
+          )}
+
+          {/* SEZIONE 6: DONAZIONI & OFFERTE (CON METODI DA COORDINATE BANCARIE & POSTALI) */}
+          {sezioneAttiva === 'donazioni' && (
+            <div className="space-y-4 animate-fadeIn">
+              <div className="p-4 bg-slate-950/80 rounded-xl border border-purple-500/40 space-y-4">
+                <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-purple-300 font-black text-xs uppercase">
+                      <HeartHandshake className="w-4 h-4 text-purple-400" />
+                      <span>6. Registrazione Donazione / Offerta sul Foglio di Viaggio</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Inserisci o aggiorna la donazione ricevuta scegliendo tra tutti i metodi configurati in Database Contabilità → Coordinate Bancarie &amp; Postali, oltre a Contanti e POS.
+                    </p>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer px-3 py-2 rounded-xl bg-purple-950/60 border border-purple-500/50 text-xs font-bold text-purple-200 select-none">
+                    <input
+                      type="checkbox"
+                      disabled={!puoModificare}
+                      checked={donazioneRicevuta}
+                      onChange={(e) => {
+                        setDonazioneRicevuta(e.target.checked);
+                        if (!e.target.checked) setErroreValidazione(null);
+                      }}
+                      className="w-4 h-4 rounded text-purple-600 bg-slate-800 border-slate-700 focus:ring-purple-400 accent-purple-500"
+                    />
+                    <span>Donazione Ricevuta</span>
+                  </label>
+                </div>
+
+                {donazioneRicevuta ? (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">
+                          Importo Donazione (€) *
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-black text-purple-300">€</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            disabled={!puoModificare}
+                            value={donazioneSomma || ''}
+                            onChange={(e) => {
+                              const v = Number(e.target.value) || 0;
+                              setDonazioneSomma(v);
+                              if (v > 0) setDonazioneRicevuta(true);
+                            }}
+                            placeholder="0.00"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-sm font-bold focus:ring-2 focus:ring-purple-400 focus:outline-none"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1 mt-1.5 flex-wrap">
+                          {[10, 20, 30, 50, 100].map((imp) => (
+                            <button
+                              key={imp}
+                              type="button"
+                              disabled={!puoModificare}
+                              onClick={() => {
+                                setDonazioneSomma(imp);
+                                setDonazioneRicevuta(true);
+                              }}
+                              className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border transition-colors cursor-pointer ${
+                                donazioneSomma === imp
+                                  ? 'bg-purple-600 text-white border-purple-400'
+                                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                              }`}
+                            >
+                              €{imp}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">
+                          Nominativo Donatore (opzionale)
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!puoModificare}
+                          value={donazioneDonatore}
+                          onChange={(e) => setDonazioneDonatore(e.target.value)}
+                          placeholder={chiamante || 'Es. Mario Rossi'}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs focus:ring-2 focus:ring-purple-400 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">
+                          Note / Rif. Ricevuta o Bonifico
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!puoModificare}
+                          value={donazioneNote}
+                          onChange={(e) => setDonazioneNote(e.target.value)}
+                          placeholder="Es. CRO bonifico, n. ricevuta, note..."
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs focus:ring-2 focus:ring-purple-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Selezione Metodo di Pagamento da Coordinate Bancarie & Postali */}
+                    <div className={`p-3.5 rounded-xl border space-y-3 ${
+                      donazioneSomma > 0 && !donazioneMetodo
+                        ? 'bg-amber-950/40 border-amber-500/80'
+                        : 'bg-slate-900/90 border-slate-800'
+                    }`}>
+                      <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
+                        <span className="text-[11px] font-black uppercase text-amber-300 flex items-center gap-1.5">
+                          <Landmark className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Metodo di Pagamento (Coordinate Bancarie &amp; Postali / Bordo) *</span>
+                        </span>
+                        {donazioneMetodo && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
+                            <Check className="w-3 h-3" />
+                            <span className="truncate max-w-[260px]">
+                              {donazioneMetodo === 'contanti' ? 'Contanti' : donazioneMetodo === 'pos' ? 'POS Elettronico' : donazioneMetodo}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {/* Conto Corrente Bancario (Coordinate Bancarie & Postali) */}
+                        <div
+                          onClick={() => {
+                            if (!puoModificare) return;
+                            setDonazioneMetodo((prev) => (prev === metodoBonificoBancarioVal ? '' : metodoBonificoBancarioVal));
+                            setErroreValidazione(null);
+                          }}
+                          className={`p-2.5 rounded-xl border cursor-pointer select-none flex items-start gap-2.5 transition-all ${
+                            donazioneMetodo === metodoBonificoBancarioVal
+                              ? 'bg-indigo-950/70 border-indigo-400 ring-1 ring-indigo-400 text-white'
+                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!puoModificare}
+                            checked={donazioneMetodo === metodoBonificoBancarioVal}
+                            onChange={() => {}}
+                            className="w-4 h-4 mt-0.5 rounded accent-indigo-500 cursor-pointer"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-1.5 font-bold text-xs text-white">
+                              <Landmark className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                              <span className="truncate">C/C Bancario — {bancaCreditAgricole}</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-indigo-300 block truncate">
+                              IBAN: {ibanCreditAgricole}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Conto Corrente Postale (Coordinate Bancarie & Postali) */}
+                        <div
+                          onClick={() => {
+                            if (!puoModificare) return;
+                            setDonazioneMetodo((prev) => (prev === metodoBonificoPostaleVal ? '' : metodoBonificoPostaleVal));
+                            setErroreValidazione(null);
+                          }}
+                          className={`p-2.5 rounded-xl border cursor-pointer select-none flex items-start gap-2.5 transition-all ${
+                            donazioneMetodo === metodoBonificoPostaleVal
+                              ? 'bg-amber-950/70 border-amber-400 ring-1 ring-amber-400 text-white'
+                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!puoModificare}
+                            checked={donazioneMetodo === metodoBonificoPostaleVal}
+                            onChange={() => {}}
+                            className="w-4 h-4 mt-0.5 rounded accent-amber-500 cursor-pointer"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-1.5 font-bold text-xs text-white">
+                              <Landmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <span className="truncate">C/C Postale — {bancaPoste}</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-amber-300 block truncate">
+                              IBAN: {ibanPoste} • C/C {ccPostale}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Ulteriori Metodi Configurati in Coordinate Bancarie & Postali */}
+                        {metodiDonazioneCustom.map((m) => {
+                          const val = formattaEtichettaMetodoPagamento(m);
+                          const isSel = donazioneMetodo === val;
+                          return (
+                            <div
+                              key={`sec6-${m.id}`}
+                              onClick={() => {
+                                if (!puoModificare) return;
+                                setDonazioneMetodo((prev) => (prev === val ? '' : val));
+                                setErroreValidazione(null);
+                              }}
+                              className={`p-2.5 rounded-xl border cursor-pointer select-none flex items-start gap-2.5 transition-all ${
+                                isSel
+                                  ? 'bg-purple-950/70 border-purple-400 ring-1 ring-purple-400 text-white'
+                                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!puoModificare}
+                                checked={isSel}
+                                onChange={() => {}}
+                                className="w-4 h-4 mt-0.5 rounded accent-purple-500 cursor-pointer"
+                              />
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-1.5 font-bold text-xs text-white">
+                                  <CreditCard className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                                  <span className="truncate">{m.nome}</span>
+                                </div>
+                                <span className="text-[10px] font-mono text-purple-300 block truncate">
+                                  {m.coordinateODettagli || 'Metodo Coordinate Bancarie & Postali'}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {/* Contanti a Bordo */}
+                        <div
+                          onClick={() => {
+                            if (!puoModificare) return;
+                            setDonazioneMetodo((prev) => (prev === 'contanti' ? '' : 'contanti'));
+                            setErroreValidazione(null);
+                          }}
+                          className={`p-2.5 rounded-xl border cursor-pointer select-none flex items-start gap-2.5 transition-all ${
+                            donazioneMetodo === 'contanti'
+                              ? 'bg-emerald-950/70 border-emerald-400 ring-1 ring-emerald-400 text-white'
+                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!puoModificare}
+                            checked={donazioneMetodo === 'contanti'}
+                            onChange={() => {}}
+                            className="w-4 h-4 mt-0.5 rounded accent-emerald-500 cursor-pointer"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-1.5 font-bold text-xs text-white">
+                              <Banknote className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span>Contanti</span>
+                            </div>
+                            <span className="text-[10px] text-slate-400 block truncate">
+                              Ricevuta cartacea / consegna diretta
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* POS Elettronico */}
+                        <div
+                          onClick={() => {
+                            if (!puoModificare) return;
+                            setDonazioneMetodo((prev) => (prev === 'pos' ? '' : 'pos'));
+                            setErroreValidazione(null);
+                          }}
+                          className={`p-2.5 rounded-xl border cursor-pointer select-none flex items-start gap-2.5 transition-all ${
+                            donazioneMetodo === 'pos'
+                              ? 'bg-blue-950/70 border-blue-400 ring-1 ring-blue-400 text-white'
+                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!puoModificare}
+                            checked={donazioneMetodo === 'pos'}
+                            onChange={() => {}}
+                            className="w-4 h-4 mt-0.5 rounded accent-blue-500 cursor-pointer"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-1.5 font-bold text-xs text-white">
+                              <CreditCard className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                              <span>POS Elettronico</span>
+                            </div>
+                            <span className="text-[10px] text-slate-400 block truncate">
+                              Terminale POS di bordo o sede
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {donazioneSomma > 0 && !donazioneMetodo && (
+                        <div className="p-2 rounded-lg bg-red-950/60 border border-red-500/50 text-red-200 text-[10.5px] font-bold flex items-center gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                          <span>Seleziona uno dei metodi sopra per salvare la donazione.</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-6 text-center rounded-xl bg-slate-900/60 border border-dashed border-slate-800 space-y-2">
+                    <HeartHandshake className="w-8 h-8 text-slate-600 mx-auto" />
+                    <p className="text-xs text-slate-400">
+                      Nessuna donazione attualmente registrata su questo foglio di viaggio.
+                    </p>
+                    {puoModificare && (
+                      <button
+                        type="button"
+                        onClick={() => setDonazioneRicevuta(true)}
+                        className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <HeartHandshake className="w-3.5 h-3.5" />
+                        <span>Registra Donazione su questo Servizio</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}

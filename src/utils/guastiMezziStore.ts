@@ -72,8 +72,13 @@ export function getSegnalazioniGuastiUpdatedAt(): number {
 
 export function salvaSegnalazioniGuastiMezzi(
   lista: SegnalazioneGuastoMezzo[],
-  updatedAt: number = Date.now()
+  updatedAtOverride?: number
 ): { lista: SegnalazioneGuastoMezzo[]; updatedAt: number } {
+  const prevTs = getSegnalazioniGuastiUpdatedAt();
+  const updatedAt =
+    typeof updatedAtOverride === 'number' && Number.isFinite(updatedAtOverride) && updatedAtOverride > 0
+      ? updatedAtOverride
+      : Math.max(Date.now(), prevTs + 1);
   const ordered = [...(lista || [])]
     .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
     .slice(0, MAX_ENTRIES);
@@ -92,6 +97,24 @@ export function mergeSegnalazioniGuastiCloud(
   remoteUpdatedAt: number = 0
 ): { lista: SegnalazioneGuastoMezzo[]; updatedAt: number } {
   const locali = getSegnalazioniGuastiMezzi();
+  const localTs = getSegnalazioniGuastiUpdatedAt();
+  const incomingTs =
+    typeof remoteUpdatedAt === 'number' && Number.isFinite(remoteUpdatedAt) && remoteUpdatedAt > 0
+      ? remoteUpdatedAt
+      : 0;
+
+  // Se abbiamo modifiche locali più recenti (es. eliminazioni o modifiche appena fatte), ignora snapshot remoti vecchi
+  if (localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
+    return { lista: locali, updatedAt: localTs };
+  }
+  if (localTs > 0 && incomingTs === 0) {
+    return { lista: locali, updatedAt: localTs };
+  }
+  // Se il payload remoto ha un timestamp >= locale (o locale è mai stato inizializzato), è autorevole (anche se vuoto [])
+  if (incomingTs > 0 && incomingTs >= localTs) {
+    return salvaSegnalazioniGuastiMezzi(Array.isArray(remoti) ? remoti : [], incomingTs);
+  }
+  // Primo bootstrap senza timestamp: unisci senza perdere voci locali
   const byId = new Map<string, SegnalazioneGuastoMezzo>();
   for (const g of locali) {
     if (g?.id) byId.set(g.id, g);
@@ -104,7 +127,7 @@ export function mergeSegnalazioniGuastiCloud(
     }
   }
   const merged = Array.from(byId.values());
-  const nextTs = Math.max(getSegnalazioniGuastiUpdatedAt(), remoteUpdatedAt || Date.now());
+  const nextTs = Math.max(localTs, incomingTs || Date.now());
   return salvaSegnalazioniGuastiMezzi(merged, nextTs);
 }
 

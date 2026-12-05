@@ -25,6 +25,7 @@ import {
   FileCode2,
   ShieldCheck,
   Lock,
+  Calendar,
 } from 'lucide-react';
 import {
   ComunicazioneBacheca,
@@ -34,6 +35,7 @@ import {
 import { sortComunicazioniBacheca } from '../utils/bachecaSort';
 import {
   RaspberryDisplayConfig,
+  RaspberryKioskTargetMode,
   buildRaspberryKioskUrl,
   generaContenutoNmConnection,
   generaContenutoWpaSupplicant,
@@ -49,6 +51,7 @@ import {
 import { formatISODateItaly, formatTimeItaly } from '../utils/italianTime';
 import { getConfiguredPublicUrl } from '../utils/publicUrl';
 import { VistaDisplayRaspberrySezione } from './VistaDisplayRaspberrySezione';
+import { ModalAutoconfigRaspberrySezione } from './ModalAutoconfigRaspberrySezione';
 
 interface ModalGestioneDisplayRaspberryProps {
   isOpen: boolean;
@@ -91,6 +94,11 @@ export const ModalGestioneDisplayRaspberry: React.FC<ModalGestioneDisplayRaspber
   const [anteprimaFullscreenAperta, setAnteprimaFullscreenAperta] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [avvisoOk, setAvvisoOk] = useState<string | null>(null);
+  const [autoconfigTarget, setAutoconfigTarget] = useState<{
+    sede: SedeAssociativaCompleta;
+    mode: RaspberryKioskTargetMode;
+    useFormWifi?: boolean;
+  } | null>(null);
 
   // Stato bozza configurazione display
   const [draftConfig, setDraftConfig] = useState<RaspberryDisplayConfig>(config);
@@ -598,6 +606,78 @@ export const ModalGestioneDisplayRaspberry: React.FC<ModalGestioneDisplayRaspber
                     {comandoChromiumKiosk}
                   </code>
                 </div>
+
+                {/* File Autoconfiguranti Raspberry Pi (.sh) per questa Sezione — Modificabili in pochi clic */}
+                {sedeSelezionata && (
+                  <div className="p-3 rounded-xl bg-slate-900/95 border border-cyan-500/40 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] font-black uppercase text-cyan-300 flex items-center gap-1.5">
+                          <FileCode2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>File Autoconfiguranti Raspberry (.sh) — {sedeSelezionata.nome}</span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-400">
+                          Scegli il profilo, personalizza in pochi clic (URL, Wi-Fi, zoom, rotazione, riavvio notturno) e scarica lo script pronto per il Raspberry senza PIN.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAutoconfigTarget({ sede: sedeSelezionata, mode: 'bacheca_sezione' })
+                        }
+                        className="p-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-400/50 text-left flex items-center gap-2 cursor-pointer transition-all"
+                      >
+                        <Megaphone className="w-4 h-4 text-cyan-300 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-black text-white leading-tight">
+                            Script Bacheca Sezione .sh
+                          </div>
+                          <div className="text-[9.5px] text-cyan-200/90 leading-tight">
+                            Schermo diviso 50/50 ogni 20s
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAutoconfigTarget({ sede: sedeSelezionata, mode: 'tabellone_turni' })
+                        }
+                        className="p-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/50 text-left flex items-center gap-2 cursor-pointer transition-all"
+                      >
+                        <Calendar className="w-4 h-4 text-amber-300 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-black text-white leading-tight">
+                            Script Tabellone Turni .sh
+                          </div>
+                          <div className="text-[9.5px] text-amber-200/90 leading-tight">
+                            Tabellone settimanale di sezione
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAutoconfigTarget({ sede: sedeSelezionata, mode: 'display_completo' })
+                        }
+                        className="p-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-400/50 text-left flex items-center gap-2 cursor-pointer transition-all"
+                      >
+                        <Monitor className="w-4 h-4 text-emerald-300 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-black text-white leading-tight">
+                            Script Display Completo .sh
+                          </div>
+                          <div className="text-[9.5px] text-emerald-200/90 leading-tight">
+                            Bacheche + Presenze live sede
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Riepilogo LIVE di tutte le Sezioni dell'Associazione */}
@@ -706,6 +786,31 @@ export const ModalGestioneDisplayRaspberry: React.FC<ModalGestioneDisplayRaspber
                         >
                           <Wifi className="w-3.5 h-3.5 shrink-0" />
                           <span>Wi-Fi</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/80">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAutoconfigTarget({ sede: item.sede, mode: 'bacheca_sezione' })
+                          }
+                          className="px-2 py-1.5 rounded-lg bg-cyan-950/70 hover:bg-cyan-900/80 text-cyan-200 border border-cyan-500/40 text-[10px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                          title={`Genera/modifica script Raspberry autoconfigurante Bacheca per ${item.sede.nome}`}
+                        >
+                          <Megaphone className="w-3 h-3 shrink-0" />
+                          <span>Bacheca .sh</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAutoconfigTarget({ sede: item.sede, mode: 'tabellone_turni' })
+                          }
+                          className="px-2 py-1.5 rounded-lg bg-amber-950/60 hover:bg-amber-900/70 text-amber-200 border border-amber-500/40 text-[10px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                          title={`Genera/modifica script Raspberry autoconfigurante Tabellone Turni per ${item.sede.nome}`}
+                        >
+                          <Calendar className="w-3 h-3 shrink-0" />
+                          <span>Tabellone Turni .sh</span>
                         </button>
                       </div>
                     </div>
@@ -915,10 +1020,47 @@ export const ModalGestioneDisplayRaspberry: React.FC<ModalGestioneDisplayRaspber
                         >
                           <Terminal className="w-4 h-4 shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-[11px] font-black leading-tight">Script Automatico .sh</div>
-                            <div className="text-[9.5px] text-slate-900 leading-tight">Configura qualsiasi Raspberry in 1 comando</div>
+                            <div className="text-[11px] font-black leading-tight">Script Solo Wi-Fi .sh</div>
+                            <div className="text-[9.5px] text-slate-900 leading-tight">Configura Wi-Fi in 1 comando</div>
                           </div>
                         </button>
+                      </div>
+
+                      {/* Generazione rapida Script Completo (Wi-Fi + Avvio Kiosk Bacheca / Tabellone Turni) */}
+                      <div className="p-2.5 rounded-xl bg-cyan-950/35 border border-cyan-500/35 flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[10.5px] text-cyan-100 font-bold">
+                          Vuoi uno script unico che configura <strong>Wi-Fi + Avvio Kiosk Automatico</strong> per {sedeSelezionata.nome}?
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAutoconfigTarget({
+                                sede: sedeSelezionata,
+                                mode: 'bacheca_sezione',
+                                useFormWifi: true,
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[10.5px] font-black flex items-center gap-1 cursor-pointer"
+                          >
+                            <Megaphone className="w-3.5 h-3.5" />
+                            <span>Kiosk Bacheca .sh</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAutoconfigTarget({
+                                sede: sedeSelezionata,
+                                mode: 'tabellone_turni',
+                                useFormWifi: true,
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10.5px] font-black flex items-center gap-1 cursor-pointer"
+                          >
+                            <Calendar className="w-3.5 h-3.5" />
+                            <span>Kiosk Tabellone Turni .sh</span>
+                          </button>
+                        </div>
                       </div>
 
                       {mostraAnteprimaFileWifi && wifiSsid.trim() && (
@@ -1520,6 +1662,24 @@ export const ModalGestioneDisplayRaspberry: React.FC<ModalGestioneDisplayRaspber
           </div>
         </div>
       </div>
+
+      <ModalAutoconfigRaspberrySezione
+        isOpen={Boolean(autoconfigTarget)}
+        onClose={() => setAutoconfigTarget(null)}
+        sede={autoconfigTarget?.sede || null}
+        initialMode={autoconfigTarget?.mode || 'bacheca_sezione'}
+        initialWifiOverride={
+          autoconfigTarget?.useFormWifi
+            ? {
+                ssid: wifiSsid,
+                password: wifiPassword,
+                sicurezza: wifiSicurezza,
+                country: wifiCountry,
+              }
+            : undefined
+        }
+        onNotifica={(msg) => mostraConferma(msg)}
+      />
     </div>
   );
 };

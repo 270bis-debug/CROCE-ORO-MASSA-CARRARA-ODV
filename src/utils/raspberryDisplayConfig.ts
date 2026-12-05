@@ -729,3 +729,350 @@ export function scaricaFileTestoLinux(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+// ============================================================================
+// SCRIPT AUTOCONFIGURANTI RASPBERRY PI KIOSK (BACHECA SEZIONE / TABELLONE TURNI / DISPLAY)
+// ============================================================================
+
+export type RaspberryKioskTargetMode =
+  | 'bacheca_sezione'
+  | 'tabellone_turni'
+  | 'display_completo';
+
+export function buildBachecaSezioneKioskUrl(baseUrl: string, sedeId?: string): string {
+  const cleanBase = (baseUrl || '').replace(/\/+$/, '');
+  const params = new URLSearchParams();
+  params.set('view', 'bacheca-sezione');
+  if (sedeId && sedeId.trim()) {
+    params.set('sede', sedeId.trim());
+  }
+  return `${cleanBase}/?${params.toString()}`;
+}
+
+export function buildTabelloneSezioneUrl(baseUrl: string, sedeId?: string): string {
+  const cleanBase = (baseUrl || '').replace(/\/+$/, '');
+  const params = new URLSearchParams();
+  params.set('view', 'tabellone');
+  if (sedeId && sedeId.trim()) {
+    params.set('sede', sedeId.trim());
+  }
+  return `${cleanBase}/?${params.toString()}`;
+}
+
+export function buildRaspberryTargetUrl(
+  baseUrl: string,
+  mode: RaspberryKioskTargetMode,
+  sedeId?: string
+): string {
+  if (mode === 'bacheca_sezione') return buildBachecaSezioneKioskUrl(baseUrl, sedeId);
+  if (mode === 'tabellone_turni') return buildTabelloneSezioneUrl(baseUrl, sedeId);
+  return buildRaspberryKioskUrl(baseUrl, sedeId);
+}
+
+export function getRaspberryScriptFilename(
+  mode: RaspberryKioskTargetMode,
+  sedeNome?: string
+): string {
+  const slug = slugifyNomeSedeFile(sedeNome);
+  if (mode === 'bacheca_sezione') return `setup-raspberry-bacheca-${slug}.sh`;
+  if (mode === 'tabellone_turni') return `setup-raspberry-turni-${slug}.sh`;
+  return `setup-raspberry-display-${slug}.sh`;
+}
+
+export interface RaspberryAutoconfigOptions {
+  mode: RaspberryKioskTargetMode;
+  sedeId?: string;
+  sedeNome: string;
+  baseUrl: string;
+  includiWifi?: boolean;
+  wifiSsid?: string;
+  wifiPassword?: string;
+  wifiSicurezza?: 'WPA-PSK' | 'SAE' | 'NONE';
+  wifiCountry?: string;
+  zoomPercent?: number;
+  rotazioneSchermo?: '0' | '90' | '180' | '270';
+  disattivaScreensaver?: boolean;
+  nascondiCursore?: boolean;
+  riavvioNotturno?: boolean;
+}
+
+/**
+ * Genera uno script Bash autoconfigurante completo per Raspberry Pi (Bookworm Wayland & Bullseye X11)
+ * che configura opzionalmente il Wi-Fi, installa l'avvio automatico a schermo intero (Chromium Kiosk)
+ * sulla Bacheca di Sezione, sul Tabellone Turni di Sezione o sul Display Completo, disattiva lo screensaver
+ * e imposta il riavvio notturno opzionale.
+ */
+export function generaScriptAutoconfigRaspberry(opts: RaspberryAutoconfigOptions): string {
+  const sedeNomeSafe = (opts.sedeNome || 'Sezione').replace(/[\r\n"`$\\]/g, ' ').trim();
+  const slug = slugifyNomeSedeFile(opts.sedeNome);
+  const filename = getRaspberryScriptFilename(opts.mode, opts.sedeNome);
+  const targetUrl = buildRaspberryTargetUrl(opts.baseUrl, opts.mode, opts.sedeId);
+
+  const labelMode =
+    opts.mode === 'bacheca_sezione'
+      ? 'Bacheca di Sezione (Schermo Diviso 20s)'
+      : opts.mode === 'tabellone_turni'
+      ? 'Tabellone Turni di Sezione'
+      : 'Display Completo di Sezione (Bacheche + Presenze)';
+
+  const zoomRaw = Number(opts.zoomPercent ?? 100);
+  const zoomClamped = Number.isFinite(zoomRaw) ? Math.min(200, Math.max(50, Math.round(zoomRaw))) : 100;
+  const scaleFactor = (zoomClamped / 100).toFixed(2);
+  const rot = opts.rotazioneSchermo || '0';
+  const disattivaScreensaver = opts.disattivaScreensaver !== false;
+  const nascondiCursore = opts.nascondiCursore !== false;
+  const riavvioNotturno = opts.riavvioNotturno !== false;
+
+  const includiWifi = Boolean(opts.includiWifi && (opts.wifiSsid || '').trim());
+  const wifiSsid = (opts.wifiSsid || '').trim();
+  const wifiPassword = opts.wifiSicurezza === 'NONE' ? '' : (opts.wifiPassword || '');
+  const wifiSicurezza = opts.wifiSicurezza || (wifiPassword ? 'WPA-PSK' : 'NONE');
+  const wifiCountry = (opts.wifiCountry || 'IT').trim().toUpperCase().slice(0, 2) || 'IT';
+
+  const wlrTransform =
+    rot === '90' ? '90' : rot === '180' ? '180' : rot === '270' ? '270' : 'normal';
+  const xrandrRotate =
+    rot === '90' ? 'right' : rot === '180' ? 'inverted' : rot === '270' ? 'left' : 'normal';
+
+  const lines: string[] = [
+    `#!/usr/bin/env bash`,
+    `# ==============================================================================`,
+    `# SCRIPT AUTOCONFIGURANTE RASPBERRY PI — CROCE ORO MASSA CARRARA OdV`,
+    `# Modalità : ${labelMode}`,
+    `# Sezione  : ${sedeNomeSafe}`,
+    `# Link     : ${targetUrl}`,
+    `# Uso      : sudo bash ${filename}`,
+    `# ==============================================================================`,
+    `set -euo pipefail`,
+    ``,
+    `if [ "$(id -u)" -ne 0 ]; then`,
+    `  echo "ERRORE: esegui lo script con sudo -> sudo bash $0"`,
+    `  exit 1`,
+    `fi`,
+    ``,
+    `TARGET_URL=${escapeShellSingleQuote(targetUrl)}`,
+    `SCALE_FACTOR="${scaleFactor}"`,
+    `TARGET_USER="\${SUDO_USER:-pi}"`,
+    `if ! id "$TARGET_USER" >/dev/null 2>&1; then`,
+    `  TARGET_USER="$(awk -F: '$3>=1000 && $3<60000 {print $1; exit}' /etc/passwd || echo pi)"`,
+    `fi`,
+    `TARGET_HOME="$(eval echo "~$TARGET_USER")"`,
+    ``,
+    `echo "============================================================"`,
+    `echo " Croce Oro Massa Carrara OdV — Setup Raspberry Kiosk"`,
+    `echo " Sezione  : ${sedeNomeSafe}"`,
+    `echo " Modalità : ${labelMode}"`,
+    `echo " Utente   : $TARGET_USER ($TARGET_HOME)"`,
+    `echo " URL      : $TARGET_URL"`,
+    `echo "============================================================"`,
+    ``,
+  ];
+
+  if (includiWifi) {
+    const wifiParams: RaspberryWifiParams = {
+      ssid: wifiSsid,
+      password: wifiPassword,
+      sicurezza: wifiSicurezza,
+      country: wifiCountry,
+      sedeNome: opts.sedeNome,
+      kioskUrl: targetUrl,
+    };
+    const wpaContent = generaContenutoWpaSupplicant(wifiParams);
+    const nmContent = generaContenutoNmConnection(wifiParams);
+
+    lines.push(
+      `# 1) CONFIGURAZIONE AUTOMATICA WI-FI DELLA SEZIONE`,
+      `echo "==> Configurazione Wi-Fi associativo (${sedeNomeSafe})..."`,
+      `if command -v raspi-config >/dev/null 2>&1; then`,
+      `  raspi-config nonint do_wifi_country ${wifiCountry} || true`,
+      `fi`,
+      `rfkill unblock wifi || true`,
+      `if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then`,
+      `  NM_FILE="/etc/NetworkManager/system-connections/CroceOro-WiFi-${slug}.nmconnection"`,
+      `  cat <<'EOF_NM' > "$NM_FILE"`,
+      nmContent.trimEnd(),
+      `EOF_NM`,
+      `  chmod 600 "$NM_FILE"`,
+      `  chown root:root "$NM_FILE"`,
+      `  nmcli connection reload || true`,
+      `  nmcli device wifi rescan || true`,
+      ...(wifiSicurezza === 'NONE' || !wifiPassword
+        ? [`  nmcli device wifi connect ${escapeShellSingleQuote(wifiSsid)} || nmcli connection up "CroceOro-WiFi-${slug}" || true`]
+        : [`  nmcli connection up "CroceOro-WiFi-${slug}" || nmcli device wifi connect ${escapeShellSingleQuote(wifiSsid)} password ${escapeShellSingleQuote(wifiPassword)} || true`]),
+      `  echo "OK: Profilo Wi-Fi NetworkManager salvato in $NM_FILE"`,
+      `else`,
+      `  cat <<'EOF_WPA' > /etc/wpa_supplicant/wpa_supplicant.conf`,
+      wpaContent.trimEnd(),
+      `EOF_WPA`,
+      `  chmod 600 /etc/wpa_supplicant/wpa_supplicant.conf`,
+      `  wpa_cli -i wlan0 reconfigure || systemctl restart dhcpcd || true`,
+      `  echo "OK: File /etc/wpa_supplicant/wpa_supplicant.conf aggiornato"`,
+      `fi`,
+      ``
+    );
+  } else {
+    lines.push(
+      `# 1) RETE: Wi-Fi non incluso nello script (usa connessione Ethernet/Wi-Fi già configurata)`,
+      ``
+    );
+  }
+
+  lines.push(
+    `# 2) VERIFICA BROWSER CHROMIUM (e unclutter opzionale)`,
+    `CHROMIUM_BIN=""`,
+    `if command -v chromium >/dev/null 2>&1; then`,
+    `  CHROMIUM_BIN="$(command -v chromium)"`,
+    `elif command -v chromium-browser >/dev/null 2>&1; then`,
+    `  CHROMIUM_BIN="$(command -v chromium-browser)"`,
+    `else`,
+    `  echo "==> Installazione Chromium..."`,
+    `  apt-get update -y || true`,
+    `  apt-get install -y chromium || apt-get install -y chromium-browser || true`,
+    `  CHROMIUM_BIN="$(command -v chromium || command -v chromium-browser || echo /usr/bin/chromium)"`,
+    `fi`,
+    ...(nascondiCursore
+      ? [
+          `if ! command -v unclutter >/dev/null 2>&1; then`,
+          `  apt-get install -y unclutter || true`,
+          `fi`,
+        ]
+      : []),
+    ``,
+    `# 3) CREAZIONE LAUNCHER KIOSK AUTO-RIPRISTINANTE (/usr/local/bin/croceoro-kiosk.sh)`,
+    `cat <<'EOF_LAUNCHER' > /usr/local/bin/croceoro-kiosk.sh`,
+    `#!/usr/bin/env bash`,
+    `URL=${escapeShellSingleQuote(targetUrl)}`,
+    `SCALE="${scaleFactor}"`,
+    `CHROMIUM_CMD="$(command -v chromium || command -v chromium-browser || echo /usr/bin/chromium)"`,
+    ``,
+    `# Attende qualche secondo l'avvio del desktop e della rete`,
+    `sleep 4`,
+    `for i in $(seq 1 20); do`,
+    `  if ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1; then`,
+    `    break`,
+    `  fi`,
+    `  sleep 1`,
+    `done`,
+    ``,
+    ...(disattivaScreensaver
+      ? [
+          `# Disattiva spegnimento schermo e screensaver (X11)`,
+          `if command -v xset >/dev/null 2>&1 && [ -n "\${DISPLAY:-}" ]; then`,
+          `  xset s off || true`,
+          `  xset -dpms || true`,
+          `  xset s noblank || true`,
+          `fi`,
+        ]
+      : []),
+    ...(rot !== '0'
+      ? [
+          `# Applica rotazione schermo configurata (${rot}°)`,
+          `if command -v wlr-randr >/dev/null 2>&1 && [ -n "\${WAYLAND_DISPLAY:-}" ]; then`,
+          `  OUT_W="$(wlr-randr | awk '/^[^ ]/{print $1; exit}')"`,
+          `  [ -n "$OUT_W" ] && wlr-randr --output "$OUT_W" --transform ${wlrTransform} || true`,
+          `elif command -v xrandr >/dev/null 2>&1 && [ -n "\${DISPLAY:-}" ]; then`,
+          `  OUT_X="$(xrandr | awk '/ connected/{print $1; exit}')"`,
+          `  [ -n "$OUT_X" ] && xrandr --output "$OUT_X" --rotate ${xrandrRotate} || true`,
+          `fi`,
+        ]
+      : []),
+    ...(nascondiCursore
+      ? [
+          `# Nasconde cursore mouse quando inattivo`,
+          `if command -v unclutter >/dev/null 2>&1 && [ -n "\${DISPLAY:-}" ]; then`,
+          `  unclutter -idle 2 -root >/dev/null 2>&1 &`,
+          `fi`,
+        ]
+      : []),
+    ``,
+    `# Pulisce eventuali avvisi crash precedenti di Chromium`,
+    `PREFS="$HOME/.config/chromium/Default/Preferences"`,
+    `if [ -f "$PREFS" ]; then`,
+    `  sed -i 's/"exited_cleanly":false/"exited_cleanly":true/g' "$PREFS" || true`,
+    `  sed -i 's/"exit_type":"Crashed"/"exit_type":"Normal"/g' "$PREFS" || true`,
+    `fi`,
+    ``,
+    `# Loop di avvio Chromium Kiosk (riparte automaticamente se chiuso)`,
+    `while true; do`,
+    `  "$CHROMIUM_CMD" \\`,
+    `    --kiosk \\`,
+    `    --noerrdialogs \\`,
+    `    --disable-infobars \\`,
+    `    --no-first-run \\`,
+    `    --disable-session-crashed-bubble \\`,
+    `    --disable-features=TranslateUI \\`,
+    `    --overscroll-history-navigation=0 \\`,
+    `    --autoplay-policy=no-user-gesture-required \\`,
+    `    --force-device-scale-factor="$SCALE" \\`,
+    `    --check-for-update-interval=31536000 \\`,
+    `    "$URL" || true`,
+    `  sleep 3`,
+    `done`,
+    `EOF_LAUNCHER`,
+    `chmod +x /usr/local/bin/croceoro-kiosk.sh`,
+    ``,
+    `# 4) CONFIGURAZIONE AVVIO AUTOMATICO ALL'ACCENSIONE (XDG / LXDE / Wayfire / labwc)`,
+    `mkdir -p /etc/xdg/autostart "$TARGET_HOME/.config/autostart"`,
+    `cat <<'EOF_DESKTOP' > /etc/xdg/autostart/croceoro-kiosk.desktop`,
+    `[Desktop Entry]`,
+    `Type=Application`,
+    `Name=Croce Oro Display Kiosk (${sedeNomeSafe})`,
+    `Exec=/usr/local/bin/croceoro-kiosk.sh`,
+    `X-GNOME-Autostart-enabled=true`,
+    `EOF_DESKTOP`,
+    `cp /etc/xdg/autostart/croceoro-kiosk.desktop "$TARGET_HOME/.config/autostart/croceoro-kiosk.desktop"`,
+    `chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.config/autostart"`,
+    ``,
+    `# Compatibilità Raspberry Pi OS Bookworm (labwc)`,
+    `if [ -d "$TARGET_HOME/.config/labwc" ] || command -v labwc >/dev/null 2>&1; then`,
+    `  mkdir -p "$TARGET_HOME/.config/labwc"`,
+    `  LABWC_AUTO="$TARGET_HOME/.config/labwc/autostart"`,
+    `  touch "$LABWC_AUTO"`,
+    `  sed -i '/croceoro-kiosk\.sh/d' "$LABWC_AUTO" || true`,
+    `  echo "/usr/local/bin/croceoro-kiosk.sh &" >> "$LABWC_AUTO"`,
+    `  chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.config/labwc"`,
+    `fi`,
+    ``,
+    `# Compatibilità Raspberry Pi OS Bookworm (Wayfire)`,
+    `WAYFIRE_INI="$TARGET_HOME/.config/wayfire.ini"`,
+    `if [ -f "$WAYFIRE_INI" ]; then`,
+    `  if ! grep -q "croceoro-kiosk.sh" "$WAYFIRE_INI"; then`,
+    `    printf '\\n[autostart]\\ncroceoro = /usr/local/bin/croceoro-kiosk.sh\\n' >> "$WAYFIRE_INI"`,
+    `    chown "$TARGET_USER:$TARGET_USER" "$WAYFIRE_INI"`,
+    `  fi`,
+    `fi`,
+    ``,
+    `# Abilita autologin desktop e disattiva blanking via raspi-config se disponibile`,
+    `if command -v raspi-config >/dev/null 2>&1; then`,
+    `  raspi-config nonint do_boot_behaviour B4 || true`,
+    ...(disattivaScreensaver ? [`  raspi-config nonint do_blanking 1 || true`] : []),
+    `fi`,
+    ``,
+    ...(riavvioNotturno
+      ? [
+          `# 5) RIAVVIO NOTTURNO AUTOMATICO (04:00) PER DISPLAY H24 SEMPRE FLUIDO`,
+          `cat <<'EOF_CRON' > /etc/cron.d/croceoro-kiosk-reboot`,
+          `0 4 * * * root /sbin/reboot`,
+          `EOF_CRON`,
+          `chmod 644 /etc/cron.d/croceoro-kiosk-reboot`,
+          ``,
+        ]
+      : [
+          `# 5) Rimuove eventuale vecchio cron di riavvio notturno`,
+          `rm -f /etc/cron.d/croceoro-kiosk-reboot`,
+          ``,
+        ]),
+    `echo ""`,
+    `echo "============================================================"`,
+    `echo " ✅ CONFIGURAZIONE COMPLETATA CON SUCCESSO!"`,
+    `echo " Sezione  : ${sedeNomeSafe}"`,
+    `echo " Modalità : ${labelMode}"`,
+    `echo " URL      : $TARGET_URL"`,
+    `echo " Riavvia il Raspberry con: sudo reboot"`,
+    `echo "============================================================"`,
+    ``,
+  );
+
+  return lines.join('\n');
+}
+
+

@@ -37,6 +37,12 @@ import {
   saveListaAnimali,
   useListaAnimali,
 } from '../../utils/animaliStore';
+import {
+  DEFAULT_CATEGORIE_DOTAZIONE_MEZZI,
+  resetCategorieDotazioneMezzi,
+  salvaCategorieDotazioneMezzi,
+  useCategorieDotazioneMezzi,
+} from '../../utils/categorieDotazioneMezziStore';
 import { realtime } from '../../services/realtime';
 
 interface SezioneImpostazioniMacroCategoriaProps {
@@ -71,7 +77,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
   onChiudi,
   onApriBackupCategoria,
 }) => {
-  const [tabAttiva, setTabAttiva] = useState<'tutte' | TipoVoceImpostazioneMacro | 'deleghe' | 'animali'>('tutte');
+  const [tabAttiva, setTabAttiva] = useState<'tutte' | TipoVoceImpostazioneMacro | 'deleghe' | 'animali' | 'categorie_dotazione'>('tutte');
   const [ricerca, setRicerca] = useState('');
   const [ricercaDelegati, setRicercaDelegati] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -86,6 +92,18 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
   const salvaListaAnimaliAggiornata = (prossimaLista: string[], msg: string) => {
     const saved = saveListaAnimali(prossimaLista);
     realtime.syncListaAnimali(saved.lista, saved.updatedAt);
+    mostraFeedback(msg);
+  };
+
+  // Gestione Liste Categorie Dotazione Bordo (solo macrocategoria Mezzi & Flotta)
+  const categorieDotazione = useCategorieDotazioneMezzi();
+  const [nuovaCatDotazioneInput, setNuovaCatDotazioneInput] = useState('');
+  const [catDotazioneEditIndex, setCatDotazioneEditIndex] = useState<number | null>(null);
+  const [catDotazioneEditValore, setCatDotazioneEditValore] = useState('');
+
+  const salvaCategorieDotazioneAggiornate = (prossime: string[], msg: string) => {
+    const saved = salvaCategorieDotazioneMezzi(prossime);
+    realtime.syncCategorieDotazioneMezzi(saved.lista, saved.updatedAt);
     mostraFeedback(msg);
   };
 
@@ -154,7 +172,14 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
   const vociFiltrate = useMemo(() => {
     const q = ricerca.trim().toLowerCase();
     return vociMacro.filter((v) => {
-      if (tabAttiva !== 'tutte' && tabAttiva !== 'deleghe' && tabAttiva !== 'animali' && v.tipo !== tabAttiva) return false;
+      if (
+        tabAttiva !== 'tutte' &&
+        tabAttiva !== 'deleghe' &&
+        tabAttiva !== 'animali' &&
+        tabAttiva !== 'categorie_dotazione' &&
+        v.tipo !== tabAttiva
+      )
+        return false;
       if (!q) return true;
       return (
         v.titolo.toLowerCase().includes(q) ||
@@ -553,6 +578,21 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
               </button>
             )}
 
+            {macroId === 'mezzi' && (
+              <button
+                type="button"
+                onClick={() => setTabAttiva('categorie_dotazione')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase inline-flex items-center gap-1.5 transition-all cursor-pointer border ${
+                  tabAttiva === 'categorie_dotazione'
+                    ? 'bg-sky-400 text-slate-950 border-sky-300 shadow'
+                    : 'bg-slate-950 text-sky-300 border-sky-500/40 hover:border-sky-400'
+                }`}
+              >
+                <span>📦</span>
+                <span>Categorie Dotazione ({categorieDotazione.length})</span>
+              </button>
+            )}
+
             {canManageDelegations && (
               <button
                 type="button"
@@ -569,7 +609,7 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
             )}
           </div>
 
-          {tabAttiva !== 'deleghe' && tabAttiva !== 'animali' && (
+          {tabAttiva !== 'deleghe' && tabAttiva !== 'animali' && tabAttiva !== 'categorie_dotazione' && (
             <div className="relative w-full sm:w-64">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -719,6 +759,147 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
                           }}
                           className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950 text-rose-300 border border-slate-700 cursor-pointer"
                           title="Rimuovi animale dalla lista"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : tabAttiva === 'categorie_dotazione' && macroId === 'mezzi' ? (
+        <div className="bg-slate-900 border border-sky-500/40 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div>
+              <h3 className="text-sm font-black uppercase text-sky-300 flex items-center gap-2">
+                <span>📦</span>
+                <span>Liste Categorie Dotazione Bordo ({categorieDotazione.length})</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Gestisci le categorie che compaiono nel menù &ldquo;Categoria Dotazione&rdquo; quando si clicca su Nuova Dotazione Bordo. Include le {DEFAULT_CATEGORIE_DOTAZIONE_MEZZI.length} categorie predefinite, tutte modificabili anche da chi ha accesso alla sottosezione Dotazione Mezzi.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const reset = resetCategorieDotazioneMezzi();
+                realtime.syncCategorieDotazioneMezzi(reset.lista, reset.updatedAt);
+                mostraFeedback('Categorie Dotazione predefinite ripristinate.');
+              }}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Ripristina Predefinite</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = nuovaCatDotazioneInput.trim();
+              if (!clean) return;
+              if (categorieDotazione.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+                mostraFeedback(`La categoria "${clean}" è già presente.`);
+                return;
+              }
+              salvaCategorieDotazioneAggiornate(
+                [...categorieDotazione, clean],
+                `Categoria dotazione "${clean}" aggiunta al menù Nuova Dotazione Bordo.`
+              );
+              setNuovaCatDotazioneInput('');
+            }}
+            className="flex flex-col sm:flex-row gap-2"
+          >
+            <input
+              type="text"
+              value={nuovaCatDotazioneInput}
+              onChange={(e) => setNuovaCatDotazioneInput(e.target.value)}
+              placeholder="Nuova categoria dotazione (es. Elettromedicale, Protezione Civile, Kit Veterinario...)"
+              className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:ring-2 focus:ring-sky-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Aggiungi Categoria</span>
+            </button>
+          </form>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {categorieDotazione.map((categoria, idx) => {
+              const isEditing = catDotazioneEditIndex === idx;
+              return (
+                <div
+                  key={`${categoria}-${idx}`}
+                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                >
+                  {isEditing ? (
+                    <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={catDotazioneEditValore}
+                        onChange={(e) => setCatDotazioneEditValore(e.target.value)}
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-900 border border-sky-500/60 text-xs text-white"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = catDotazioneEditValore.trim();
+                          if (!clean) return;
+                          const next = categorieDotazione.map((c, i) => (i === idx ? clean : c));
+                          salvaCategorieDotazioneAggiornate(next, `Categoria aggiornata in "${clean}".`);
+                          setCatDotazioneEditIndex(null);
+                          setCatDotazioneEditValore('');
+                        }}
+                        className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                        title="Salva modifica"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatDotazioneEditIndex(null);
+                          setCatDotazioneEditValore('');
+                        }}
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        title="Annulla"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="text-xs font-bold text-white truncate">📦 {categoria}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCatDotazioneEditIndex(idx);
+                            setCatDotazioneEditValore(categoria);
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-blue-950 text-blue-300 border border-slate-700 cursor-pointer"
+                          title="Modifica nome categoria"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (categorieDotazione.length <= 1) {
+                              mostraFeedback('Deve rimanere almeno una categoria dotazione attiva.');
+                              return;
+                            }
+                            const next = categorieDotazione.filter((_, i) => i !== idx);
+                            salvaCategorieDotazioneAggiornate(next, `Categoria "${categoria}" rimossa.`);
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950 text-rose-300 border border-slate-700 cursor-pointer"
+                          title="Rimuovi categoria"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

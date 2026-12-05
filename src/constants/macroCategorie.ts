@@ -183,6 +183,7 @@ export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezion
   bacheca: [
     { id: 'elenco', numero: '1', titoloDefault: 'Consultazione Bacheca & Avvisi' },
     { id: 'pubblica', numero: '2', titoloDefault: 'Pubblica & Modifica Comunicazioni' },
+    { id: 'bacheche_sezione', numero: '3', titoloDefault: 'Link Bacheche di Sezione' },
   ],
   contatti: [
     { id: 'fornitore', numero: '1', titoloDefault: 'Fornitori DPI & Ricambi' },

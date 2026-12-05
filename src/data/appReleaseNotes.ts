@@ -52,6 +52,36 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.8.0',
+    dataPubblicazione: '2026-12-04',
+    oraPubblicazione: '16:40',
+    updatedAt: 1796398800000,
+    titolo: 'Novità Aggiornamento App v5.8.0 — Dotazione Mezzi, Contatti con Note di Debito/Ricevute, Donazioni Foglio di Viaggio, Bacheche di Sezione & Fix Condividi Posizione',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Mezzi & Flotta — Dotazione Mezzi, Guasti & Manutenzioni',
+        testo: 'Rimossa definitivamente la voce bloccata in Dotazione Mezzi e aggiunte le Liste Categorie Dotazione personalizzabili (comprese le categorie predefinite) visibili in Nuova Dotazione Bordo; abilitati inserimento, modifica e cancellazione per chi ha accesso a Dotazione Mezzi, Guasti & Sinistri e Manutenzione Mezzi & Tagliandi.',
+        scopes: ['admin', 'direttivo', 'mezzi'],
+      },
+      {
+        gruppoLabel: 'Contatti Fornitori / Clienti / Enti',
+        testo: 'Inclusi automaticamente in rubrica anche i destinatari di Note di Debito e Ricevute di Donazioni (anche già emesse), con elenco documenti in ogni scheda anagrafica completo di numero, data di emissione, importo e collegamento diretto all’eventuale servizio.',
+        scopes: ['admin', 'direttivo', 'tesoreria', 'centrale'],
+      },
+      {
+        gruppoLabel: 'Centrale Operativa — Archivio Fogli di Viaggio & Condividi Posizione',
+        testo: 'Aggiunta la 6ª sezione "Donazioni & Offerte" in Modifica Scheda Foglio di Viaggio con i metodi configurati in Coordinate Bancarie & Postali, il pulsante "Dichiara Accettato" per rimuovere l’evidenziazione lilla dai servizi non confermati in app e corretto il modale Condividi Posizione (scorrimento completo su PC/mobile e rimozione tasto duplicato).',
+        scopes: ['admin', 'direttivo', 'centrale', 'tesoreria'],
+      },
+      {
+        gruppoLabel: 'Bacheca — Link Bacheche di Sezione (Schermo Diviso 20s)',
+        testo: 'Creata la nuova sottosezione "3. Link Bacheche di Sezione" con link diretto per ogni sezione: parte superiore con le ultime 5 notizie generali non archiviate e parte inferiore con le ultime 5 notizie della sezione, una alla volta ogni 20 secondi con scorrimento automatico solo se necessario.',
+        scopes: ['admin', 'direttivo', 'bacheca', 'volontario', 'tutti'],
+      },
+    ],
+  },
+  {
     version: '5.7.9',
     dataPubblicazione: '2026-12-03',
     oraPubblicazione: '17:30',
