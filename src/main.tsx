@@ -6,6 +6,8 @@ import './index.css';
 import { initPWAUpdater } from './services/pwaUpdater';
 import { AppErrorBoundary } from './components/common/AppErrorBoundary';
 import { installApiAuthFetchInterceptor } from './utils/apiAuthFetch';
+import { bootstrapPersistenceVaultBeforeRender } from './utils/updatePersistenceVault';
+import { APP_VERSION } from './version';
 
 // Inizializza autenticazione automatica per tutte le chiamate /api/* (Firebase Bearer o PIN Volontario)
 installApiAuthFetchInterceptor();
@@ -13,7 +15,7 @@ installApiAuthFetchInterceptor();
 // Inizializza Service Worker e controllo aggiornamenti automatici su Android e Apple
 initPWAUpdater();
 
-// Rilevamento automatico superamento quota Google Maps Platform (Tier 1)
+// Rilevamento automatico superamento quota Google Maps Platform
 if (typeof window !== 'undefined') {
   (window as any).__CROCE_ORO_APP_MOUNTED__ = true;
   (window as any).gm_authFailure = () => {
@@ -29,10 +31,14 @@ if (typeof window !== 'undefined') {
   };
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <AppErrorBoundary>
-      <App />
-    </AppErrorBoundary>
-  </StrictMode>,
-);
+// Ripristina automaticamente eventuali dati dal Vault IndexedDB PRIMA del primo render di React
+// così nessun aggiornamento dell'App richiede export/import manuali di backup.
+bootstrapPersistenceVaultBeforeRender(APP_VERSION).finally(() => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
+    </StrictMode>,
+  );
+});

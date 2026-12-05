@@ -6,6 +6,8 @@ import {
   getSimulatedBrowserFromUrl,
   getSimulatedDisplayModeFromUrl
 } from '../utils/deviceSimulation';
+import { saveLocalPersistenceVault } from '../utils/updatePersistenceVault';
+import { realtime } from './realtime';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -204,6 +206,19 @@ export async function applicaAggiornamento(targetVersion: string, forzato: boole
   isUpdating = true;
   console.log(`[PWA Updater] Applicazione aggiornamento a v${targetVersion}...`);
 
+  // SALVATAGGIO AUTOMATICO ANTI-PERDITA DATI PRIMA DELL'AGGIORNAMENTO:
+  // Congela tutti i dati locali in IndexedDB (punto di ripristino pre-update) e invia eventuali modifiche pendenti al Cloud/Server
+  try {
+    await Promise.race([
+      Promise.allSettled([
+        saveLocalPersistenceVault(`pre_pwa_update_to_${targetVersion}`, APP_VERSION, `pre_update_${APP_VERSION}`),
+        realtime.flushOfflineQueue(),
+        realtime.retryDirtyLocalShards()
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 1500))
+    ]);
+  } catch {}
+
   try {
     sessionStorage.setItem(STORAGE_LAST_RELOAD_TIME, String(Date.now()));
     sessionStorage.setItem(STORAGE_LAST_RELOAD_VERSION, targetVersion);
@@ -367,8 +382,13 @@ export function initPWAUpdater() {
         }
 
         refreshing = true;
-        console.log('[PWA Updater] Nuovo controller attivo. Ricaricamento applicazione...');
-        window.location.reload();
+        console.log('[PWA Updater] Nuovo controller attivo. Salvataggio vault e ricaricamento applicazione...');
+        Promise.race([
+          saveLocalPersistenceVault('sw_controllerchange', APP_VERSION, `pre_update_${APP_VERSION}`),
+          new Promise((resolve) => setTimeout(resolve, 600))
+        ]).finally(() => {
+          window.location.reload();
+        });
       });
 
       // Ascolto messaggi inviati da /sw.js

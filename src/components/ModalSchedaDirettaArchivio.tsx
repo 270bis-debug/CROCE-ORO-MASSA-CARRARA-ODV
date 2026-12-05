@@ -26,7 +26,7 @@ import {
 } from '../data/tipologieServizio';
 import { useListaAnimali } from '../utils/animaliStore';
 import { IndirizzoCollezionato, ProprietarioImmobileData } from '../types/adminTypes';
-import { IndirizzoAutocompleteInput, RisultatoSelezioneIndirizzo } from './IndirizzoAutocompleteInput';
+import { IndirizzoAutocompleteInput, KnownAddressWithOrigin, RisultatoSelezioneIndirizzo } from './IndirizzoAutocompleteInput';
 import { formatDateItaly, formatISODateItaly, formatTimeItaly, getCurrentYearItaly } from '../utils/italianTime';
 
 export interface MembroEquipaggioSchedaDiretta {
@@ -185,7 +185,7 @@ interface ModalSchedaDirettaArchivioProps {
   flottaMezzi: string[];
   getKmInizialiSuggeriti?: (mezzo: string) => number | null;
   volontari: Array<{ id: string; nome: string; cognome: string; telefono?: string }>;
-  knownAddresses: IndirizzoCollezionato[];
+  knownAddresses: KnownAddressWithOrigin[];
   vetStructures: Array<{
     id: string;
     nome: string;

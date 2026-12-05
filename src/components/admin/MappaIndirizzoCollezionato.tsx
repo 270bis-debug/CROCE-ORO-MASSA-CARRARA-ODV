@@ -1,7 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { APIProvider, Map as GoogleMap, AdvancedMarker, Pin, useMap } from '@vis.gl/react-google-maps';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+import { APIProvider, Map as GoogleMap, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
 import {
   MapPin,
   Search,
@@ -12,10 +10,18 @@ import {
   Check,
   Navigation,
   Tag,
-  FileText
+  FileText,
+  Layers
 } from 'lucide-react';
 import { IndirizzoCollezionato } from '../../types/adminTypes';
 import { realtime } from '../../services/realtime';
+import {
+  GMP_ATTRIBUTION_IDS,
+  GMP_MAP_ID,
+  GoogleMapCameraSync,
+  GoogleMapUnavailablePanel,
+  useGoogleMapsConfig
+} from '../maps/GoogleMapsShared';
 
 interface MappaIndirizzoCollezionatoProps {
   indirizzoIniziale: IndirizzoCollezionato | null;
@@ -28,24 +34,16 @@ interface MappaIndirizzoCollezionatoProps {
 const DEFAULT_LAT = 44.0365;
 const DEFAULT_LNG = 10.1415;
 
-const MapCameraSync: React.FC<{ lat: number; lng: number }> = ({ lat, lng }) => {
-  const map = useMap();
-  const prevRef = useRef<{ lat: number; lng: number } | null>(null);
-
-  useEffect(() => {
-    if (!map) return;
-    if (
-      !prevRef.current ||
-      Math.abs(prevRef.current.lat - lat) > 0.00001 ||
-      Math.abs(prevRef.current.lng - lng) > 0.00001
-    ) {
-      map.panTo({ lat, lng });
-      prevRef.current = { lat, lng };
+function createSessionToken(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
     }
-  }, [map, lat, lng]);
-
-  return null;
-};
+  } catch {
+    // fallback
+  }
+  return `gmps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProps> = ({
   indirizzoIniziale,
@@ -65,6 +63,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
   );
   const [placeId, setPlaceId] = useState<string | undefined>(indirizzoIniziale?.placeId);
   const [googleMapsUri, setGoogleMapsUri] = useState<string | undefined>(indirizzoIniziale?.googleMapsUri);
+  const [tipoMappa, setTipoMappa] = useState<'roadmap' | 'hybrid'>('roadmap');
 
   const [queryMappa, setQueryMappa] = useState('');
   const [inRicerca, setInRicerca] = useState(false);
@@ -80,15 +79,13 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
       lng?: number;
       googleMapsUri?: string;
       typeLabel?: string;
+      needsDetails?: boolean;
     }>
   >([]);
 
-  const usaGoogleMaps = Boolean(googleMapsApiKey && !mapsQuotaExceeded);
-
-  // Refs fallback Leaflet quando Google Maps non ha chiave o quota esaurita
-  const leafletContainerRef = useRef<HTMLDivElement | null>(null);
-  const leafletMapRef = useRef<L.Map | null>(null);
-  const leafletMarkerRef = useRef<L.Marker | null>(null);
+  const sessionTokenRef = useRef<string>(createSessionToken());
+  const { apiKey, loading: loadingMapsKey, quotaExceeded } = useGoogleMapsConfig(googleMapsApiKey);
+  const usaGoogleMaps = Boolean(apiKey && !mapsQuotaExceeded && !quotaExceeded);
 
   const eseguiReverseGeocode = async (nuovaLat: number, nuovaLng: number) => {
     setInReverse(true);
@@ -124,90 +121,10 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
       typeof indirizzoIniziale.lat !== 'number' &&
       indirizzoIniziale.indirizzo?.trim()
     ) {
-      cercaCoordinateDaTesto(indirizzoIniziale.indirizzo, true);
+      void cercaCoordinateDaTesto(indirizzoIniziale.indirizzo, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [indirizzoIniziale?.id]);
-
-  // Setup fallback Leaflet quando Google Maps JS non è disponibile
-  useEffect(() => {
-    if (usaGoogleMaps) {
-      if (leafletMapRef.current) {
-        leafletMapRef.current.remove();
-        leafletMapRef.current = null;
-        leafletMarkerRef.current = null;
-      }
-      return;
-    }
-
-    if (!leafletContainerRef.current) return;
-    if (leafletMapRef.current) {
-      leafletMapRef.current.setView([lat, lng]);
-      if (leafletMarkerRef.current) {
-        leafletMarkerRef.current.setLatLng([lat, lng]);
-      }
-      return;
-    }
-
-    const map = L.map(leafletContainerRef.current, {
-      center: [lat, lng],
-      zoom: 16,
-      zoomControl: true
-    });
-
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap',
-      maxZoom: 19
-    }).addTo(map);
-
-    const pinIcon = L.divIcon({
-      className: 'indirizzo-collezionato-pin',
-      html: `<div style="width:32px;height:32px;border-radius:50%;background:#6366f1;border:3px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:14px;">📍</div>`,
-      iconSize: [32, 32],
-      iconAnchor: [16, 16]
-    });
-
-    const marker = L.marker([lat, lng], { draggable: true, icon: pinIcon }).addTo(map);
-
-    marker.on('dragend', () => {
-      const pos = marker.getLatLng();
-      setLat(pos.lat);
-      setLng(pos.lng);
-      setGoogleMapsUri(`https://www.google.com/maps?q=${pos.lat},${pos.lng}`);
-      void eseguiReverseGeocode(pos.lat, pos.lng);
-    });
-
-    map.on('click', (e: L.LeafletMouseEvent) => {
-      const { lat: cLat, lng: cLng } = e.latlng;
-      marker.setLatLng([cLat, cLng]);
-      setLat(cLat);
-      setLng(cLng);
-      setGoogleMapsUri(`https://www.google.com/maps?q=${cLat},${cLng}`);
-      void eseguiReverseGeocode(cLat, cLng);
-    });
-
-    leafletMapRef.current = map;
-    leafletMarkerRef.current = marker;
-
-    setTimeout(() => {
-      map.invalidateSize();
-    }, 150);
-
-    return () => {
-      map.remove();
-      leafletMapRef.current = null;
-      leafletMarkerRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [usaGoogleMaps]);
-
-  // Aggiorna marker Leaflet su cambi esterni di coordinate
-  useEffect(() => {
-    if (!usaGoogleMaps && leafletMapRef.current && leafletMarkerRef.current) {
-      leafletMarkerRef.current.setLatLng([lat, lng]);
-      leafletMapRef.current.panTo([lat, lng]);
-    }
-  }, [lat, lng, usaGoogleMaps]);
 
   const cercaCoordinateDaTesto = async (testo: string, silenzioso = false) => {
     const q = testo.trim();
@@ -232,7 +149,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
         setGoogleMapsUri(`https://www.google.com/maps?q=${data.result.lat},${data.result.lng}`);
         if (data.result.formattedAddress) setIndirizzoRilevato(data.result.formattedAddress);
         if (!silenzioso) {
-          setMessaggio('Pin posizionato sulle coordinate rilevate per questo indirizzo.');
+          setMessaggio('Pin posizionato sulle coordinate Google Maps rilevate per questo indirizzo.');
         }
       } else if (!silenzioso) {
         setMessaggio('Nessuna coordinata automatica trovata: puoi spostare manualmente il pin sulla mappa.');
@@ -255,7 +172,10 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
       const res = await fetch(`${baseUrl}/api/maps/search-places`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q })
+        body: JSON.stringify({
+          query: q,
+          sessionToken: sessionTokenRef.current
+        })
       });
       const data = await res.json().catch(() => ({}));
       if (data?.quotaExceeded) {
@@ -264,13 +184,71 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
       const list = Array.isArray(data?.results) ? data.results : [];
       setRisultatiRicerca(list);
       if (list.length === 0) {
-        setMessaggio('Nessun luogo trovato per la ricerca inserita.');
+        setMessaggio('Nessun luogo trovato su Google Maps per la ricerca inserita.');
       }
     } catch {
-      setMessaggio('Errore durante la ricerca online.');
+      setMessaggio('Errore durante la ricerca su Google Maps.');
     } finally {
       setInRicerca(false);
     }
+  };
+
+  const handleSelezionaRisultato = async (item: {
+    placeId?: string;
+    displayName: string;
+    formattedAddress: string;
+    lat?: number;
+    lng?: number;
+    googleMapsUri?: string;
+    needsDetails?: boolean;
+  }) => {
+    let finalLat = item.lat;
+    let finalLng = item.lng;
+    let finalAddr = item.formattedAddress;
+    let finalUri = item.googleMapsUri;
+
+    if (item.placeId && (item.needsDetails || typeof finalLat !== 'number' || typeof finalLng !== 'number')) {
+      setInRicerca(true);
+      try {
+        const baseUrl = realtime.getApiBaseUrl();
+        const res = await fetch(`${baseUrl}/api/maps/place-details`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            placeId: item.placeId,
+            sessionToken: sessionTokenRef.current
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data?.result) {
+          if (typeof data.result.lat === 'number') finalLat = data.result.lat;
+          if (typeof data.result.lng === 'number') finalLng = data.result.lng;
+          if (data.result.formattedAddress) finalAddr = data.result.formattedAddress;
+          if (data.result.googleMapsUri) finalUri = data.result.googleMapsUri;
+        }
+      } catch {
+        // fallback al testo selezionato
+      } finally {
+        setInRicerca(false);
+        sessionTokenRef.current = createSessionToken();
+      }
+    }
+
+    if (typeof finalLat === 'number' && typeof finalLng === 'number') {
+      setLat(finalLat);
+      setLng(finalLng);
+    }
+    if (item.placeId) setPlaceId(item.placeId);
+    if (finalUri) setGoogleMapsUri(finalUri);
+    else if (typeof finalLat === 'number' && typeof finalLng === 'number') {
+      setGoogleMapsUri(`https://www.google.com/maps?q=${finalLat},${finalLng}`);
+    }
+    if (!nome.trim() && item.displayName && item.displayName !== finalAddr) {
+      setNome(item.displayName);
+    }
+    setIndirizzo(finalAddr);
+    setIndirizzoRilevato(finalAddr);
+    setRisultatiRicerca([]);
   };
 
   const handleAggiornaPosizionePin = (nuovaLat: number, nuovaLng: number) => {
@@ -283,7 +261,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!indirizzo.trim()) {
-      setMessaggio('Il testo dell\'indirizzo è obbligatorio.');
+      setMessaggio("Il testo dell'indirizzo è obbligatorio.");
       return;
     }
 
@@ -318,10 +296,10 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
             </div>
             <div>
               <h3 className="text-base font-bold text-white leading-tight">
-                {indirizzoIniziale ? 'Modifica Indirizzo Collezionato e Pin Mappa' : 'Nuovo Indirizzo Collezionato'}
+                {indirizzoIniziale ? 'Modifica Indirizzo Collezionato e Pin Google Maps' : 'Nuovo Indirizzo Collezionato'}
               </h3>
               <p className="text-xs text-slate-400">
-                Assegna un nome separato dall'indirizzo, correggi il testo o trascina il pin sulla mappa.
+                Assegna un nome separato dall&apos;indirizzo, correggi il testo o trascina il pin su Google Maps.
               </p>
             </div>
           </div>
@@ -341,7 +319,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
             <div>
               <label className="block text-slate-300 font-semibold mb-1 flex items-center gap-1.5">
                 <Tag className="w-3.5 h-3.5 text-amber-400" />
-                <span>Nome Luogo / Etichetta (distinto dall'indirizzo)</span>
+                <span>Nome Luogo / Etichetta (distinto dall&apos;indirizzo)</span>
               </label>
               <input
                 type="text"
@@ -371,7 +349,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
                   onClick={() => cercaCoordinateDaTesto(indirizzo)}
                   disabled={inRicerca || !indirizzo.trim()}
                   className="px-3 py-2 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 border border-indigo-500/40 font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 flex items-center gap-1"
-                  title="Centra il pin sulla mappa partendo dal testo dell'indirizzo"
+                  title="Centra il pin su Google Maps partendo dal testo dell'indirizzo"
                 >
                   {inRicerca ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
                   <span>Posiziona Pin</span>
@@ -380,7 +358,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
             </div>
           </div>
 
-          {/* Barra ricerca luogo/attività su mappa */}
+          {/* Barra ricerca luogo/attività su Google Maps */}
           <div className="p-3 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-2.5">
             <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
@@ -395,7 +373,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
                       void cercaSuMappa();
                     }
                   }}
-                  placeholder="Cerca attività, ufficio o indirizzo su Google Maps per centrare il pin..."
+                  placeholder="Cerca attività, ufficio o indirizzo con civico su Google Maps..."
                   className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white placeholder-slate-500 focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                 />
               </div>
@@ -405,7 +383,16 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
                 disabled={inRicerca || queryMappa.trim().length < 2}
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold border border-slate-700 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
               >
-                Cerca su Mappa
+                Cerca su Google Maps
+              </button>
+              <button
+                type="button"
+                onClick={() => setTipoMappa(tipoMappa === 'roadmap' ? 'hybrid' : 'roadmap')}
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 font-semibold border border-slate-700 cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5"
+                title="Alterna vista Stradale / Satellite Google"
+              >
+                <Layers className="w-3.5 h-3.5 text-cyan-400" />
+                <span>{tipoMappa === 'roadmap' ? 'Satellite' : 'Stradale'}</span>
               </button>
             </div>
 
@@ -415,20 +402,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
                   <button
                     key={`${item.placeId || idx}`}
                     type="button"
-                    onClick={() => {
-                      if (typeof item.lat === 'number' && typeof item.lng === 'number') {
-                        setLat(item.lat);
-                        setLng(item.lng);
-                      }
-                      if (item.placeId) setPlaceId(item.placeId);
-                      if (item.googleMapsUri) setGoogleMapsUri(item.googleMapsUri);
-                      if (!nome.trim() && item.displayName && item.displayName !== item.formattedAddress) {
-                        setNome(item.displayName);
-                      }
-                      setIndirizzo(item.formattedAddress);
-                      setIndirizzoRilevato(item.formattedAddress);
-                      setRisultatiRicerca([]);
-                    }}
+                    onClick={() => void handleSelezionaRisultato(item)}
                     className="w-full text-left px-3 py-2 hover:bg-indigo-950/50 transition-colors cursor-pointer flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
@@ -443,22 +417,23 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
               </div>
             )}
 
-            {/* Mappa interattiva visualizzabile (altezza fissa 320px per evitare collasso 0x0) */}
+            {/* Mappa Google Maps interattiva (altezza esplicita 320px) */}
             <div className="rounded-xl overflow-hidden border border-slate-700 relative bg-slate-900" style={{ height: '320px' }}>
               {usaGoogleMaps ? (
                 <APIProvider
-                  apiKey={googleMapsApiKey}
+                  apiKey={apiKey}
                   libraries={['marker']}
                   language="it"
                   region="IT"
                 >
                   <GoogleMap
-                    mapId="DEMO_MAP_ID"
+                    mapId={GMP_MAP_ID}
                     defaultCenter={{ lat, lng }}
                     defaultZoom={16}
+                    mapTypeId={tipoMappa}
                     gestureHandling="greedy"
                     style={{ width: '100%', height: '320px' }}
-                    internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+                    internalUsageAttributionIds={GMP_ATTRIBUTION_IDS}
                     onClick={(e) => {
                       const ll = e.detail?.latLng;
                       if (ll) {
@@ -466,7 +441,7 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
                       }
                     }}
                   >
-                    <MapCameraSync lat={lat} lng={lng} />
+                    <GoogleMapCameraSync lat={lat} lng={lng} />
                     <AdvancedMarker
                       position={{ lat, lng }}
                       draggable={true}
@@ -488,7 +463,13 @@ export const MappaIndirizzoCollezionato: React.FC<MappaIndirizzoCollezionatoProp
                   </GoogleMap>
                 </APIProvider>
               ) : (
-                <div ref={leafletContainerRef} style={{ width: '100%', height: '320px' }} />
+                <GoogleMapUnavailablePanel
+                  loading={loadingMapsKey}
+                  height="320px"
+                  lat={lat}
+                  lng={lng}
+                  label={nome || indirizzo}
+                />
               )}
             </div>
 

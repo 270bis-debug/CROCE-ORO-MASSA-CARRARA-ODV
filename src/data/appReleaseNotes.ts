@@ -52,6 +52,26 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.8.1',
+    dataPubblicazione: '2026-12-05',
+    oraPubblicazione: '17:30',
+    updatedAt: 1796488200000,
+    titolo: 'Novità Aggiornamento App v5.8.1 — Google Maps Completo, Autocompletamento Indirizzi con Archivio e Civico & Protezione Automatica Dati tra Aggiornamenti',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Google Maps Platform & Ricerca Indirizzi con Archivio',
+        testo: 'Sostituito integralmente OpenStreetMap/Nominatim/Leaflet con Google Maps Platform in tutta l’app (Mappa Operativa, Sedi Associative, Luoghi di Timbratura, Residenze e Indirizzi Collezionati). Durante la digitazione di un indirizzo vengono ora suggeriti subito tutti i luoghi già presenti negli archivi (Indirizzi Collezionati, Archivio Servizi, Rubrica Contatti, Sedi, Luoghi Timbratura e Strutture Veterinarie) e il numero civico digitato non viene più rimosso.',
+        scopes: ['tutti', 'centrale', 'admin', 'direttivo', 'volontario'],
+      },
+      {
+        gruppoLabel: 'Protezione Automatica Dati tra Aggiornamenti App',
+        testo: 'Introdotto il Vault automatico su IndexedDB con salvataggio continuo e snapshot pre-aggiornamento: d’ora in avanti tutti i dati inseriti vengono preservati e ripristinati automaticamente a ogni futura versione dell’app senza più dover esportare o re-importare backup manuali.',
+        scopes: ['tutti', 'admin', 'direttivo', 'centrale', 'volontario'],
+      },
+    ],
+  },
+  {
     version: '5.8.0',
     dataPubblicazione: '2026-12-04',
     oraPubblicazione: '16:40',

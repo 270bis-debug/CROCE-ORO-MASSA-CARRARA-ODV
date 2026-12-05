@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { MapPin, Navigation, Search, PlusCircle, RefreshCw, Compass } from 'lucide-react';
+import { MapPin, Navigation, Search, PlusCircle, RefreshCw, Compass, AlertCircle } from 'lucide-react';
 import { IndirizzoCollezionato } from '../types/adminTypes';
 import { realtime } from '../services/realtime';
 
@@ -13,13 +13,17 @@ export interface RisultatoSelezioneIndirizzo {
   isNewOnline: boolean;
 }
 
+export interface KnownAddressWithOrigin extends IndirizzoCollezionato {
+  categoriaArchivio?: string;
+}
+
 interface IndirizzoAutocompleteInputProps {
   value: string;
   onChange: (value: string) => void;
   onSelectAddress?: (info: RisultatoSelezioneIndirizzo) => void;
   onClear?: () => void;
   onBlurCommit?: (value: string) => void;
-  knownAddresses: IndirizzoCollezionato[];
+  knownAddresses: KnownAddressWithOrigin[];
   vetStructures?: Array<{
     id: string;
     nome: string;
@@ -48,7 +52,76 @@ interface OnlinePlaceResult {
   lng?: number;
   googleMapsUri?: string;
   typeLabel?: string;
-  source: 'google_maps' | 'openstreetmap';
+  needsDetails?: boolean;
+  source: 'google_maps';
+}
+
+function normalizeSearchText(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[,.;:()/\\\-–—'"`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function createSessionToken(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {}
+  return `gmp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Estrae un eventuale numero civico digitato dall'utente dopo un nome di via/piazza
+ * (es. "Via Cavaiola, 27 54033 Carrara" -> { street: "via cavaiola", civico: "27" }).
+ * Esclude numeri a 5 cifre (CAP).
+ */
+function extractTypedStreetAndCivico(rawQuery: string): { streetNorm: string; civico: string } | null {
+  const clean = rawQuery.trim();
+  const match = clean.match(
+    /^((?:via|viale|v\.le|piazza|p\.zza|p\.za|corso|largo|vicolo|strada|localit[aà]|loc\.|frazione|borgo|salita|lungomare|piazzale)\s+[a-zA-ZÀ-ÿ'’.\s-]+?)(?:,|\s+n\.?|\s+nr\.?|\s+)(\d{1,4}(?:\/[a-zA-Z0-9]+|[a-zA-Z])?)(?:\b|$)/i
+  );
+  if (!match) return null;
+  const street = match[1].trim();
+  const civico = match[2].trim();
+  // Ignora se il numero sembra un CAP a 5 cifre
+  if (/^\d{5}$/.test(civico)) return null;
+  return { streetNorm: normalizeSearchText(street), civico };
+}
+
+/**
+ * Se l'utente ha digitato esplicitamente un numero civico per quella via (es. "Via Cavaiola, 27")
+ * e il suggerimento di Google Maps restituisce solo la via senza civico (es. "Via Cavaiola, 54033 Carrara MS, Italia"),
+ * reinserisce il civico esatto subito dopo il nome della via così non va mai perso.
+ */
+function ensureTypedCivicoPreserved(suggestedAddress: string, rawQuery: string): string {
+  const parsed = extractTypedStreetAndCivico(rawQuery);
+  if (!parsed) return suggestedAddress;
+  const normSug = normalizeSearchText(suggestedAddress);
+  if (!normSug.includes(parsed.streetNorm)) return suggestedAddress;
+
+  // Controlla se il suggerimento contiene già il civico (o un altro civico nella prima parte prima della virgola)
+  const parts = suggestedAddress.split(',');
+  const firstPart = (parts[0] || '').trim();
+  const secondPart = (parts[1] || '').trim();
+  const civicoRegex = new RegExp(`\\b${parsed.civico.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+
+  if (civicoRegex.test(firstPart) || civicoRegex.test(secondPart)) {
+    return suggestedAddress;
+  }
+  // Se nella prima o seconda parte c'è già un civico diverso (1-4 cifre non CAP), non sovrascrivere
+  if (/\b\d{1,4}[a-zA-Z]?\b/.test(firstPart) || /^\d{1,4}[a-zA-Z]?$/.test(secondPart)) {
+    return suggestedAddress;
+  }
+
+  if (parts.length > 1) {
+    return `${firstPart}, ${parsed.civico}, ${parts.slice(1).join(',').trim()}`;
+  }
+  return `${firstPart}, ${parsed.civico}`;
 }
 
 export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProps> = ({
@@ -66,11 +139,16 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
   hasClearButton = true
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const sessionTokenRef = useRef<string>('');
+  const lastQueriedRef = useRef<string>('');
+
   const [aperto, setAperto] = useState(false);
   const [cercaOnlineForzato, setCercaOnlineForzato] = useState(false);
   const [inRicercaOnline, setInRicercaOnline] = useState(false);
+  const [inDettaglioLuogo, setInDettaglioLuogo] = useState(false);
   const [risultatiOnline, setRisultatiOnline] = useState<OnlinePlaceResult[]>([]);
-  const lastQueriedRef = useRef<string>('');
+  const [missingApiKey, setMissingApiKey] = useState(false);
+  const [erroreRicercaOnline, setErroreRicercaOnline] = useState<string | null>(null);
 
   const query = value.trim();
 
@@ -85,10 +163,15 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  // Suggerimenti da indirizzi noti (Indirizzi Collezionati, Strutture Vet, Sedi Croce Oro)
+  // Suggerimenti da TUTTO l'archivio locale (Indirizzi Collezionati, Archivio Servizi, Rubrica Contatti, Sedi, Cliniche Vet)
+  // con ricerca flessibile a token (ignora virgole, accenti, punteggiatura e ordine delle parole)
   const suggerimentiNoti = useMemo(() => {
     if (query.length < 2) return [];
-    const q = query.toLowerCase();
+    const normQuery = normalizeSearchText(query);
+    if (!normQuery) return [];
+    const tokens = normQuery.split(' ').filter(Boolean);
+    if (tokens.length === 0) return [];
+
     const seen = new Set<string>();
     const out: Array<{
       key: string;
@@ -99,25 +182,40 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
       lng?: number;
       placeId?: string;
       googleMapsUri?: string;
+      score: number;
     }> = [];
+
+    const matchesTokens = (haystackNorm: string): number => {
+      for (const tok of tokens) {
+        if (!haystackNorm.includes(tok)) return 0;
+      }
+      let score = 10;
+      if (haystackNorm.startsWith(normQuery)) score += 30;
+      else if (haystackNorm.includes(normQuery)) score += 15;
+      return score;
+    };
 
     for (const item of knownAddresses || []) {
       const ind = (item.indirizzo || '').trim();
       const nom = (item.nome || '').trim();
       if (!ind) continue;
-      if (ind.toLowerCase().includes(q) || (nom && nom.toLowerCase().includes(q))) {
-        const keyNorm = ind.toLowerCase();
+      const hay = normalizeSearchText(`${nom} ${ind} ${item.note || ''}`);
+      const baseScore = matchesTokens(hay);
+      if (baseScore > 0) {
+        const keyNorm = normalizeSearchText(ind);
         if (!seen.has(keyNorm)) {
           seen.add(keyNorm);
+          const usageBoost = Math.min(20, Number(item.utilizzi || 0));
           out.push({
             key: `col-${item.id}`,
             titolo: nom || ind,
             indirizzo: ind,
-            categoria: 'Indirizzo Collezionato',
+            categoria: item.categoriaArchivio || 'Indirizzo in Archivio',
             lat: item.lat,
             lng: item.lng,
             placeId: item.placeId,
-            googleMapsUri: item.googleMapsUri
+            googleMapsUri: item.googleMapsUri,
+            score: baseScore + usageBoost + (item.lat ? 5 : 0)
           });
         }
       }
@@ -125,12 +223,10 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
 
     for (const s of sediCroceOro || []) {
       const full = `${s.nome}, ${s.indirizzoCompleto}`;
-      if (
-        s.nome.toLowerCase().includes(q) ||
-        (s.sezione && s.sezione.toLowerCase().includes(q)) ||
-        s.indirizzoCompleto.toLowerCase().includes(q)
-      ) {
-        const keyNorm = full.toLowerCase();
+      const hay = normalizeSearchText(`${s.nome} ${s.sezione || ''} ${s.indirizzoCompleto}`);
+      const baseScore = matchesTokens(hay);
+      if (baseScore > 0) {
+        const keyNorm = normalizeSearchText(full);
         if (!seen.has(keyNorm)) {
           seen.add(keyNorm);
           out.push({
@@ -139,7 +235,8 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
             indirizzo: full,
             categoria: 'Sede Croce Oro',
             lat: s.coordinate?.lat,
-            lng: s.coordinate?.lng
+            lng: s.coordinate?.lng,
+            score: baseScore + 12
           });
         }
       }
@@ -147,28 +244,29 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
 
     for (const v of vetStructures || []) {
       const full = `${v.nome}, ${v.indirizzoCompleto}`;
-      if (
-        v.nome.toLowerCase().includes(q) ||
-        v.indirizzoCompleto.toLowerCase().includes(q) ||
-        (v.comune && v.comune.toLowerCase().includes(q))
-      ) {
-        const keyNorm = full.toLowerCase();
+      const hay = normalizeSearchText(`${v.nome} ${v.indirizzoCompleto} ${v.comune || ''}`);
+      const baseScore = matchesTokens(hay);
+      if (baseScore > 0) {
+        const keyNorm = normalizeSearchText(full);
         if (!seen.has(keyNorm)) {
           seen.add(keyNorm);
           out.push({
             key: `vet-${v.id}`,
             titolo: v.nome,
             indirizzo: full,
-            categoria: v.h24 ? 'Struttura Vet H24' : 'Struttura Veterinaria'
+            categoria: v.h24 ? 'Struttura Vet H24' : 'Struttura Veterinaria',
+            score: baseScore + 10
           });
         }
       }
     }
 
-    return out.slice(0, 8);
+    out.sort((a, b) => b.score - a.score);
+    return out.slice(0, 10);
   }, [query, knownAddresses, vetStructures, sediCroceOro]);
 
-  // Ricerca automatica su Internet / Google Maps quando non ci sono corrispondenze note (o se forzata)
+  // Ricerca su Google Maps Places API (New) con session token:
+  // parte automaticamente se non ci sono corrispondenze in archivio oppure se forzata dall'operatore
   useEffect(() => {
     const shouldSearchOnline =
       aperto &&
@@ -185,30 +283,57 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
 
     if (lastQueriedRef.current === query) return;
 
-    const timer = setTimeout(async () => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
       lastQueriedRef.current = query;
+      if (!sessionTokenRef.current) {
+        sessionTokenRef.current = createSessionToken();
+      }
       setInRicercaOnline(true);
+      setErroreRicercaOnline(null);
       try {
         const baseUrl = realtime.getApiBaseUrl();
         const res = await fetch(`${baseUrl}/api/maps/search-places`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query })
+          body: JSON.stringify({
+            query,
+            sessionToken: sessionTokenRef.current
+          })
         });
+        if (cancelled) return;
         const data = await res.json().catch(() => ({}));
         if (data?.quotaExceeded) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+          setErroreRicercaOnline('Quota giornaliera Google Maps esaurita.');
+          setRisultatiOnline([]);
+          return;
         }
-        const list = Array.isArray(data?.results) ? data.results : [];
+        setMissingApiKey(Boolean(data?.missingApiKey));
+        const rawList: OnlinePlaceResult[] = Array.isArray(data?.results) ? data.results : [];
+        // Preserva sempre un eventuale civico digitato esplicitamente dall'utente
+        const list = rawList.map((p) => ({
+          ...p,
+          formattedAddress: ensureTypedCivicoPreserved(p.formattedAddress, query)
+        }));
         setRisultatiOnline(list);
       } catch {
-        setRisultatiOnline([]);
+        if (!cancelled) {
+          setRisultatiOnline([]);
+          setErroreRicercaOnline('Impossibile contattare Google Maps al momento.');
+        }
       } finally {
-        setInRicercaOnline(false);
+        if (!cancelled) {
+          setInRicercaOnline(false);
+        }
       }
     }, 320);
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [aperto, query, suggerimentiNoti.length, cercaOnlineForzato]);
 
   const borderRingClass =
@@ -217,6 +342,7 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
       : 'border-sky-500/30 focus:ring-sky-500';
 
   const handleSelectKnown = (item: (typeof suggerimentiNoti)[number]) => {
+    sessionTokenRef.current = '';
     onChange(item.indirizzo);
     onSelectAddress?.({
       indirizzo: item.indirizzo,
@@ -231,24 +357,84 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
     setCercaOnlineForzato(false);
   };
 
-  const handleSelectOnlineCrea = (place?: OnlinePlaceResult) => {
-    const chosenAddress = place ? place.formattedAddress : query;
+  const handleSelectOnlineCrea = async (place?: OnlinePlaceResult) => {
+    if (!place) {
+      sessionTokenRef.current = '';
+      onChange(query);
+      onSelectAddress?.({
+        indirizzo: query,
+        isNewOnline: true
+      });
+      setAperto(false);
+      setCercaOnlineForzato(false);
+      return;
+    }
+
+    let resolved: OnlinePlaceResult = place;
+
+    // Se è una prediction da Places Autocomplete senza lat/lng, risolvi con Place Details usando lo STESSO sessionToken
+    if (place.placeId && (place.needsDetails || typeof place.lat !== 'number' || typeof place.lng !== 'number')) {
+      setInDettaglioLuogo(true);
+      try {
+        const baseUrl = realtime.getApiBaseUrl();
+        const res = await fetch(`${baseUrl}/api/maps/place-details`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            placeId: place.placeId,
+            sessionToken: sessionTokenRef.current || undefined
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data?.quotaExceeded) {
+          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        }
+        if (data?.result) {
+          resolved = {
+            ...place,
+            displayName: data.result.displayName || place.displayName,
+            formattedAddress: ensureTypedCivicoPreserved(
+              data.result.formattedAddress || place.formattedAddress,
+              query
+            ),
+            lat: typeof data.result.lat === 'number' ? data.result.lat : place.lat,
+            lng: typeof data.result.lng === 'number' ? data.result.lng : place.lng,
+            googleMapsUri: data.result.googleMapsUri || place.googleMapsUri,
+            placeId: data.result.placeId || place.placeId,
+            source: 'google_maps'
+          };
+        }
+      } catch {
+        // Usa i dati della prediction se details fallisce
+      } finally {
+        setInDettaglioLuogo(false);
+      }
+    }
+
+    // Consuma e resetta il sessionToken dopo la selezione
+    sessionTokenRef.current = '';
+
+    const chosenAddress = ensureTypedCivicoPreserved(resolved.formattedAddress || query, query);
     const chosenName =
-      place && place.displayName && place.displayName.toLowerCase() !== chosenAddress.toLowerCase()
-        ? place.displayName
+      resolved.displayName &&
+      normalizeSearchText(resolved.displayName) !== normalizeSearchText(chosenAddress) &&
+      !normalizeSearchText(chosenAddress).startsWith(normalizeSearchText(resolved.displayName))
+        ? resolved.displayName
         : undefined;
-    const finalText = chosenName && !chosenAddress.toLowerCase().includes(chosenName.toLowerCase())
-      ? `${chosenName}, ${chosenAddress}`
-      : chosenAddress;
+
+    const finalText =
+      chosenName && !normalizeSearchText(chosenAddress).includes(normalizeSearchText(chosenName))
+        ? `${chosenName}, ${chosenAddress}`
+        : chosenAddress;
 
     onChange(finalText);
     onSelectAddress?.({
       indirizzo: finalText,
       nome: chosenName,
-      lat: place?.lat,
-      lng: place?.lng,
-      placeId: place?.placeId,
-      googleMapsUri: place?.googleMapsUri,
+      lat: resolved.lat,
+      lng: resolved.lng,
+      placeId: resolved.placeId,
+      googleMapsUri: resolved.googleMapsUri,
       isNewOnline: true
     });
     setAperto(false);
@@ -303,6 +489,8 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
             onClear?.();
             setRisultatiOnline([]);
             lastQueriedRef.current = '';
+            sessionTokenRef.current = '';
+            setErroreRicercaOnline(null);
           }}
           className="absolute right-2 top-2 text-[10px] px-2.5 py-1 rounded-md bg-red-950/70 hover:bg-red-900 text-red-300 border border-red-800/50 transition-colors cursor-pointer"
         >
@@ -311,20 +499,20 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
       )}
 
       {mostraDropdown && (
-        <div className="absolute left-0 right-0 mt-1.5 z-50 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden max-h-72 overflow-y-auto">
+        <div className="absolute left-0 right-0 mt-1.5 z-50 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden max-h-80 overflow-y-auto">
           {suggerimentiNoti.length > 0 && !cercaOnlineForzato && (
             <div>
-              <div className="px-3 py-1.5 bg-slate-950/90 border-b border-slate-800 text-[11px] font-semibold text-slate-300 flex items-center justify-between">
-                <span>Indirizzi Già Noti</span>
+              <div className="px-3 py-1.5 bg-slate-950/90 border-b border-slate-800 text-[11px] font-semibold text-slate-200 flex items-center justify-between gap-2">
+                <span>Luoghi già in Archivio ({suggerimentiNoti.length})</span>
                 <button
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
                     setCercaOnlineForzato(true);
                   }}
-                  className="text-[11px] text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                  className="text-[11px] text-amber-300 hover:text-amber-200 underline cursor-pointer shrink-0"
                 >
-                  Cerca altro da Internet (CREA)
+                  Cerca su Google Maps (CREA)
                 </button>
               </div>
               <div className="divide-y divide-slate-800/80">
@@ -347,8 +535,8 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                           {item.indirizzo}
                         </div>
                       )}
-                      <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 tabular-nums">
-                        <span>{item.categoria}</span>
+                      <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 tabular-nums flex-wrap">
+                        <span className="text-sky-300 font-medium">{item.categoria}</span>
                         {typeof item.lat === 'number' && typeof item.lng === 'number' && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -368,10 +556,10 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
 
           {(suggerimentiNoti.length === 0 || cercaOnlineForzato) && (
             <div>
-              <div className="px-3 py-1.5 bg-slate-950/90 border-b border-slate-800 text-[11px] font-semibold text-amber-300 flex items-center justify-between">
+              <div className="px-3 py-1.5 bg-slate-950/90 border-b border-slate-800 text-[11px] font-semibold text-amber-300 flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5">
                   <Search className="w-3.5 h-3.5" />
-                  <span>Ricerca Online / Google Maps (CREA nuovo indirizzo)</span>
+                  <span>Google Maps (CREA nuovo indirizzo)</span>
                 </span>
                 {cercaOnlineForzato && suggerimentiNoti.length > 0 && (
                   <button
@@ -380,17 +568,37 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                       e.preventDefault();
                       setCercaOnlineForzato(false);
                     }}
-                    className="text-[11px] text-slate-400 hover:text-white underline cursor-pointer"
+                    className="text-[11px] text-slate-300 hover:text-white underline cursor-pointer shrink-0"
                   >
-                    Torna ai noti
+                    Torna all&apos;Archivio ({suggerimentiNoti.length})
                   </button>
                 )}
               </div>
 
-              {inRicercaOnline && (
+              {(inRicercaOnline || inDettaglioLuogo) && (
                 <div className="px-3 py-2.5 text-xs text-slate-300 flex items-center gap-2">
                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                  <span>Ricerca indirizzo o attività su internet in corso...</span>
+                  <span>
+                    {inDettaglioLuogo
+                      ? 'Recupero coordinate GPS esatte da Google Maps...'
+                      : 'Ricerca indirizzo con civico su Google Maps in corso...'}
+                  </span>
+                </div>
+              )}
+
+              {missingApiKey && !inRicercaOnline && (
+                <div className="px-3 py-2 text-[11px] text-amber-300 bg-amber-950/30 border-b border-slate-800 flex items-start gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                  <span>
+                    Chiave Google Maps non ancora configurata: puoi comunque salvare l&apos;indirizzo esatto con &quot;Salva così&quot; qui sotto.
+                  </span>
+                </div>
+              )}
+
+              {erroreRicercaOnline && !inRicercaOnline && (
+                <div className="px-3 py-2 text-[11px] text-amber-300 bg-amber-950/30 border-b border-slate-800 flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                  <span>{erroreRicercaOnline}</span>
                 </div>
               )}
 
@@ -401,7 +609,7 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                     type="button"
                     onMouseDown={(e) => {
                       e.preventDefault();
-                      handleSelectOnlineCrea(place);
+                      void handleSelectOnlineCrea(place);
                     }}
                     className="w-full text-left px-3 py-2.5 hover:bg-amber-950/30 transition-colors cursor-pointer flex items-start justify-between gap-2"
                   >
@@ -412,14 +620,15 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                         </span>
                         <span>{place.formattedAddress}</span>
                       </div>
-                      {place.displayName && place.displayName.toLowerCase() !== place.formattedAddress.toLowerCase() && (
-                        <div className="text-[11px] text-slate-300 mt-0.5 truncate">
-                          {place.displayName}
-                          {place.typeLabel ? ` · ${place.typeLabel}` : ''}
-                        </div>
-                      )}
+                      {place.displayName &&
+                        normalizeSearchText(place.displayName) !== normalizeSearchText(place.formattedAddress) && (
+                          <div className="text-[11px] text-slate-300 mt-0.5 truncate">
+                            {place.displayName}
+                            {place.typeLabel ? ` · ${place.typeLabel}` : ''}
+                          </div>
+                        )}
                       <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 tabular-nums">
-                        <span>{place.source === 'google_maps' ? 'Google Maps' : 'OpenStreetMap'}</span>
+                        <span className="text-emerald-300 font-medium">Google Maps</span>
                         {typeof place.lat === 'number' && typeof place.lng === 'number' && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -434,12 +643,12 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                   </button>
                 ))}
 
-                {/* Opzione diretta CREA <testo digitato> sempre disponibile */}
+                {/* Opzione diretta CREA <testo digitato> sempre disponibile con civico esatto */}
                 <button
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    handleSelectOnlineCrea(undefined);
+                    void handleSelectOnlineCrea(undefined);
                   }}
                   className="w-full text-left px-3 py-2.5 bg-slate-950/60 hover:bg-amber-950/40 transition-colors cursor-pointer flex items-center justify-between gap-2"
                 >

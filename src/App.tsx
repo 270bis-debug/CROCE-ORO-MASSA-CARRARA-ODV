@@ -411,7 +411,13 @@ import {
 import { ModalCentroNotifiche } from './components/ModalCentroNotifiche';
 import { ModalNuovoServizioAutonomo, DatiNuovoServizioAutonomo } from './components/ModalNuovoServizioAutonomo';
 import { ModalCorsoVolontario } from './components/ModalCorsoVolontario';
-import { IndirizzoAutocompleteInput } from './components/IndirizzoAutocompleteInput';
+import { IndirizzoAutocompleteInput, KnownAddressWithOrigin } from './components/IndirizzoAutocompleteInput';
+import {
+  collectProtectedLocalStorageEntries,
+  restoreProtectedLocalStorageEntries,
+  saveLocalPersistenceVault,
+  startAutoPersistenceVault
+} from './utils/updatePersistenceVault';
 import {
   PannelloTimbraturaVolontario,
   calcolaDistanzaMetri,
@@ -2865,16 +2871,21 @@ export default function App() {
           if (geo?.quotaExceeded) {
             window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
           }
-          if (typeof geo?.lat === 'number' && typeof geo?.lng === 'number') {
+          const geoRes = geo?.result || geo;
+          if (typeof geoRes?.lat === 'number' && typeof geoRes?.lng === 'number') {
             const enriched: IndirizzoCollezionato = {
               ...record,
-              lat: geo.lat,
-              lng: geo.lng,
-              placeId: record.placeId || geo.placeId,
+              lat: geoRes.lat,
+              lng: geoRes.lng,
+              placeId: record.placeId || geoRes.placeId,
               dataUltimaModifica: new Date().toISOString()
             };
             setIndirizziCollezionati(prev => {
-              const updated = prev.map(it => (it.id === record.id ? { ...it, lat: geo.lat, lng: geo.lng, placeId: it.placeId || geo.placeId } : it));
+              const updated = prev.map(it =>
+                it.id === record.id
+                  ? { ...it, lat: geoRes.lat, lng: geoRes.lng, placeId: it.placeId || geoRes.placeId }
+                  : it
+              );
               try {
                 localStorage.setItem('CROCE_ORO_INDIRIZZI_COLLEZIONATI', JSON.stringify(updated));
               } catch {}
@@ -4041,6 +4052,166 @@ export default function App() {
   const [pdfSelezionato, setPdfSelezionato] = useState<PdfArchiveItem | null>(null);
   const [syncArchivioInCorso, setSyncArchivioInCorso] = useState(false);
   const [syncArchivioEsito, setSyncArchivioEsito] = useState<string | null>(null);
+
+  // Avvia il Vault automatico IndexedDB anti-perdita dati tra futuri aggiornamenti App
+  // e riconcilia in modo non distruttivo i dati locali dopo eventuali upgrade di versione
+  useEffect(() => {
+    const stopVault = startAutoPersistenceVault(APP_VERSION);
+    const upgraded = (window as any).__CROCE_ORO_VERSION_UPGRADED__;
+    if (upgraded) {
+      setTimeout(() => {
+        realtime.retryDirtyLocalShards().catch(() => {});
+        if (archivioPDFRef.current.length > 0) {
+          realtime.reconcileLocalServiziWithCloud(archivioPDFRef.current).catch(() => {});
+        }
+      }, 2200);
+    }
+    return () => {
+      stopVault();
+    };
+  }, []);
+
+  // Elenco unificato di TUTTI gli indirizzi e luoghi già presenti in archivio
+  // (Indirizzi Collezionati + Archivio Servizi + Rubrica Contatti + Sedi Associative + Luoghi Timbratura)
+  const tuttiIndirizziNotiArchivio = useMemo<KnownAddressWithOrigin[]>(() => {
+    const byKey = new Map<string, KnownAddressWithOrigin>();
+    const normalizeKey = (raw: string) =>
+      raw
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[,.;:/()\-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const upsert = (entry: KnownAddressWithOrigin) => {
+      const cleanInd = String(entry.indirizzo || '').trim();
+      if (cleanInd.length < 3) return;
+      const key = normalizeKey(cleanInd);
+      if (!key) return;
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, { ...entry, indirizzo: cleanInd });
+      } else {
+        byKey.set(key, {
+          ...prev,
+          nome: prev.nome || entry.nome,
+          lat: prev.lat ?? entry.lat,
+          lng: prev.lng ?? entry.lng,
+          placeId: prev.placeId || entry.placeId,
+          googleMapsUri: prev.googleMapsUri || entry.googleMapsUri,
+          utilizzi: Math.max(prev.utilizzi || 0, entry.utilizzi || 0) + (entry.categoriaArchivio === 'Archivio Servizi' ? 1 : 0),
+          ultimoUtilizzo:
+            (prev.ultimoUtilizzo || '') > (entry.ultimoUtilizzo || '')
+              ? prev.ultimoUtilizzo
+              : entry.ultimoUtilizzo
+        });
+      }
+    };
+
+    // 1. Indirizzi Collezionati espliciti
+    for (const item of indirizziCollezionati) {
+      upsert({
+        ...item,
+        categoriaArchivio: 'Indirizzo Collezionato'
+      });
+    }
+
+    // 2. Indirizzi e Destinazioni già presenti nell'Archivio Servizi / Fogli di Viaggio
+    for (const srv of archivioPDF) {
+      const indPartenza = String(srv.indirizzoIntervento || '').trim();
+      const srvCoords = (srv as any)?.coordinateIntervento;
+      if (indPartenza.length >= 4) {
+        upsert({
+          id: `arch-p-${srv.id}`,
+          nome: '',
+          indirizzo: indPartenza,
+          lat: typeof srvCoords?.lat === 'number' ? srvCoords.lat : undefined,
+          lng: typeof srvCoords?.lng === 'number' ? srvCoords.lng : undefined,
+          origine: 'partenza',
+          utilizzi: 1,
+          ultimoUtilizzo: srv.data || '',
+          dataCreazione: srv.data || '',
+          dataUltimaModifica: srv.data || '',
+          categoriaArchivio: 'Archivio Servizi'
+        });
+      }
+      const indDest = String(srv.destinazione || '').trim();
+      if (indDest.length >= 4) {
+        upsert({
+          id: `arch-d-${srv.id}`,
+          nome: '',
+          indirizzo: indDest,
+          origine: 'destinazione',
+          utilizzi: 1,
+          ultimoUtilizzo: srv.data || '',
+          dataCreazione: srv.data || '',
+          dataUltimaModifica: srv.data || '',
+          categoriaArchivio: 'Archivio Servizi'
+        });
+      }
+    }
+
+    // 3. Rubrica Contatti (clienti, enti, cliniche, fornitori)
+    for (const c of contatti) {
+      const fullInd = [c.indirizzo, c.cap, c.citta].filter(Boolean).join(', ').trim();
+      if (fullInd.length >= 4) {
+        upsert({
+          id: `cnt-${c.id}`,
+          nome: c.ragioneSociale || c.referente || '',
+          indirizzo: fullInd,
+          origine: 'manuale',
+          utilizzi: 1,
+          ultimoUtilizzo: c.dataCreazione || '',
+          dataCreazione: c.dataCreazione || '',
+          dataUltimaModifica: c.dataCreazione || '',
+          categoriaArchivio: 'Rubrica Contatti'
+        });
+      }
+    }
+
+    // 4. Sedi Associative
+    for (const s of sediAssociative) {
+      const fullInd = [s.indirizzoCompleto, s.cap, s.comune].filter(Boolean).join(', ').trim();
+      if (fullInd.length >= 4) {
+        upsert({
+          id: `sede-${s.id}`,
+          nome: s.nome || 'Sede Associativa',
+          indirizzo: fullInd,
+          lat: s.coordinate?.lat,
+          lng: s.coordinate?.lng,
+          origine: 'manuale',
+          utilizzi: 2,
+          ultimoUtilizzo: '',
+          dataCreazione: '',
+          dataUltimaModifica: '',
+          categoriaArchivio: 'Sede Associativa'
+        });
+      }
+    }
+
+    // 5. Luoghi di Timbratura GPS configurati
+    for (const l of luoghiTimbratura) {
+      const ind = String(l.indirizzo || '').trim();
+      if (ind.length >= 4) {
+        upsert({
+          id: `timb-${l.id}`,
+          nome: l.nome || '',
+          indirizzo: ind,
+          lat: typeof l.coordinate?.lat === 'number' ? l.coordinate.lat : undefined,
+          lng: typeof l.coordinate?.lng === 'number' ? l.coordinate.lng : undefined,
+          origine: 'manuale',
+          utilizzi: 1,
+          ultimoUtilizzo: l.dataCreazione || '',
+          dataCreazione: l.dataCreazione || '',
+          dataUltimaModifica: l.dataCreazione || '',
+          categoriaArchivio: 'Luogo Timbratura'
+        });
+      }
+    }
+
+    return Array.from(byKey.values());
+  }, [indirizziCollezionati, archivioPDF, contatti, sediAssociative, luoghiTimbratura]);
 
   // Converte eventuali servizi presenti nelle notifiche programmate (cloud/localStorage) in schede archivio se mancanti
   const costruisciSchedeDaNotificheProgrammate = useCallback((): PdfArchiveItem[] => {
@@ -6941,6 +7112,7 @@ export default function App() {
       attrezzatureOperative,
       movimentiMagazzino,
       contatti,
+      indirizziCollezionati,
       giornaleBordo,
       telefoniServizio,
       checklistsCompilate,
@@ -6948,6 +7120,7 @@ export default function App() {
       libriSocialiDelibere: getDelibereSociOdv(),
       richiesteReintegroMagazzino: getRichiesteReintegroMagazzino(),
       auditLog: getAuditLogEntries(),
+      localStorageExtra: collectProtectedLocalStorageEntries(),
     };
     const checksum = calcolaChecksumBackup(dataPayload);
     const envelope = {
@@ -7037,6 +7210,17 @@ export default function App() {
       if (Array.isArray(data.magazzinoVestiario)) handleAggiornaMagazzinoVestiario(data.magazzinoVestiario);
       if (Array.isArray(data.attrezzatureOperative)) handleAggiornaAttrezzature(data.attrezzatureOperative);
       if (Array.isArray(data.movimentiMagazzino)) handleAggiornaMovimenti(data.movimentiMagazzino);
+      if (Array.isArray(data.manutenzioniMezzi)) handleAggiornaManutenzioni(data.manutenzioniMezzi);
+      if (Array.isArray(data.ricevuteContabilita)) handleAggiornaRicevuteContabilita(data.ricevuteContabilita);
+      if (Array.isArray(data.contatti)) handleAggiornaContatti(data.contatti);
+      if (Array.isArray(data.indirizziCollezionati)) handleAggiornaIndirizziCollezionati(data.indirizziCollezionati);
+      if (Array.isArray(data.checklistsCompilate)) handleAggiornaChecklistsCompilate(data.checklistsCompilate);
+      if (Array.isArray(data.giornaleBordo)) {
+        setGiornaleBordo(data.giornaleBordo);
+        try {
+          localStorage.setItem('CROCE_ORO_GIORNALE_BORDO', JSON.stringify(data.giornaleBordo));
+        } catch {}
+      }
       if (Array.isArray(data.serviziArchivio)) {
         setArchivioPDF(data.serviziArchivio);
         try {
@@ -7064,6 +7248,10 @@ export default function App() {
       if (Array.isArray(data.auditLog)) {
         salvaAuditLogEntries(data.auditLog);
       }
+      if (data.localStorageExtra && typeof data.localStorageExtra === 'object') {
+        restoreProtectedLocalStorageEntries(data.localStorageExtra, false);
+      }
+      void saveLocalPersistenceVault('manual_backup_restore', APP_VERSION);
 
       registraAuditEvento(
         'backup',
@@ -18677,7 +18865,7 @@ KM TOTALI: ${kmTot} KM`;
       style={isWeb ? { backgroundColor: '#ffffff', color: '#0f172a' } : undefined}
     >
       {mapsQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-3 py-1.5 text-xs text-center z-50 shadow-sm">
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
             Google Maps Platform quota reached. If you are the app owner, visit{' '}
             <a
@@ -24340,7 +24528,7 @@ KM TOTALI: ${kmTot} KM`;
                         });
                       }}
                       onBlurCommit={(val) => salvaIndirizzoInCollezione(val, 'destinazione')}
-                      knownAddresses={indirizziCollezionati}
+                      knownAddresses={tuttiIndirizziNotiArchivio}
                       vetStructures={STRUTTURE_VETERINARIE}
                       sediCroceOro={SEDI_CROCE_ORO}
                       accentTheme="emerald"
@@ -24978,7 +25166,7 @@ KM TOTALI: ${kmTot} KM`;
                         setFormIndirizzo('');
                         setFormIsStrutturaVeterinariaPartenza(false);
                       }}
-                      knownAddresses={indirizziCollezionati}
+                      knownAddresses={tuttiIndirizziNotiArchivio}
                       vetStructures={STRUTTURE_VETERINARIE}
                       sediCroceOro={SEDI_CROCE_ORO}
                       accentTheme="sky"
@@ -26099,7 +26287,7 @@ KM TOTALI: ${kmTot} KM`;
                       setFormDestinazione('');
                       setFormIsStrutturaVeterinaria(false);
                     }}
-                    knownAddresses={indirizziCollezionati}
+                    knownAddresses={tuttiIndirizziNotiArchivio}
                     vetStructures={STRUTTURE_VETERINARIE}
                     sediCroceOro={SEDI_CROCE_ORO}
                     accentTheme="emerald"
@@ -28178,7 +28366,7 @@ KM TOTALI: ${kmTot} KM`;
           flottaMezzi={FLOTTA_COMPLETA}
           getKmInizialiSuggeriti={getUltimiKmMezzo}
           volontari={volontari}
-          knownAddresses={indirizziCollezionati}
+          knownAddresses={tuttiIndirizziNotiArchivio}
           vetStructures={STRUTTURE_VETERINARIE}
           sediCroceOro={SEDI_CROCE_ORO}
           operatoreCorrente={utenteCentrale ? `${utenteCentrale.nome} ${utenteCentrale.cognome}`.trim() : 'Centrale Operativa'}

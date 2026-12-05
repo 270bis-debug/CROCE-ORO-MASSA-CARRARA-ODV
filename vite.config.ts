@@ -27,7 +27,6 @@ export default defineConfig(() => {
             if (id.includes('pdf-lib')) return 'vendor-pdflib';
             if (id.includes('jspdf')) return 'vendor-jspdf';
             if (id.includes('firebase')) return 'vendor-firebase';
-            if (id.includes('leaflet')) return 'vendor-leaflet';
             if (id.includes('lucide-react')) return 'vendor-icons';
             if (id.includes('motion')) return 'vendor-motion';
             if (id.includes('react-dom') || id.includes('/react/')) return 'vendor-react';

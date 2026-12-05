@@ -320,11 +320,6 @@ body.accesso-web-sfondo-bianco .web-bg-white,
   border-color: #cbd5e1 !important;
 }
 
-/* Transizione fluida e continua per l'ambulanza in marcia sulla mappa Leaflet */
-.leaflet-marker-icon.custom-ambulance-pin {
-  transition: transform 0.85s cubic-bezier(0.25, 1, 0.5, 1) !important;
-  will-change: transform;
-}
 
 /* Stili di stampa cartacea */
 @media print {
