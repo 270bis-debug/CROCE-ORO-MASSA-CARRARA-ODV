@@ -1825,13 +1825,24 @@ export default function App() {
         alreadyCleaned = localStorage.getItem(DOTAZIONE_PURGE_V580_KEY) === '1';
       } catch {}
       if (!alreadyCleaned && incomingTs === 0 && filtrati.length === 1) {
-        handleAggiornaMagazzinoMezzi([]);
+        const nextTs = Math.max(Date.now(), getLocalMagazzinoMezziTs() + 1, lastMagazzinoMezziLocalEditRef.current + 1);
+        lastMagazzinoMezziLocalEditRef.current = nextTs;
+        justClearedMagazzinoMezziRef.current = true;
+        setMagazzinoMezzi([]);
+        try {
+          localStorage.setItem('CROCE_ORO_MAGAZZINO_MEZZI', JSON.stringify([]));
+          localStorage.setItem(MAGAZZINO_MEZZI_TS_KEY, String(nextTs));
+          localStorage.setItem(DOTAZIONE_PURGE_V580_KEY, '1');
+        } catch {}
+        if (realtime.hasActiveCloudWriteChannel()) {
+          realtime.syncMagazzinoMezzi([], nextTs);
+        }
         return;
       }
 
       if (localTs > 0 && (incomingTs === 0 || incomingTs < localTs)) {
         // Stato locale più recente (es. svuotamento appena eseguito): non riesumare voci eliminate
-        if (incomingTs === 0 && magazzinoMezziRef.current.length === 0) {
+        if (incomingTs === 0 && magazzinoMezziRef.current.length === 0 && realtime.hasActiveCloudWriteChannel()) {
           realtime.syncMagazzinoMezzi([], localTs);
         }
         return;
@@ -5560,7 +5571,13 @@ export default function App() {
         if (s.magazzinoParti.length > 0 && (Date.now() - lastMagazzinoPartiLocalEditRef.current) > 3000) {
           setMagazzinoParti(s.magazzinoParti);
           try { localStorage.setItem('CROCE_ORO_MAGAZZINO_PARTI_MEZZI', JSON.stringify(s.magazzinoParti)); } catch {}
-        } else if (s.magazzinoParti.length === 0 && magazzinoPartiRef.current.length > 0 && !justClearedMagazzinoPartiRef.current && !hasMigratedMagazzinoPartiRef.current) {
+        } else if (
+          s.magazzinoParti.length === 0 &&
+          magazzinoPartiRef.current.length > 0 &&
+          !justClearedMagazzinoPartiRef.current &&
+          !hasMigratedMagazzinoPartiRef.current &&
+          realtime.hasActiveCloudWriteChannel()
+        ) {
           hasMigratedMagazzinoPartiRef.current = true;
           realtime.syncMagazzinoParti(magazzinoPartiRef.current);
         }
@@ -14742,7 +14759,13 @@ KM TOTALI: ${kmTot} KM`;
           if (s.magazzinoParti.length > 0 && (Date.now() - lastMagazzinoPartiLocalEditRef.current) > 3000) {
             setMagazzinoParti(s.magazzinoParti);
             try { localStorage.setItem('CROCE_ORO_MAGAZZINO_PARTI_MEZZI', JSON.stringify(s.magazzinoParti)); } catch {}
-          } else if (s.magazzinoParti.length === 0 && magazzinoPartiRef.current.length > 0 && !justClearedMagazzinoPartiRef.current && !hasMigratedMagazzinoPartiRef.current) {
+          } else if (
+            s.magazzinoParti.length === 0 &&
+            magazzinoPartiRef.current.length > 0 &&
+            !justClearedMagazzinoPartiRef.current &&
+            !hasMigratedMagazzinoPartiRef.current &&
+            realtime.hasActiveCloudWriteChannel()
+          ) {
             hasMigratedMagazzinoPartiRef.current = true;
             realtime.syncMagazzinoParti(magazzinoPartiRef.current);
           }
@@ -15036,7 +15059,13 @@ KM TOTALI: ${kmTot} KM`;
           if (s.magazzinoParti.length > 0 && (Date.now() - lastMagazzinoPartiLocalEditRef.current) > 3000) {
             setMagazzinoParti(s.magazzinoParti);
             try { localStorage.setItem('CROCE_ORO_MAGAZZINO_PARTI_MEZZI', JSON.stringify(s.magazzinoParti)); } catch {}
-          } else if (s.magazzinoParti.length === 0 && magazzinoPartiRef.current.length > 0 && !justClearedMagazzinoPartiRef.current && !hasMigratedMagazzinoPartiRef.current) {
+          } else if (
+            s.magazzinoParti.length === 0 &&
+            magazzinoPartiRef.current.length > 0 &&
+            !justClearedMagazzinoPartiRef.current &&
+            !hasMigratedMagazzinoPartiRef.current &&
+            realtime.hasActiveCloudWriteChannel()
+          ) {
             hasMigratedMagazzinoPartiRef.current = true;
             realtime.syncMagazzinoParti(magazzinoPartiRef.current);
           }
@@ -17770,7 +17799,7 @@ KM TOTALI: ${kmTot} KM`;
         try {
           localStorage.setItem('CROCE_ORO_INDIRIZZI_COLLEZIONATI', JSON.stringify(remoteIndirizzi));
         } catch {}
-      } else if (indirizziCollezionatiRef.current.length > 0) {
+      } else if (indirizziCollezionatiRef.current.length > 0 && realtime.hasActiveCloudWriteChannel()) {
         realtime.syncIndirizziCollezionati(indirizziCollezionatiRef.current);
       }
     }).catch(() => {});
@@ -17782,7 +17811,7 @@ KM TOTALI: ${kmTot} KM`;
       }
     }).catch(() => {});
 
-    // Carica il giornale di bordo remoto sincronizzato dal server
+    // Carica il giornale di bordo remoto sincronizzata dal server
     realtime.fetchGiornaleBordo().then(remoteGiornale => {
       if (remoteGiornale && Array.isArray(remoteGiornale) && remoteGiornale.length > 0) {
         setGiornaleBordo(remoteGiornale);
@@ -17801,7 +17830,12 @@ KM TOTALI: ${kmTot} KM`;
           try {
             localStorage.setItem('CROCE_ORO_MAGAZZINO_PARTI_MEZZI', JSON.stringify(remoteMag.magazzinoParti));
           } catch {}
-        } else if (magazzinoPartiRef.current.length > 0 && !justClearedMagazzinoPartiRef.current && !hasMigratedMagazzinoPartiRef.current) {
+        } else if (
+          magazzinoPartiRef.current.length > 0 &&
+          !justClearedMagazzinoPartiRef.current &&
+          !hasMigratedMagazzinoPartiRef.current &&
+          realtime.hasActiveCloudWriteChannel()
+        ) {
           hasMigratedMagazzinoPartiRef.current = true;
           realtime.syncMagazzinoParti(magazzinoPartiRef.current);
         }
@@ -31233,6 +31267,17 @@ KM TOTALI: ${kmTot} KM`;
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${cloudSaveStatus.isSaving ? 'animate-spin' : ''}`} />
                   <span>{cloudSaveStatus.isSaving ? 'Invio...' : 'Riprova Salvataggio Cloud'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    realtime.discardDirtyLocalShardsAndPullFromCloud().catch(() => {});
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-900/80 hover:bg-amber-800 border border-amber-500/60 text-amber-100 text-[11px] font-bold uppercase flex items-center gap-1.5 cursor-pointer active:scale-95"
+                  title="Sblocca l'avviso e riallinea le sezioni dai dati aggiornati del Cloud"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Riallinea da Cloud</span>
                 </button>
                 <button
                   type="button"

@@ -1049,10 +1049,12 @@ class RealtimeService {
         if (!rec || typeof rec !== 'object') continue;
         const ts = Number(rec.updatedAt || 0);
         if (!ts || now - ts > maxAgeMs) continue;
+        const savedReason = (rec.reason || 'no_cloud_session') as DirtyShardReason;
         restored[sid] = {
           shardId: sid,
           updatedAt: ts,
-          reason: rec.reason || 'no_cloud_session',
+          // Nessuna richiesta HTTP/Firestore sopravvive al riavvio: evita che il pulsante resti bloccato su "INVIO..."
+          reason: savedReason === 'pending_sync' ? 'no_cloud_session' : savedReason,
           lastError: typeof rec.lastError === 'string' ? rec.lastError : undefined,
           attempts: Number(rec.attempts || 0),
         };
@@ -1095,6 +1097,13 @@ class RealtimeService {
     this.emitCloudSaveStatus();
   }
 
+  public hasActiveCloudWriteChannel(): boolean {
+    return Boolean(
+      this.firebaseSession.isAuthorized ||
+        (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured')
+    );
+  }
+
   public getCloudSaveStatus(): CloudSaveStatus {
     const records = Object.values(this.dirtyLocalShards)
       .filter((r): r is DirtyLocalShardRecord => Boolean(r))
@@ -1106,6 +1115,11 @@ class RealtimeService {
     const isQuotaExceeded = records.some((r) => r.reason === 'quota_exceeded');
     const isMissingCloudBackend = records.some((r) => r.reason === 'no_cloud_session');
     const lastErrRec = records.find((r) => r.lastError);
+    const hasWriter = this.hasActiveCloudWriteChannel();
+    const now = Date.now();
+    const hasFreshPending =
+      hasWriter &&
+      records.some((r) => r.reason === 'pending_sync' && now - (r.updatedAt || 0) < 15000);
 
     return {
       dirtyShards: records.map((r) => ({
@@ -1119,7 +1133,7 @@ class RealtimeService {
       hasError,
       isQuotaExceeded,
       isMissingCloudBackend,
-      isSaving: this.isRetryingDirtyShards || records.some((r) => r.reason === 'pending_sync'),
+      isSaving: Boolean(this.isRetryingDirtyShards || hasFreshPending),
       lastError: lastErrRec?.lastError || null,
     };
   }
@@ -8970,7 +8984,10 @@ class RealtimeService {
 
     if (appliedCount > 0) {
       const deletedIds = normalizeDeletedIds(this.cloudState.volontariEliminatiIds);
-      this.syncVolontariList(nextList, deletedIds);
+      this.cloudState.volontari = nextList;
+      if (this.hasActiveCloudWriteChannel()) {
+        this.syncVolontariList(nextList, deletedIds);
+      }
       this.emit('VOLONTARI_UPDATED', {
         volontari: nextList,
         volontariEliminatiIds: deletedIds,
@@ -9398,7 +9415,10 @@ class RealtimeService {
 
     if (ticketAppliedCount > 0) {
       const deletedIds = normalizeDeletedIds(this.cloudState.volontariEliminatiIds);
-      this.syncVolontariList(nextList, deletedIds);
+      this.cloudState.volontari = nextList;
+      if (this.hasActiveCloudWriteChannel()) {
+        this.syncVolontariList(nextList, deletedIds);
+      }
       this.emit('VOLONTARI_UPDATED', {
         volontari: nextList,
         volontariEliminatiIds: deletedIds,
