@@ -304,6 +304,55 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
     };
   }, [corsoIscrittoAttivoOggi, auleFormazione]);
 
+  // Helper per verificare se un record di timbratura appartiene al volontario corrente
+  const isMioRecord = (t: TimbraturaVolontario) => {
+    if (volontarioId && t.volontarioId === volontarioId) return true;
+    if (volontarioNome && t.volontarioNome && t.volontarioNome.trim().toLowerCase() === volontarioNome.trim().toLowerCase()) return true;
+    return false;
+  };
+
+  // Verifica se il volontario ha una timbratura attiva aperta (senza orario di uscita)
+  const timbraturaAttiva = useMemo(() => {
+    return timbrature.find(
+      (t) => isMioRecord(t) && isTimbraturaAttualmentePresente(t)
+    );
+  }, [timbrature, volontarioId, volontarioNome]);
+
+  // Verifica se il turno programmato corrente del volontario impone un luogo GPS dedicato per Entrata o Uscita
+  const luogoDedicatoTurnoAttivo = useMemo<{
+    fase: 'entrata' | 'uscita';
+    turno: TurnoSedeOperativa;
+    luogo: LuogoTimbratura;
+  } | null>(() => {
+    if (aulaEsclusivaAttiva) return null;
+    if (!turni || turni.length === 0) return null;
+    const fase: 'entrata' | 'uscita' = timbraturaAttiva ? 'uscita' : 'entrata';
+    const check = verificaFinestraTimbraturaTurno({
+      tipo: fase,
+      volontarioId,
+      volontarioNome,
+      turni,
+      timbraturaAperta: timbraturaAttiva || null
+    });
+    const turnoAssoc = check.turnoAssociato;
+    if (!turnoAssoc) return null;
+
+    const targetLuogoId =
+      fase === 'entrata'
+        ? (turnoAssoc.luogoTimbraturaEntrataId || '').trim()
+        : ((turnoAssoc.luogoTimbraturaUscitaId || turnoAssoc.luogoTimbraturaEntrataId || '').trim());
+
+    if (!targetLuogoId) return null;
+
+    const luoghiServizio = getLuoghiTimbraturaServizioAttivi(luoghiTimbratura, sedi);
+    const matchLuogo =
+      luoghiServizio.find((l) => l.id === targetLuogoId) ||
+      (luoghiTimbratura || []).find((l) => l.id === targetLuogoId);
+
+    if (!matchLuogo) return null;
+    return { fase, turno: turnoAssoc, luogo: matchLuogo };
+  }, [aulaEsclusivaAttiva, turni, timbraturaAttiva, volontarioId, volontarioNome, luoghiTimbratura, sedi]);
+
   // Elenco unificato dei luoghi autorizzati per la timbratura GPS con effetto immediato
   const elencoPuntiValidi = useMemo<LuogoTimbratura[]>(() => {
     // Se il volontario è iscritto ad un corso attivo oggi, l'UNICO luogo valido per entrata/uscita è l'Aula Didattica del corso!
@@ -323,6 +372,11 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
           descrizione: `Timbratura esclusiva Aula Formazione per corso "${corso.titolo}"`
         }
       ];
+    }
+
+    // Se il turno assegnato al volontario prevede un luogo GPS specifico per entrata o uscita, vincola la timbratura a quel luogo
+    if (luogoDedicatoTurnoAttivo) {
+      return [luogoDedicatoTurnoAttivo.luogo];
     }
 
     const attivi = getLuoghiTimbraturaServizioAttivi(luoghiTimbratura, sedi);
@@ -383,7 +437,7 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
     }
 
     return attivi;
-  }, [aulaEsclusivaAttiva, luoghiTimbratura, sedi, corsiFormazione, volontarioId, volontarioNome, auleFormazione]);
+  }, [aulaEsclusivaAttiva, luogoDedicatoTurnoAttivo, luoghiTimbratura, sedi, corsiFormazione, volontarioId, volontarioNome, auleFormazione]);
 
   const [mostraElencoLuoghi, setMostraElencoLuoghi] = useState(false);
 
@@ -392,20 +446,6 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
     () => calcolaAnalisiDistanzaPerPosizione(posizioneGps, elencoPuntiValidi),
     [elencoPuntiValidi, posizioneGps]
   );
-
-  // Helper per verificare se un record di timbratura appartiene al volontario corrente
-  const isMioRecord = (t: TimbraturaVolontario) => {
-    if (volontarioId && t.volontarioId === volontarioId) return true;
-    if (volontarioNome && t.volontarioNome && t.volontarioNome.trim().toLowerCase() === volontarioNome.trim().toLowerCase()) return true;
-    return false;
-  };
-
-  // Verifica se il volontario ha una timbratura attiva aperta (senza orario di uscita)
-  const timbraturaAttiva = useMemo(() => {
-    return timbrature.find(
-      (t) => isMioRecord(t) && isTimbraturaAttualmentePresente(t)
-    );
-  }, [timbrature, volontarioId, volontarioNome]);
 
   // Rilevamento automatico attività "Cosa stai facendo?" da Turni (qualsiasi tabellone) o Corsi/Formazione
   const attivitaRilevata = useMemo(() => {
@@ -881,6 +921,22 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       </div>
 
       <div className="p-2.5 sm:p-4 space-y-3">
+        {luogoDedicatoTurnoAttivo && (
+          <div className="p-2.5 rounded-xl bg-teal-950/75 border border-teal-500/50 text-teal-100 text-xs flex items-start gap-2">
+            <MapPin className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="font-black uppercase text-[10.5px] text-teal-300">
+                Luogo Timbratura {luogoDedicatoTurnoAttivo.fase === 'entrata' ? 'ENTRATA' : 'USCITA'} assegnato al turno
+              </div>
+              <div className="font-bold text-white truncate">
+                {luogoDedicatoTurnoAttivo.luogo.nome} (raggio {luogoDedicatoTurnoAttivo.luogo.raggioMetri || 20}m)
+              </div>
+              <div className="text-[10px] text-teal-200/80 truncate">
+                Turno: {luogoDedicatoTurnoAttivo.turno.nomeTurno || luogoDedicatoTurnoAttivo.turno.fasciaOraria} ({luogoDedicatoTurnoAttivo.turno.orarioInizio}-{luogoDedicatoTurnoAttivo.turno.orarioFine})
+              </div>
+            </div>
+          </div>
+        )}
         
         {/* KPI BOX: Ore Anno Corrente, Ore Mese Corrente & Turni Svolti (Esclusivo per il volontario) */}
         <div className="space-y-2">

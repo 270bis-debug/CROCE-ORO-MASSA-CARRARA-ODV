@@ -409,7 +409,12 @@ import {
   mergeComunicazioniConReleaseNotes,
 } from './data/appReleaseNotes';
 import { ModalCentroNotifiche } from './components/ModalCentroNotifiche';
-import { ModalNuovoServizioAutonomo, DatiNuovoServizioAutonomo } from './components/ModalNuovoServizioAutonomo';
+import {
+  ModalNuovoServizioAutonomo,
+  DatiNuovoServizioAutonomo,
+  MODALE_SERVIZIO_AUTONOMO_APERTA_KEY,
+  pulisciBozzaServizioAutonomo,
+} from './components/ModalNuovoServizioAutonomo';
 import { ModalCorsoVolontario } from './components/ModalCorsoVolontario';
 import { IndirizzoAutocompleteInput, KnownAddressWithOrigin } from './components/IndirizzoAutocompleteInput';
 import {
@@ -3416,6 +3421,24 @@ export default function App() {
     return false;
   };
 
+  // Protegge un Servizio Autonomo avviato dal volontario da cancellazioni accidentali al rientro dallo standby
+  // finché il server non ha confermato la ricezione (a meno che non risulti eliminato o archiviato definitivamente).
+  const isProtectedLocalAutonomousMission = (
+    localMission: MissionData | null | undefined,
+    codiciEliminati?: string[],
+    serviziArchivio?: any[]
+  ): boolean => {
+    if (!localMission || !localMission.autonomoVolontario || !localMission.codice) return false;
+    if (isBlockedOrGhostMission(localMission, codiciEliminati)) return false;
+    if (
+      Array.isArray(serviziArchivio) &&
+      serviziArchivio.some((x: any) => x && x.codice === localMission.codice && isServizioArchiviatoDefinitivo(x))
+    ) {
+      return false;
+    }
+    return realtime.hasPendingAutonomousMission(localMission.codice);
+  };
+
   useEffect(() => {
     missioneRef.current = missione;
     try {
@@ -4830,7 +4853,29 @@ export default function App() {
   const [erroreCentraleKm, setErroreCentraleKm] = useState<string | null>(null);
   const [fotoDocPreviewApp, setFotoDocPreviewApp] = useState<{ url: string; titolo: string } | null>(null);
   const [inviandoEmailTesoreria, setInviandoEmailTesoreria] = useState<boolean>(false);
-  const [modalNuovoServizioAutonomoAperta, setModalNuovoServizioAutonomoAperta] = useState<boolean>(false);
+  const [modalNuovoServizioAutonomoAperta, setModalNuovoServizioAutonomoAperta] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(MODALE_SERVIZIO_AUTONOMO_APERTA_KEY);
+      if (raw) {
+        const ts = Number(raw) || 0;
+        if (ts > 0 && Date.now() - ts < 12 * 60 * 60 * 1000) {
+          return true;
+        }
+        localStorage.removeItem(MODALE_SERVIZIO_AUTONOMO_APERTA_KEY);
+      }
+    } catch {}
+    return false;
+  });
+
+  useEffect(() => {
+    try {
+      if (modalNuovoServizioAutonomoAperta) {
+        localStorage.setItem(MODALE_SERVIZIO_AUTONOMO_APERTA_KEY, String(Date.now()));
+      } else {
+        localStorage.removeItem(MODALE_SERVIZIO_AUTONOMO_APERTA_KEY);
+      }
+    } catch {}
+  }, [modalNuovoServizioAutonomoAperta]);
 
   // Cicalino di retromarcia attivo per comunicazioni radio (suona finché non viene silenziato)
   const [cicalinoRadioAttivo, setCicalinoRadioAttivo] = useState<{
@@ -5713,6 +5758,7 @@ export default function App() {
         const localMission = missioneRef.current;
         const isJustDispatchedHere = (Date.now() - lastLocalDispatchAtRef.current) < 8000;
         const isGhostOrEliminata = isBlockedOrGhostMission(localMission, s.codiciEliminati);
+        const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio);
         const isManualOpenedScheduled =
           Boolean(manualOpenedScheduledMissionRef.current && localMission.codice === manualOpenedScheduledMissionRef.current) &&
           !(s.serviziArchivio && Array.isArray(s.serviziArchivio) &&
@@ -5722,7 +5768,9 @@ export default function App() {
           countdown30MinutiRef.current ||
           (typeof window !== 'undefined' && localStorage.getItem('CROCE_ORO_COUNTDOWN_30_MIN'))
         );
-        if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
+        if (isPendingLocalAutonomo) {
+          realtime.retryPendingAutonomousMissionSync(false);
+        } else if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
           // Il server è autoritativo: se non c'è missione attiva sul server, pulisci la memoria locale senza mai ri-inviare la scheda!
           setMissione(null);
           setLetturaConfermata(false);
@@ -14016,13 +14064,27 @@ export default function App() {
 
       (nuovaMissione as any).kmInizio = kmPrecomp;
 
+      // Salvataggio sincrono immediato in localStorage prima dell'invio di rete (resiste a standby istantaneo)
+      try {
+        localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(nuovaMissione));
+        localStorage.setItem('CROCE_ORO_LETTURA_CONFERMATA', 'true');
+        localStorage.setItem('CROCE_ORO_TEMPI', JSON.stringify({}));
+        if (kmPrecomp) {
+          localStorage.setItem('CROCE_ORO_KM_INIZIO', kmPrecomp);
+        } else {
+          localStorage.removeItem('CROCE_ORO_KM_INIZIO');
+        }
+        localStorage.removeItem('CROCE_ORO_COUNTDOWN_30_MIN');
+      } catch {}
+      pulisciBozzaServizioAutonomo();
+
+      missioneRef.current = nuovaMissione;
       setMissione(nuovaMissione);
       setLetturaConfermata(true);
       setTempi({});
       setIsBloccatoPrivacy(false);
       setPrivacyCountdown(null);
       setCountdown30Minuti(null);
-      try { localStorage.removeItem('CROCE_ORO_COUNTDOWN_30_MIN'); } catch {}
       setKmInizio(kmPrecomp);
       setKmFine('');
 
@@ -14838,6 +14900,7 @@ KM TOTALI: ${kmTot} KM`;
           if (localMission) {
             const isJustDispatchedHere = (Date.now() - lastLocalDispatchAtRef.current) < 8000;
             const isGhostOrEliminata = isBlockedOrGhostMission(localMission, s.codiciEliminati);
+            const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio);
             const isManualOpenedScheduled =
               Boolean(manualOpenedScheduledMissionRef.current && localMission.codice === manualOpenedScheduledMissionRef.current) &&
               !(s.serviziArchivio && Array.isArray(s.serviziArchivio) &&
@@ -14847,7 +14910,9 @@ KM TOTALI: ${kmTot} KM`;
               countdown30MinutiRef.current ||
               (typeof window !== 'undefined' && localStorage.getItem('CROCE_ORO_COUNTDOWN_30_MIN'))
             );
-            if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
+            if (isPendingLocalAutonomo) {
+              realtime.retryPendingAutonomousMissionSync(false);
+            } else if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
               setMissione(null);
               setLetturaConfermata(false);
               setTempi({});
@@ -15490,6 +15555,7 @@ KM TOTALI: ${kmTot} KM`;
           const localMission = missioneRef.current;
           const isJustDispatchedHere = (Date.now() - lastLocalDispatchAtRef.current) < 8000;
           const isGhostOrEliminata = isBlockedOrGhostMission(localMission, s.codiciEliminati);
+          const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio);
           const isManualOpenedScheduled =
             Boolean(manualOpenedScheduledMissionRef.current && localMission.codice === manualOpenedScheduledMissionRef.current) &&
             !(s.serviziArchivio && Array.isArray(s.serviziArchivio) &&
@@ -15500,7 +15566,9 @@ KM TOTALI: ${kmTot} KM`;
             (typeof window !== 'undefined' && localStorage.getItem('CROCE_ORO_COUNTDOWN_30_MIN'))
           );
 
-          if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
+          if (isPendingLocalAutonomo) {
+            realtime.retryPendingAutonomousMissionSync(false);
+          } else if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
             setMissione(null);
             setLetturaConfermata(false);
             setTempi({});
@@ -16927,6 +16995,10 @@ KM TOTALI: ${kmTot} KM`;
       // 10. Chiusura / reset missione
       realtime.on('MISSION_CLEARED', (payload: any) => {
         const forceClear = Boolean(payload?.forceClear || payload?.blockedGhost);
+        if (!payload?.blockedGhost && isProtectedLocalAutonomousMission(missioneRef.current)) {
+          realtime.retryPendingAutonomousMissionSync(false);
+          return;
+        }
         // Se il volontario ha completato tutti i passaggi o c'è il countdown attivo, la scheda rimane visualizzata a meno che non sia stata eliminata forzatamente
         if (forceClear || (!schedaCompletataBloccataRef.current && !countdown30MinutiRef.current)) {
           setMissione(null);
@@ -20444,6 +20516,7 @@ KM TOTALI: ${kmTot} KM`;
             volontari={volontari}
             mezzi={mezziFlotta}
             mezziFuoriServizio={mezziFuoriServizio}
+            luoghiTimbratura={luoghiTimbratura}
             operatoreCorrente={utenteCentrale?.nome ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}` : 'Amministratore'}
             isAdmin={isCentraleAdmin}
             puoGestireStrumentiTurni={puoGestireDisplayRaspberry}
@@ -31195,7 +31268,7 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE AVVIO SERVIZIO AUTONOMO (ISTITUTO O PROTEZIONE CIVILE) */}
       {/* ------------------------------------------------------------- */}
       <ModalNuovoServizioAutonomo
-        isOpen={modalNuovoServizioAutonomoAperta}
+        isOpen={modalNuovoServizioAutonomoAperta && Boolean(profiloScelto) && ruolo === 'volontario' && sessioneTurno.attivo}
         onClose={() => setModalNuovoServizioAutonomoAperta(false)}
         volontarioNome={sessioneTurno.volontarioNome || 'Volontario'}
         volontarioId={sessioneTurno.volontarioId}

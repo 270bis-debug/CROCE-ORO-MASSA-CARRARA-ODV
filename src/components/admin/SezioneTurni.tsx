@@ -44,11 +44,18 @@ import {
   Monitor,
   Building2
 } from 'lucide-react';
-import { TurnoSedeOperativa, SedeAssociativaCompleta, RuoloTurno, CandidaturaTurno, MezzoFlotta, PropostaScambioTurno } from '../../types/adminTypes';
+import { TurnoSedeOperativa, SedeAssociativaCompleta, RuoloTurno, CandidaturaTurno, MezzoFlotta, PropostaScambioTurno, LuogoTimbratura } from '../../types/adminTypes';
 import { MEZZI_FLOTTA_INIZIALI } from '../../data/adminMockData';
 import { MezzoFuoriServizio } from '../../data/suggerimentiMezzi';
 import { Volontario } from '../DatabaseVolontariModal';
 import { TabelloneTurniSettimanale } from '../TabelloneTurniSettimanale';
+import { getLuoghiTimbraturaServizioAttivi } from '../PannelloTimbraturaVolontario';
+import {
+  getSezioniVolontariDestinatarieTurno,
+  getSezioniBachecaTurno,
+  isTurnoVisibileSuBachecaSezione,
+  getLabelLuoghiTimbraturaTurno
+} from '../../utils/turniSezioniHelper';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
 import { inviaNotificaModificaAdmin } from '../../utils/notificaModificaAdmin';
@@ -113,6 +120,7 @@ interface SezioneTurniProps {
   volontari: Volontario[];
   mezzi?: MezzoFlotta[];
   mezziFuoriServizio?: Record<string, MezzoFuoriServizio>;
+  luoghiTimbratura?: LuogoTimbratura[];
   operatoreCorrente?: string;
   isAdmin?: boolean;
   puoGestireStrumentiTurni?: boolean; // Solo Presidente, Amministratore e Segretario
@@ -127,6 +135,7 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
   volontari,
   mezzi,
   mezziFuoriServizio = {},
+  luoghiTimbratura,
   operatoreCorrente = 'Amministratore',
   isAdmin = true,
   puoGestireStrumentiTurni = false,
@@ -157,10 +166,25 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
   const [filtroSedeId, setFiltroSedeId] = useState('tutte');
   const [filtroCopertura, setFiltroCopertura] = useState('tutti');
 
+  const luoghiTimbraturaDisponibili = useMemo(
+    () => getLuoghiTimbraturaServizioAttivi(luoghiTimbratura, sedi),
+    [luoghiTimbratura, sedi]
+  );
+
+  const defaultSedeInizialeId = sedi[1]?.id || sedi[0]?.id || '';
+
   // Modale Nuovo / Modifica Turno
   const [modaleTurnoAperta, setModaleTurnoAperta] = useState(false);
   const [turnoInModifica, setTurnoInModifica] = useState<TurnoSedeOperativa | null>(null);
-  const [formSedeId, setFormSedeId] = useState(sedi[1]?.id || sedi[0]?.id || '');
+  const [formSedeId, setFormSedeId] = useState(defaultSedeInizialeId);
+  const [formSezioniDestinatarieIds, setFormSezioniDestinatarieIds] = useState<string[]>(() =>
+    defaultSedeInizialeId ? [defaultSedeInizialeId] : []
+  );
+  const [formSezioniBachecaIds, setFormSezioniBachecaIds] = useState<string[]>(() =>
+    defaultSedeInizialeId ? [defaultSedeInizialeId] : []
+  );
+  const [formLuogoEntrataId, setFormLuogoEntrataId] = useState('');
+  const [formLuogoUscitaId, setFormLuogoUscitaId] = useState('');
   const [formData, setFormData] = useState(() => formatISODateItaly());
   const [formTipoTurnoId, setFormTipoTurnoId] = useState('');
   const [formNomeTurno, setFormNomeTurno] = useState('');
@@ -991,6 +1015,12 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
       serieId: t.serieId,
       sedeId: t.sedeId,
       sedeNome: t.sedeNome,
+      sezioniVolontariDestinatariIds: t.sezioniVolontariDestinatariIds ? [...t.sezioniVolontariDestinatariIds] : undefined,
+      sezioniBachecaVisibilitaIds: t.sezioniBachecaVisibilitaIds ? [...t.sezioniBachecaVisibilitaIds] : undefined,
+      luogoTimbraturaEntrataId: t.luogoTimbraturaEntrataId,
+      luogoTimbraturaEntrataNome: t.luogoTimbraturaEntrataNome,
+      luogoTimbraturaUscitaId: t.luogoTimbraturaUscitaId,
+      luogoTimbraturaUscitaNome: t.luogoTimbraturaUscitaNome,
       nomeTurno: t.nomeTurno, // Mezzo e nome rimangono esattamente lo stesso
       tipoTurnoId: t.tipoTurnoId,
       tipoTurnoNome: t.tipoTurnoNome,
@@ -1080,6 +1110,14 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
   // ---------------------------------------------------------------------------
   const [modaleTurniRipetutiAperta, setModaleTurniRipetutiAperta] = useState(false);
   const [ripSedeId, setRipSedeId] = useState(sedi[0]?.id || '');
+  const [ripSezioniDestinatarieIds, setRipSezioniDestinatarieIds] = useState<string[]>(() =>
+    sedi[0]?.id ? [sedi[0].id] : []
+  );
+  const [ripSezioniBachecaIds, setRipSezioniBachecaIds] = useState<string[]>(() =>
+    sedi[0]?.id ? [sedi[0].id] : []
+  );
+  const [ripLuogoEntrataId, setRipLuogoEntrataId] = useState('');
+  const [ripLuogoUscitaId, setRipLuogoUscitaId] = useState('');
   const [ripTipoTurnoId, setRipTipoTurnoId] = useState('');
   const [ripNomeTurno, setRipNomeTurno] = useState('');
   const [ripFascia, setRipFascia] = useState<TurnoSedeOperativa['fasciaOraria']>('Mattina (08:00 - 14:00)');
@@ -1100,6 +1138,290 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
   const [ripOsservatoreId, setRipOsservatoreId] = useState('');
   const [ripChecklistObbligatoria, setRipChecklistObbligatoria] = useState(true);
   const [ripNote, setRipNote] = useState('');
+
+  const aggiornaListaSezioniConNuovaPrincipale = (
+    prevIds: string[],
+    oldPrimaryId: string,
+    newPrimaryId: string
+  ): string[] => {
+    if (!newPrimaryId) return prevIds;
+    if (prevIds.length === 0 || (prevIds.length === 1 && prevIds[0] === oldPrimaryId)) {
+      return [newPrimaryId];
+    }
+    return prevIds.includes(newPrimaryId) ? prevIds : [newPrimaryId, ...prevIds];
+  };
+
+  const toggleSezioneInLista = (
+    currIds: string[],
+    targetId: string,
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) => {
+    if (currIds.includes(targetId)) {
+      if (currIds.length <= 1) return; // Almeno una sezione deve rimanere selezionata
+      setter(currIds.filter((id) => id !== targetId));
+    } else {
+      setter([...currIds, targetId]);
+    }
+  };
+
+  const risolviLuoghiTimbraturaCampi = (entrataId: string, uscitaId: string) => {
+    const cleanEntId = entrataId.trim();
+    const cleanUscIdRaw = uscitaId.trim();
+    const effectiveUscId = cleanUscIdRaw || cleanEntId;
+    const entObj = cleanEntId ? luoghiTimbraturaDisponibili.find((l) => l.id === cleanEntId) : undefined;
+    const uscObj = effectiveUscId ? luoghiTimbraturaDisponibili.find((l) => l.id === effectiveUscId) : undefined;
+    return {
+      luogoTimbraturaEntrataId: cleanEntId || undefined,
+      luogoTimbraturaEntrataNome: entObj?.nome || undefined,
+      luogoTimbraturaUscitaId: effectiveUscId || undefined,
+      luogoTimbraturaUscitaNome: uscObj?.nome || undefined
+    };
+  };
+
+  const resetNuovoTurnoForm = (targetSedeId?: string, targetData?: string) => {
+    const sedeIniziale = targetSedeId || sedi[1]?.id || sedi[0]?.id || '';
+    setTurnoInModifica(null);
+    setModificaModalitaSerie('singolo');
+    setFormSedeId(sedeIniziale);
+    setFormSezioniDestinatarieIds(sedeIniziale ? [sedeIniziale] : []);
+    setFormSezioniBachecaIds(sedeIniziale ? [sedeIniziale] : []);
+    setFormLuogoEntrataId('');
+    setFormLuogoUscitaId('');
+    setFormData(targetData || dataSelezionata);
+    setFormTipoTurnoId(tipiTurno[0]?.id || '');
+    setFormNomeTurno('');
+    setFormFascia('Mattina (08:00 - 14:00)');
+    setFormInizio('08:00');
+    setFormFine('14:00');
+    setFormMezzo(getDefaultMezzoOperativo('T4609'));
+    setFormAutistaId('');
+    setFormCapoId('');
+    setFormSoccorritore2Id('');
+    setFormTerzoSoccorritoreId('');
+    setFormCentraleId('');
+    setFormCentralinistaId('');
+    setFormOsservatoreId('');
+    setMostraModificaEquipaggioEsistente(false);
+    setFormChecklistObbligatoria(true);
+    setFormNote('');
+    setModaleTurnoAperta(true);
+  };
+
+  const renderSelettoreSezioniETimbratura = (cfg: {
+    primarySedeId: string;
+    destIds: string[];
+    setDestIds: React.Dispatch<React.SetStateAction<string[]>>;
+    bachecaIds: string[];
+    setBachecaIds: React.Dispatch<React.SetStateAction<string[]>>;
+    luogoEntrataId: string;
+    setLuogoEntrataId: React.Dispatch<React.SetStateAction<string>>;
+    luogoUscitaId: string;
+    setLuogoUscitaId: React.Dispatch<React.SetStateAction<string>>;
+  }) => {
+    const allSediIds = sedi.map((s) => s.id);
+    const allDestSelected = allSediIds.length > 0 && allSediIds.every((id) => cfg.destIds.includes(id));
+    const allBachSelected = allSediIds.length > 0 && allSediIds.every((id) => cfg.bachecaIds.includes(id));
+
+    return (
+      <div className="space-y-3">
+        {/* 1. VOLONTARI DESTINATARI (MULTI-SEZIONE) */}
+        <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="text-[11px] font-black uppercase text-cyan-200">
+                Volontari Destinatari (Sezioni)
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-500/40 font-mono text-[10px]">
+                {allDestSelected ? 'Tutte' : `${cfg.destIds.length} sez.`}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => cfg.setDestIds(allSediIds)}
+                className="px-2 py-0.5 rounded-lg bg-cyan-950/70 hover:bg-cyan-900/70 text-cyan-200 border border-cyan-600/40 text-[10px] font-bold cursor-pointer"
+              >
+                Tutte le sezioni
+              </button>
+              {cfg.primarySedeId && (
+                <button
+                  type="button"
+                  onClick={() => cfg.setDestIds([cfg.primarySedeId])}
+                  className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer"
+                >
+                  Solo principale
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {sedi.map((s) => {
+              const active = cfg.destIds.includes(s.id);
+              return (
+                <button
+                  key={`dest-${s.id}`}
+                  type="button"
+                  onClick={() => toggleSezioneInLista(cfg.destIds, s.id, cfg.setDestIds)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                    active
+                      ? 'bg-cyan-500/20 text-cyan-100 border-cyan-400 shadow-sm'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:border-slate-600 hover:text-slate-200'
+                  }`}
+                >
+                  <span className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[9px] font-black ${
+                    active ? 'bg-cyan-400 text-slate-950' : 'bg-slate-800 text-slate-500'
+                  }`}>
+                    {active ? '✓' : ''}
+                  </span>
+                  <span className="truncate max-w-[230px]">{s.nome}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[10px] text-slate-400">
+            I volontari appartenenti a tutte le sezioni selezionate potranno vedere il turno, candidarsi e ricevere eventuali avvisi di turno scoperto.
+          </p>
+        </div>
+
+        {/* 2. BACHECHE / TABELLONI DI SEZIONE (MULTI-BACHECA) */}
+        <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span className="text-[11px] font-black uppercase text-indigo-200">
+                Mostra su Bacheche / Tabelloni di Sezione
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-indigo-950 text-indigo-300 border border-indigo-500/40 font-mono text-[10px]">
+                {allBachSelected ? 'Tutte' : `${cfg.bachecaIds.length} bach.`}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => cfg.setBachecaIds(allSediIds)}
+                className="px-2 py-0.5 rounded-lg bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-200 border border-indigo-600/40 text-[10px] font-bold cursor-pointer"
+              >
+                Tutte le bacheche
+              </button>
+              <button
+                type="button"
+                onClick={() => cfg.setBachecaIds([...cfg.destIds])}
+                className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold cursor-pointer"
+              >
+                Come destinatari
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {sedi.map((s) => {
+              const active = cfg.bachecaIds.includes(s.id);
+              return (
+                <button
+                  key={`bach-${s.id}`}
+                  type="button"
+                  onClick={() => toggleSezioneInLista(cfg.bachecaIds, s.id, cfg.setBachecaIds)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                    active
+                      ? 'bg-indigo-500/25 text-indigo-100 border-indigo-400 shadow-sm'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:border-slate-600 hover:text-slate-200'
+                  }`}
+                >
+                  <span className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[9px] font-black ${
+                    active ? 'bg-indigo-400 text-slate-950' : 'bg-slate-800 text-slate-500'
+                  }`}>
+                    {active ? '✓' : ''}
+                  </span>
+                  <span className="truncate max-w-[230px]">{s.nome}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[10px] text-slate-400">
+            Il turno sarà pubblicato e visibile contemporaneamente su tutte le bacheche / tabelloni di sezione selezionati (inclusi i monitor di sede).
+          </p>
+        </div>
+
+        {/* 3. LUOGO DI TIMBRATURA GPS (ENTRATA ED USCITA) */}
+        <div className="p-3 rounded-2xl bg-slate-950 border border-teal-500/40 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+              <span className="text-[11px] font-black uppercase text-teal-200">
+                Luogo Timbratura GPS (Entrata ed Uscita)
+              </span>
+            </div>
+            {(cfg.luogoEntrataId || cfg.luogoUscitaId) && (
+              <button
+                type="button"
+                onClick={() => {
+                  cfg.setLuogoEntrataId('');
+                  cfg.setLuogoUscitaId('');
+                }}
+                className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer"
+              >
+                Ripristina predefinito
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-slate-300 font-bold mb-1 text-[11px]">
+                Luogo Timbratura ENTRATA
+              </label>
+              <select
+                value={cfg.luogoEntrataId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  cfg.setLuogoEntrataId(val);
+                  if (!val && cfg.luogoUscitaId === cfg.luogoEntrataId) {
+                    cfg.setLuogoUscitaId('');
+                  }
+                }}
+                className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-semibold text-xs focus:border-teal-500 focus:outline-none"
+              >
+                <option value="">— Qualsiasi luogo GPS autorizzato —</option>
+                {luoghiTimbraturaDisponibili.map((l) => (
+                  <option key={`ent-${l.id}`} value={l.id}>
+                    📍 {l.nome} ({l.raggioMetri || 20}m)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-bold mb-1 text-[11px]">
+                Luogo Timbratura USCITA
+              </label>
+              <select
+                value={cfg.luogoUscitaId}
+                onChange={(e) => cfg.setLuogoUscitaId(e.target.value)}
+                className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-semibold text-xs focus:border-teal-500 focus:outline-none"
+              >
+                <option value="">
+                  {cfg.luogoEntrataId
+                    ? "— Stesso luogo dell'Entrata —"
+                    : '— Qualsiasi luogo GPS autorizzato —'}
+                </option>
+                {luoghiTimbraturaDisponibili.map((l) => (
+                  <option key={`usc-${l.id}`} value={l.id}>
+                    📍 {l.nome} ({l.raggioMetri || 20}m)
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <p className="text-[10px] text-slate-400">
+            Seleziona il luogo GPS in cui i volontari di questo turno dovranno timbrare l&apos;entrata e l&apos;uscita (puoi scegliere anche due luoghi diversi). Se lasciato predefinito, resta valido qualsiasi luogo GPS attivo.
+          </p>
+        </div>
+      </div>
+    );
+  };
 
 
   const toggleGiornoSettimana = (valore: number) => {
@@ -1131,7 +1453,16 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
 
   const avviaProgrammazioneTurniRipetuti = (turnoBase?: TurnoSedeOperativa) => {
     if (turnoBase) {
-      setRipSedeId(turnoBase.sedeId);
+      const baseSede = turnoBase.sedeId || sedi[0]?.id || '';
+      setRipSedeId(baseSede);
+      setRipSezioniDestinatarieIds(getSezioniVolontariDestinatarieTurno(turnoBase));
+      setRipSezioniBachecaIds(getSezioniBachecaTurno(turnoBase));
+      setRipLuogoEntrataId(turnoBase.luogoTimbraturaEntrataId || '');
+      setRipLuogoUscitaId(
+        turnoBase.luogoTimbraturaUscitaId && turnoBase.luogoTimbraturaUscitaId !== turnoBase.luogoTimbraturaEntrataId
+          ? turnoBase.luogoTimbraturaUscitaId
+          : (turnoBase.luogoTimbraturaEntrataId ? '' : (turnoBase.luogoTimbraturaUscitaId || ''))
+      );
       setRipTipoTurnoId(turnoBase.tipoTurnoId || tipiTurno[0]?.id || '');
       setRipNomeTurno(turnoBase.nomeTurno || '');
       setRipFascia(turnoBase.fasciaOraria);
@@ -1157,7 +1488,12 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
       setRipNote(turnoBase.note || '');
       setRipDuplicaDisponibilita(false);
     } else {
-      setRipSedeId(sedi[0]?.id || '');
+      const baseSede = sedi[0]?.id || '';
+      setRipSedeId(baseSede);
+      setRipSezioniDestinatarieIds(baseSede ? [baseSede] : []);
+      setRipSezioniBachecaIds(baseSede ? [baseSede] : []);
+      setRipLuogoEntrataId('');
+      setRipLuogoUscitaId('');
       setRipTipoTurnoId(tipiTurno[0]?.id || '');
       setRipNomeTurno('');
       setRipFascia('Mattina (08:00 - 14:00)');
@@ -1203,6 +1539,10 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
     }
 
     const sedeObj = sedi.find((s) => s.id === ripSedeId) || sedi[0];
+    const sedePrimariaId = sedeObj?.id || 'sede-massa-lejare';
+    const destIdsFinali = ripSezioniDestinatarieIds.length > 0 ? [...ripSezioniDestinatarieIds] : [sedePrimariaId];
+    const bachecaIdsFinali = ripSezioniBachecaIds.length > 0 ? [...ripSezioniBachecaIds] : [sedePrimariaId];
+    const luoghiGpsCampi = risolviLuoghiTimbraturaCampi(ripLuogoEntrataId, ripLuogoUscitaId);
     const mezzoValido = ripMezzo && !sigleInManutenzione.has(ripMezzo.trim().toUpperCase())
       ? ripMezzo.trim()
       : undefined;
@@ -1219,8 +1559,11 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
     const nuoviTurniGenerati: TurnoSedeOperativa[] = dateRipetutePreview.map((dStr, idx) => ({
       id: `turno-${Date.now()}-${idx}-${Math.random().toString(36).substr(2, 5)}`,
       serieId: serieIdCondiviso,
-      sedeId: sedeObj?.id || 'sede-massa-lejare',
+      sedeId: sedePrimariaId,
       sedeNome: sedeObj?.nome || 'Sede Operativa Massa',
+      sezioniVolontariDestinatariIds: destIdsFinali,
+      sezioniBachecaVisibilitaIds: bachecaIdsFinali,
+      ...luoghiGpsCampi,
       nomeTurno: nomeTurnoPulito,
       tipoTurnoId: tipoSelezionato?.id,
       tipoTurnoNome: tipoSelezionato?.nome,
@@ -1238,7 +1581,7 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
 
     onAggiornaTurni([...turni, ...nuoviTurniGenerati]);
     onNotificaRadio?.(
-      `🔁 TURNI RIPETUTI: Generati ${nuoviTurniGenerati.length} turni ripetuti (${nomeTurnoPulito}${tipoSelezionato ? ` · ${tipoSelezionato.nome}` : ''}) per ${sedeObj?.nome} fino al ${ripDataFine}`,
+      `🔁 TURNI RIPETUTI: Generati ${nuoviTurniGenerati.length} turni ripetuti (${nomeTurnoPulito}${tipoSelezionato ? ` · ${tipoSelezionato.nome}` : ''}) per ${sedeObj?.nome}${bachecaIdsFinali.length > 1 ? ` (+${bachecaIdsFinali.length - 1} bacheche)` : ''} fino al ${ripDataFine}`,
       'sistema'
     );
     mostraAvviso(`✓ Generati con successo ${nuoviTurniGenerati.length} turni ripetuti fino al ${ripDataFine}.`);
@@ -1316,6 +1659,10 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
     }
 
     const sedeObj = sedi.find((s) => s.id === formSedeId) || sedi[0];
+    const sedePrimariaId = sedeObj?.id || 'sede-massa-lejare';
+    const formDestIdsFinali = formSezioniDestinatarieIds.length > 0 ? [...formSezioniDestinatarieIds] : [sedePrimariaId];
+    const formBachecaIdsFinali = formSezioniBachecaIds.length > 0 ? [...formSezioniBachecaIds] : [sedePrimariaId];
+    const formLuoghiGpsCampi = risolviLuoghiTimbraturaCampi(formLuogoEntrataId, formLuogoUscitaId);
     const mezzoValido = formMezzo && !sigleInManutenzione.has(formMezzo.trim().toUpperCase())
       ? formMezzo.trim()
       : undefined;
@@ -1431,6 +1778,9 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
             ...t,
             sedeId: sedeObj?.id || t.sedeId,
             sedeNome: sedeObj?.nome || t.sedeNome,
+            sezioniVolontariDestinatariIds: formDestIdsFinali,
+            sezioniBachecaVisibilitaIds: formBachecaIdsFinali,
+            ...formLuoghiGpsCampi,
             nomeTurno: nomeTurnoPulito,
             tipoTurnoId: tipoSelezionato ? tipoSelezionato.id : t.tipoTurnoId,
             tipoTurnoNome: tipoSelezionato ? tipoSelezionato.nome : t.tipoTurnoNome,
@@ -1520,8 +1870,11 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
       );
       const nuovo: TurnoSedeOperativa = {
         id: `turno-${Date.now()}`,
-        sedeId: sedeObj?.id || 'sede-massa-lejare',
+        sedeId: sedePrimariaId,
         sedeNome: sedeObj?.nome || 'Sede Operativa Massa',
+        sezioniVolontariDestinatariIds: formDestIdsFinali,
+        sezioniBachecaVisibilitaIds: formBachecaIdsFinali,
+        ...formLuoghiGpsCampi,
         nomeTurno: nomeTurnoPulito,
         tipoTurnoId: tipoSelezionato?.id,
         tipoTurnoNome: tipoSelezionato?.nome,
@@ -1615,6 +1968,14 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
     setModificaModalitaSerie(scope);
     setTurnoInModifica(turno);
     setFormSedeId(turno.sedeId);
+    setFormSezioniDestinatarieIds(getSezioniVolontariDestinatarieTurno(turno));
+    setFormSezioniBachecaIds(getSezioniBachecaTurno(turno));
+    setFormLuogoEntrataId(turno.luogoTimbraturaEntrataId || '');
+    setFormLuogoUscitaId(
+      turno.luogoTimbraturaUscitaId && turno.luogoTimbraturaUscitaId !== turno.luogoTimbraturaEntrataId
+        ? turno.luogoTimbraturaUscitaId
+        : (turno.luogoTimbraturaEntrataId ? '' : (turno.luogoTimbraturaUscitaId || ''))
+    );
     setFormData(turno.data);
     setFormTipoTurnoId(turno.tipoTurnoId || '');
     setFormNomeTurno(turno.nomeTurno || '');
@@ -1690,7 +2051,8 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
   // Turni filtrati
   const turniFiltrati = turni.filter((t) => {
     const matchData = t.data === dataSelezionata;
-    const matchSede = filtroSedeId === 'tutte' || t.sedeId === filtroSedeId;
+    const sedeFiltroObj = filtroSedeId !== 'tutte' ? sedi.find((s) => s.id === filtroSedeId) : undefined;
+    const matchSede = isTurnoVisibileSuBachecaSezione(t, filtroSedeId, sedeFiltroObj?.nome);
     const coperturaReale = calcolaCoperturaTurno(t);
     const matchCopertura = filtroCopertura === 'tutti' || coperturaReale === filtroCopertura;
     return matchData && matchSede && matchCopertura;
@@ -1768,28 +2130,7 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              setTurnoInModifica(null);
-              setFormSedeId(sedi[1]?.id || sedi[0]?.id || '');
-              setFormData(dataSelezionata);
-              setFormTipoTurnoId(tipiTurno[0]?.id || '');
-              setFormNomeTurno('');
-              setFormFascia('Mattina (08:00 - 14:00)');
-              setFormInizio('08:00');
-              setFormFine('14:00');
-              setFormMezzo(getDefaultMezzoOperativo('T4609'));
-              setFormAutistaId('');
-              setFormCapoId('');
-              setFormSoccorritore2Id('');
-              setFormTerzoSoccorritoreId('');
-              setFormCentraleId('');
-              setFormCentralinistaId('');
-              setFormOsservatoreId('');
-              setMostraModificaEquipaggioEsistente(false);
-              setFormChecklistObbligatoria(true);
-              setFormNote('');
-              setModaleTurnoAperta(true);
-            }}
+            onClick={() => resetNuovoTurnoForm()}
             className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs uppercase flex items-center gap-2 shadow-lg transition-transform active:scale-95 cursor-pointer"
           >
             <PlusCircle className="w-4 h-4" />
@@ -1992,8 +2333,8 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
                   const urlSezione = buildUrlTabelloneSezione(sede.id);
                   const copyKey = `sede-${sede.id}`;
                   const isCopied = copiedLinkKey === copyKey;
-                  const turniSedeCount = turni.filter(
-                    (t) => t.sedeId === sede.id || (t.sedeNome && t.sedeNome.toLowerCase() === sede.nome.toLowerCase())
+                  const turniSedeCount = turni.filter((t) =>
+                    isTurnoVisibileSuBachecaSezione(t, sede.id, sede.nome)
                   ).length;
 
                   return (
@@ -2357,28 +2698,7 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
           </p>
           <button
             type="button"
-            onClick={() => {
-              setTurnoInModifica(null);
-              setFormSedeId(sedi[1]?.id || sedi[0]?.id || '');
-              setFormData(dataSelezionata);
-              setFormTipoTurnoId(tipiTurno[0]?.id || '');
-              setFormNomeTurno('');
-              setFormFascia('Mattina (08:00 - 14:00)');
-              setFormInizio('08:00');
-              setFormFine('14:00');
-              setFormMezzo(getDefaultMezzoOperativo('T4609'));
-              setFormAutistaId('');
-              setFormCapoId('');
-              setFormSoccorritore2Id('');
-              setFormTerzoSoccorritoreId('');
-              setFormCentraleId('');
-              setFormCentralinistaId('');
-              setFormOsservatoreId('');
-              setMostraModificaEquipaggioEsistente(false);
-              setFormChecklistObbligatoria(true);
-              setFormNote('');
-              setModaleTurnoAperta(true);
-            }}
+            onClick={() => resetNuovoTurnoForm()}
             className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs uppercase inline-flex items-center gap-1.5 shadow-md active:scale-95"
           >
             <PlusCircle className="w-4 h-4" />
@@ -2432,6 +2752,34 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
                           <span>Checklist non obbligatoria</span>
                         </div>
                       )}
+                      {(() => {
+                        const destCount = getSezioniVolontariDestinatarieTurno(t).length;
+                        const bachCount = getSezioniBachecaTurno(t).length;
+                        const labelGps = getLabelLuoghiTimbraturaTurno(t);
+                        if (destCount <= 1 && bachCount <= 1 && !labelGps) return null;
+                        return (
+                          <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                            {destCount > 1 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-950/90 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold">
+                                <Users className="w-3 h-3 text-cyan-400 shrink-0" />
+                                <span>Volontari: {destCount} sezioni</span>
+                              </span>
+                            )}
+                            {bachCount > 1 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-950/90 border border-indigo-500/40 text-indigo-200 text-[10px] font-bold">
+                                <Building2 className="w-3 h-3 text-indigo-400 shrink-0" />
+                                <span>{bachCount} bacheche</span>
+                              </span>
+                            )}
+                            {labelGps && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-950/90 border border-teal-500/40 text-teal-200 text-[10px] font-bold">
+                                <MapPin className="w-3 h-3 text-teal-400 shrink-0" />
+                                <span>{labelGps}</span>
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {Array.isArray(t.mansioniRichieste) && t.mansioniRichieste.length > 0 && (
                         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
                           {risolviMansioniTipoTurnoLive(t.mansioniRichieste, catalogoMansioni).map((mr) => (
@@ -2770,10 +3118,15 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
             <form onSubmit={handleSalvaTurno} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">Sede Operativa</label>
+                  <label className="block text-slate-400 font-bold mb-1">Sezione / Sede Principale</label>
                   <select
                     value={formSedeId}
-                    onChange={(e) => setFormSedeId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setFormSezioniDestinatarieIds((prev) => aggiornaListaSezioniConNuovaPrincipale(prev, formSedeId, nextId));
+                      setFormSezioniBachecaIds((prev) => aggiornaListaSezioniConNuovaPrincipale(prev, formSedeId, nextId));
+                      setFormSedeId(nextId);
+                    }}
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
                   >
                     {sedi.map((s) => (
@@ -2794,6 +3147,18 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
                   />
                 </div>
               </div>
+
+              {renderSelettoreSezioniETimbratura({
+                primarySedeId: formSedeId,
+                destIds: formSezioniDestinatarieIds,
+                setDestIds: setFormSezioniDestinatarieIds,
+                bachecaIds: formSezioniBachecaIds,
+                setBachecaIds: setFormSezioniBachecaIds,
+                luogoEntrataId: formLuogoEntrataId,
+                setLuogoEntrataId: setFormLuogoEntrataId,
+                luogoUscitaId: formLuogoUscitaId,
+                setLuogoUscitaId: setFormLuogoUscitaId
+              })}
 
               {/* Selezione Tipo di Turno */}
               <div>
@@ -3130,10 +3495,14 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
                   onClick={() => {
                     const sedeObj = sedi.find((s) => s.id === formSedeId) || sedi[0];
                     const tipoSel = tipiTurno.find((tp) => tp.id === formTipoTurnoId);
+                    const gpsMock = risolviLuoghiTimbraturaCampi(formLuogoEntrataId, formLuogoUscitaId);
                     const mockTurno: TurnoSedeOperativa = {
                       id: `temp-${Date.now()}`,
                       sedeId: formSedeId,
                       sedeNome: sedeObj?.nome || 'Sede',
+                      sezioniVolontariDestinatariIds: formSezioniDestinatarieIds.length > 0 ? [...formSezioniDestinatarieIds] : [formSedeId],
+                      sezioniBachecaVisibilitaIds: formSezioniBachecaIds.length > 0 ? [...formSezioniBachecaIds] : [formSedeId],
+                      ...gpsMock,
                       nomeTurno: formNomeTurno.trim() || undefined,
                       tipoTurnoId: tipoSel?.id,
                       tipoTurnoNome: tipoSel?.nome,
@@ -3425,24 +3794,7 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
               }}
               onNuovoTurno={(targetSedeId, targetData) => {
                 setMostraTabelloneSettimanaleModal(false);
-                setTurnoInModifica(null);
-                setFormSedeId(targetSedeId || sedi[0]?.id || '');
-                setFormData(targetData || dataSelezionata);
-                setFormNomeTurno('');
-                setFormFascia('Mattina (08:00 - 14:00)');
-                setFormInizio('08:00');
-                setFormFine('14:00');
-                setFormMezzo(getDefaultMezzoOperativo('T4609'));
-                setFormAutistaId('');
-                setFormCapoId('');
-                setFormSoccorritore2Id('');
-                setFormTerzoSoccorritoreId('');
-                setFormCentraleId('');
-                setFormCentralinistaId('');
-                setFormOsservatoreId('');
-                setFormChecklistObbligatoria(true);
-                setFormNote('');
-                setModaleTurnoAperta(true);
+                resetNuovoTurnoForm(targetSedeId, targetData);
               }}
             />
           </div>
@@ -4385,10 +4737,15 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
               {/* Sezione e Mezzo */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">Sezione / Sede Territoriale</label>
+                  <label className="block text-slate-400 font-bold mb-1">Sezione / Sede Principale</label>
                   <select
                     value={ripSedeId}
-                    onChange={(e) => setRipSedeId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setRipSezioniDestinatarieIds((prev) => aggiornaListaSezioniConNuovaPrincipale(prev, ripSedeId, nextId));
+                      setRipSezioniBachecaIds((prev) => aggiornaListaSezioniConNuovaPrincipale(prev, ripSedeId, nextId));
+                      setRipSedeId(nextId);
+                    }}
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
                   >
                     {sedi.map((s) => (
@@ -4422,6 +4779,18 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
                   </select>
                 </div>
               </div>
+
+              {renderSelettoreSezioniETimbratura({
+                primarySedeId: ripSedeId,
+                destIds: ripSezioniDestinatarieIds,
+                setDestIds: setRipSezioniDestinatarieIds,
+                bachecaIds: ripSezioniBachecaIds,
+                setBachecaIds: setRipSezioniBachecaIds,
+                luogoEntrataId: ripLuogoEntrataId,
+                setLuogoEntrataId: setRipLuogoEntrataId,
+                luogoUscitaId: ripLuogoUscitaId,
+                setLuogoUscitaId: setRipLuogoUscitaId
+              })}
 
               {/* Tipo di Turno + Nome Turno (obbligatorio e sempre editabile) */}
               <div className="space-y-3">

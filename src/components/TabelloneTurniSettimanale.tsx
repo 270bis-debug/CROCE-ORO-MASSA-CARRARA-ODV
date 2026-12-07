@@ -57,6 +57,13 @@ import {
 import { IconaEmoji } from './IconaEmoji';
 import { formatIconaPerTesto } from '../utils/emojiIconsArchive';
 import { addDaysISODate, formatDateItaly, formatISODateItaly, formatTimeItaly, getItalianDateParts } from '../utils/italianTime';
+import {
+  getSezioniBachecaTurno,
+  getSezioniVolontariDestinatarieTurno,
+  isTurnoVisibileSuBachecaSezione,
+  isVolontarioDestinatarioTurno,
+  getLabelLuoghiTimbraturaTurno
+} from '../utils/turniSezioniHelper';
 
 interface TabelloneTurniSettimanaleProps {
   turni: TurnoSedeOperativa[];
@@ -943,21 +950,26 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
         }
       }
 
-      // Filtro autorizzazioni sede: in Modalità Monitor mostra TUTTI i turni pubblicati senza alcuna esclusione
-      if (!isMonitorMode && !isOperatoreCentraleOAdmin && volontarioAttivo && sediAutorizzate.length > 0) {
-        const sedeConsentita = sediAutorizzate.some((s) => s.id === t.sedeId);
-        if (!sedeConsentita) return false;
+      // Filtro autorizzazioni sede/destinatari: in Modalità Monitor mostra TUTTI i turni pubblicati senza alcuna esclusione
+      if (!isMonitorMode && !isOperatoreCentraleOAdmin && volontarioAttivo) {
+        const bachecheTurno = getSezioniBachecaTurno(t);
+        const visibilePerSediAutorizzate =
+          sediAutorizzate.length > 0 &&
+          sediAutorizzate.some((s) => bachecheTurno.some((bid) => bid.toLowerCase() === s.id.toLowerCase()));
+        const destinatarioTurno = isVolontarioDestinatarioTurno(t, volontarioAttivo, sedi);
+        const giaAssegnatoAlTurno = Boolean(getRuoloAssegnatoAVolontario(t, volontarioAttivo.id, `${volontarioAttivo.nome} ${volontarioAttivo.cognome}`));
+        if (!visibilePerSediAutorizzate && !destinatarioTurno && !giaAssegnatoAlTurno) return false;
       }
 
-      // Filtro sede (se il link è dedicato a una sezione specifica, filtra rigidamente su quella sede)
+      // Filtro bacheca di sezione (supporta turni pubblicati su più bacheche di sezione contemporaneamente)
       if (lockedSedeId) {
         const targetId = sedeBloccata?.id || lockedSedeId.trim();
-        const targetLow = targetId.toLowerCase();
-        const matchById = t.sedeId === targetId || (t.sedeId || '').toLowerCase() === targetLow;
-        const matchByNome = Boolean(sedeBloccata && (t.sedeNome || '').toLowerCase() === sedeBloccata.nome.toLowerCase());
-        if (!matchById && !matchByNome) return false;
-      } else if (filtroSedeId !== 'tutte' && t.sedeId !== filtroSedeId) {
-        return false;
+        if (!isTurnoVisibileSuBachecaSezione(t, targetId, sedeBloccata?.nome)) return false;
+      } else if (filtroSedeId !== 'tutte') {
+        const sedeFiltroObj = sedi.find((s) => s.id === filtroSedeId);
+        if (!isTurnoVisibileSuBachecaSezione(t, filtroSedeId, sedeFiltroObj?.nome)) {
+          return false;
+        }
       }
 
       // Filtro fascia oraria
@@ -1675,6 +1687,34 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
                             <span>✓ Checklist non obbligatoria</span>
                           </div>
                         )}
+                        {(() => {
+                          const labelGps = getLabelLuoghiTimbraturaTurno(turno);
+                          const destCount = getSezioniVolontariDestinatarieTurno(turno).length;
+                          const bachCount = getSezioniBachecaTurno(turno).length;
+                          if (!labelGps && destCount <= 1 && bachCount <= 1) return null;
+                          return (
+                            <div className="flex flex-wrap gap-1">
+                              {labelGps && (
+                                <span
+                                  className="text-[9.5px] font-bold text-teal-200 bg-teal-950/70 border border-teal-500/40 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1"
+                                  title={`Timbratura GPS del turno: ${labelGps}`}
+                                >
+                                  <span>📍 {labelGps}</span>
+                                </span>
+                              )}
+                              {destCount > 1 && (
+                                <span className="text-[9px] font-bold text-cyan-200 bg-cyan-950/70 border border-cyan-500/40 px-1.5 py-0.5 rounded-md">
+                                  👥 {destCount} sezioni
+                                </span>
+                              )}
+                              {bachCount > 1 && (
+                                <span className="text-[9px] font-bold text-indigo-200 bg-indigo-950/70 border border-indigo-500/40 px-1.5 py-0.5 rounded-md">
+                                  📋 {bachCount} bacheche
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         {/* Equipaggio del Turno */}
                         {(() => {

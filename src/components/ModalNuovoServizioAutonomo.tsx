@@ -1,18 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   X,
   Shield,
-  Truck,
-  MapPin,
-  Building,
-  FileText,
   AlertTriangle,
-  CheckCircle2,
   Send,
-  Sparkles,
   TreePine,
   Landmark,
-  Clock
+  RotateCcw,
+  CheckCircle2
 } from 'lucide-react';
 import { TIPOLOGIE_SERVIZIO_ISTITUTO, TIPOLOGIE_PROTEZIONE_CIVILE } from '../data/tipologieServizio';
 
@@ -48,10 +43,89 @@ const PRESET_LUOGHI = [
   'Magazzino Protezione Civile / Logistica'
 ];
 
+export const BOZZA_SERVIZIO_AUTONOMO_STORAGE_KEY = 'CROCE_ORO_BOZZA_SERVIZIO_AUTONOMO';
+export const MODALE_SERVIZIO_AUTONOMO_APERTA_KEY = 'CROCE_ORO_MODALE_AUTONOMO_APERTA';
+const BOZZA_TTL_MS = 12 * 60 * 60 * 1000; // 12 ore
+
+interface BozzaServizioAutonomo {
+  volontarioId?: string;
+  ambito: 'SERVIZIO D\'ISTITUTO' | 'PROTEZIONE CIVILE';
+  tipologia: string;
+  tipologiaCustom: string;
+  luogo: string;
+  mezzo: string;
+  kmInizio: string;
+  kmInizioModificato: boolean;
+  urgenza: 'VERDE' | 'BIANCO' | 'GIALLO';
+  note: string;
+  numeroSegreteriaSoupRt: string;
+  allertaMeteo: 'Rossa' | 'Arancione' | 'Giallo' | 'Verde' | 'Nessuna';
+  savedAt: number;
+}
+
+function leggiBozzaSalvata(volontarioId?: string): BozzaServizioAutonomo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(BOZZA_SERVIZIO_AUTONOMO_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<BozzaServizioAutonomo>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const savedAt = Number(parsed.savedAt || 0);
+    if (!savedAt || Date.now() - savedAt > BOZZA_TTL_MS) {
+      localStorage.removeItem(BOZZA_SERVIZIO_AUTONOMO_STORAGE_KEY);
+      return null;
+    }
+    if (volontarioId && parsed.volontarioId && parsed.volontarioId !== volontarioId) {
+      return null;
+    }
+    const ambito: 'SERVIZIO D\'ISTITUTO' | 'PROTEZIONE CIVILE' =
+      parsed.ambito === 'PROTEZIONE CIVILE' ? 'PROTEZIONE CIVILE' : 'SERVIZIO D\'ISTITUTO';
+    const listaDefault = ambito === 'PROTEZIONE CIVILE' ? TIPOLOGIE_PROTEZIONE_CIVILE : TIPOLOGIE_SERVIZIO_ISTITUTO;
+    const tipologia =
+      typeof parsed.tipologia === 'string' && parsed.tipologia.trim()
+        ? parsed.tipologia
+        : listaDefault[0];
+    const urgenza: 'VERDE' | 'BIANCO' | 'GIALLO' =
+      parsed.urgenza === 'BIANCO' || parsed.urgenza === 'GIALLO' ? parsed.urgenza : 'VERDE';
+    const allertaMeteo: 'Rossa' | 'Arancione' | 'Giallo' | 'Verde' | 'Nessuna' =
+      parsed.allertaMeteo === 'Rossa' ||
+      parsed.allertaMeteo === 'Arancione' ||
+      parsed.allertaMeteo === 'Giallo' ||
+      parsed.allertaMeteo === 'Verde'
+        ? parsed.allertaMeteo
+        : 'Nessuna';
+    return {
+      volontarioId: parsed.volontarioId,
+      ambito,
+      tipologia,
+      tipologiaCustom: typeof parsed.tipologiaCustom === 'string' ? parsed.tipologiaCustom : '',
+      luogo: typeof parsed.luogo === 'string' ? parsed.luogo : 'Territorio Comunale Massa-Carrara',
+      mezzo: typeof parsed.mezzo === 'string' ? parsed.mezzo : '',
+      kmInizio: typeof parsed.kmInizio === 'string' ? parsed.kmInizio : '',
+      kmInizioModificato: Boolean(parsed.kmInizioModificato),
+      urgenza,
+      note: typeof parsed.note === 'string' ? parsed.note : '',
+      numeroSegreteriaSoupRt: typeof parsed.numeroSegreteriaSoupRt === 'string' ? parsed.numeroSegreteriaSoupRt : '',
+      allertaMeteo,
+      savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function pulisciBozzaServizioAutonomo(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(BOZZA_SERVIZIO_AUTONOMO_STORAGE_KEY);
+    localStorage.removeItem(MODALE_SERVIZIO_AUTONOMO_APERTA_KEY);
+  } catch {}
+}
+
 export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProps> = ({
   isOpen,
   onClose,
-  volontarioNome = 'Volontario',
+  volontarioId,
   mezzoPredefinito,
   flottaMezzi,
   getKmInizialiSuggeriti,
@@ -69,22 +143,95 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
   const [note, setNote] = useState<string>('');
   const [numeroSegreteriaSoupRt, setNumeroSegreteriaSoupRt] = useState<string>('');
   const [allertaMeteo, setAllertaMeteo] = useState<'Rossa' | 'Arancione' | 'Giallo' | 'Verde' | 'Nessuna'>('Nessuna');
+  const [bozzaRecuperata, setBozzaRecuperata] = useState<boolean>(false);
 
-  useEffect(() => {
-    if (isOpen) {
+  const wasOpenRef = useRef<boolean>(false);
+  const hydratedRef = useRef<boolean>(false);
+
+  const salvaBozzaOra = useCallback(
+    (snapshot: Omit<BozzaServizioAutonomo, 'savedAt'>) => {
+      if (typeof window === 'undefined') return;
+      try {
+        const payload: BozzaServizioAutonomo = {
+          ...snapshot,
+          savedAt: Date.now(),
+        };
+        localStorage.setItem(BOZZA_SERVIZIO_AUTONOMO_STORAGE_KEY, JSON.stringify(payload));
+      } catch {}
+    },
+    []
+  );
+
+  const resetCampiDefault = useCallback(
+    (clearStorage: boolean) => {
+      setAmbito('SERVIZIO D\'ISTITUTO');
+      setTipologia(TIPOLOGIE_SERVIZIO_ISTITUTO[0]);
+      setTipologiaCustom('');
+      setLuogo('Territorio Comunale Massa-Carrara');
       setMezzo(mezzoPredefinito || '');
       setErroreMezzo(null);
       setKmInizioModificato(false);
+      setUrgenza('VERDE');
+      setNote('');
       setNumeroSegreteriaSoupRt('');
       setAllertaMeteo('Nessuna');
-    }
-  }, [isOpen, mezzoPredefinito]);
+      setBozzaRecuperata(false);
+      if (mezzoPredefinito) {
+        const suggeriti = getKmInizialiSuggeriti?.(mezzoPredefinito);
+        setKmInizio(suggeriti !== null && suggeriti !== undefined ? String(suggeriti) : '');
+      } else {
+        setKmInizio('');
+      }
+      if (clearStorage) {
+        try {
+          localStorage.removeItem(BOZZA_SERVIZIO_AUTONOMO_STORAGE_KEY);
+        } catch {}
+      }
+    },
+    [mezzoPredefinito, getKmInizialiSuggeriti]
+  );
 
+  // Ripristina la bozza (o inizializza i valori predefiniti) SOLO alla transizione chiuso -> aperto.
+  // Non resetta MAI i campi se `mezzoPredefinito` cambia durante una sincronizzazione dopo lo standby!
   useEffect(() => {
-    if (!isOpen) {
-      setKmInizioModificato(false);
-      return;
+    if (isOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const bozza = leggiBozzaSalvata(volontarioId);
+      if (bozza) {
+        setAmbito(bozza.ambito);
+        setTipologia(bozza.tipologia);
+        setTipologiaCustom(bozza.tipologiaCustom);
+        setLuogo(bozza.luogo);
+        setMezzo(bozza.mezzo || mezzoPredefinito || '');
+        setKmInizio(bozza.kmInizio);
+        setKmInizioModificato(bozza.kmInizioModificato);
+        setUrgenza(bozza.urgenza);
+        setNote(bozza.note);
+        setNumeroSegreteriaSoupRt(bozza.numeroSegreteriaSoupRt);
+        setAllertaMeteo(bozza.allertaMeteo);
+        setErroreMezzo(null);
+        const haDatiCompilati = Boolean(
+          bozza.mezzo ||
+          bozza.note.trim() ||
+          bozza.tipologiaCustom.trim() ||
+          bozza.numeroSegreteriaSoupRt.trim() ||
+          bozza.ambito === 'PROTEZIONE CIVILE' ||
+          bozza.luogo !== 'Territorio Comunale Massa-Carrara'
+        );
+        setBozzaRecuperata(haDatiCompilati);
+      } else {
+        resetCampiDefault(false);
+      }
+      hydratedRef.current = true;
+    } else if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      hydratedRef.current = false;
     }
+  }, [isOpen, volontarioId, mezzoPredefinito, resetCampiDefault]);
+
+  // Precompila i KM iniziali dal mezzo scelto solo se l'utente non li ha già modificati manualmente
+  useEffect(() => {
+    if (!isOpen || !hydratedRef.current) return;
     if (!kmInizioModificato) {
       if (!mezzo) {
         setKmInizio('');
@@ -95,9 +242,60 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
     }
   }, [isOpen, mezzo, kmInizioModificato, getKmInizialiSuggeriti]);
 
-  // Al cambio di ambito, preimposta la prima tipologia
+  // Salvataggio continuo e immediato della bozza in localStorage (resiste a standby, cambio app e ricaricamento pagina)
   useEffect(() => {
-    if (ambito === 'SERVIZIO D\'ISTITUTO') {
+    if (!isOpen || !hydratedRef.current) return;
+    const snapshot: Omit<BozzaServizioAutonomo, 'savedAt'> = {
+      volontarioId,
+      ambito,
+      tipologia,
+      tipologiaCustom,
+      luogo,
+      mezzo,
+      kmInizio,
+      kmInizioModificato,
+      urgenza,
+      note,
+      numeroSegreteriaSoupRt,
+      allertaMeteo,
+    };
+    salvaBozzaOra(snapshot);
+
+    const onHideOrUnload = () => {
+      salvaBozzaOra(snapshot);
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') {
+        salvaBozzaOra(snapshot);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('pagehide', onHideOrUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('pagehide', onHideOrUnload);
+    };
+  }, [
+    isOpen,
+    volontarioId,
+    ambito,
+    tipologia,
+    tipologiaCustom,
+    luogo,
+    mezzo,
+    kmInizio,
+    kmInizioModificato,
+    urgenza,
+    note,
+    numeroSegreteriaSoupRt,
+    allertaMeteo,
+    salvaBozzaOra,
+  ]);
+
+  const handleSelezionaAmbito = (nuovoAmbito: 'SERVIZIO D\'ISTITUTO' | 'PROTEZIONE CIVILE') => {
+    if (nuovoAmbito === ambito) return;
+    setAmbito(nuovoAmbito);
+    if (nuovoAmbito === 'SERVIZIO D\'ISTITUTO') {
       setTipologia(TIPOLOGIE_SERVIZIO_ISTITUTO[0]);
       setNumeroSegreteriaSoupRt('');
       setAllertaMeteo('Nessuna');
@@ -105,9 +303,22 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
       setTipologia(TIPOLOGIE_PROTEZIONE_CIVILE[0]);
     }
     setTipologiaCustom('');
-  }, [ambito]);
+  };
 
   if (!isOpen) return null;
+
+  const handleAnnulla = () => {
+    pulisciBozzaServizioAutonomo();
+    resetCampiDefault(true);
+    onClose();
+  };
+
+  const handleChiudiMantenendoBozza = () => {
+    try {
+      localStorage.removeItem(MODALE_SERVIZIO_AUTONOMO_APERTA_KEY);
+    } catch {}
+    onClose();
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,6 +329,9 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
     const tipologiaFinale = tipologiaCustom.trim() || tipologia;
     const luogoFinale = luogo.trim() || 'Territorio Massa-Carrara';
     const isPc = ambito === 'PROTEZIONE CIVILE';
+
+    pulisciBozzaServizioAutonomo();
+    setBozzaRecuperata(false);
 
     onConferma({
       ambito,
@@ -136,9 +350,14 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
   const listaTipologie = ambito === 'SERVIZIO D\'ISTITUTO' ? TIPOLOGIE_SERVIZIO_ISTITUTO : TIPOLOGIE_PROTEZIONE_CIVILE;
 
   return (
-    <div className="fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-md flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto animate-in fade-in">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Nuovo Servizio Autonomo"
+      className="modal-active fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-md flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto animate-in fade-in"
+    >
       <div className="bg-slate-900 border-2 border-[#bfa353] rounded-3xl max-w-lg w-full max-h-[92vh] flex flex-col shadow-2xl text-slate-100 overflow-hidden my-auto ring-4 ring-[#bfa353]/20">
-        
+
         {/* Header Modale Fisso in Alto */}
         <div className="flex items-center justify-between border-b border-slate-800 p-4 sm:p-5 shrink-0 bg-slate-950/80">
           <div className="flex items-center gap-3">
@@ -150,15 +369,15 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
                 Nuovo Servizio Autonomo
               </h3>
               <p className="text-[11px] text-slate-400 leading-tight">
-                Inserito in autonomia dall'equipaggio a bordo
+                Inserito in autonomia dall'equipaggio a bordo • Salvataggio automatico bozza attivo
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleChiudiMantenendoBozza}
             className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
-            title="Chiudi"
+            title="Chiudi (mantiene la bozza)"
           >
             <X className="w-5 h-5" />
           </button>
@@ -166,10 +385,29 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
 
         {/* Form con Corpo Scrollabile e Footer Fisso */}
         <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-hidden min-h-0">
-          
+
           {/* Contenuto Scrollabile Interno */}
           <div className="overflow-y-auto flex-1 p-4 sm:p-5 space-y-4 text-xs">
-            
+
+            {/* Banner Bozza Recuperata dopo Standby / Rientro in App */}
+            {bozzaRecuperata && (
+              <div className="p-2.5 bg-emerald-950/55 border border-emerald-500/50 rounded-xl flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 text-emerald-200 font-semibold">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Bozza recuperata automaticamente: i dati inseriti sono stati conservati.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => resetCampiDefault(true)}
+                  className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white font-bold text-[10px] flex items-center gap-1 shrink-0 cursor-pointer"
+                  title="Svuota la bozza e riparti da zero"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Svuota</span>
+                </button>
+              </div>
+            )}
+
             {/* Banner Avviso Notifica Centrale */}
             <div className="p-3 bg-gradient-to-r from-amber-950/60 via-slate-950 to-amber-950/60 border-2 border-amber-500/70 rounded-2xl text-xs space-y-1 shadow-md">
               <div className="flex items-center gap-2 font-black text-amber-300 uppercase tracking-wide">
@@ -189,7 +427,7 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setAmbito('SERVIZIO D\'ISTITUTO')}
+                  onClick={() => handleSelezionaAmbito('SERVIZIO D\'ISTITUTO')}
                   className={`p-3 rounded-2xl border-2 flex flex-col items-center justify-center gap-1.5 text-center transition-all cursor-pointer ${
                     ambito === 'SERVIZIO D\'ISTITUTO'
                       ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-md ring-1 ring-amber-400'
@@ -207,7 +445,7 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
 
                 <button
                   type="button"
-                  onClick={() => setAmbito('PROTEZIONE CIVILE')}
+                  onClick={() => handleSelezionaAmbito('PROTEZIONE CIVILE')}
                   className={`p-3 rounded-2xl border-2 flex flex-col items-center justify-center gap-1.5 text-center transition-all cursor-pointer ${
                     ambito === 'PROTEZIONE CIVILE'
                       ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-md ring-1 ring-emerald-400'
@@ -431,7 +669,7 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
           <div className="flex items-center justify-end gap-2.5 p-3.5 sm:p-4 border-t border-slate-800 bg-slate-950/90 shrink-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleAnnulla}
               className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition-colors cursor-pointer"
             >
               Annulla

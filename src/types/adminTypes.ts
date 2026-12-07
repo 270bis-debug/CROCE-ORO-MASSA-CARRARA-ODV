@@ -822,6 +822,16 @@ export interface TurnoSedeOperativa {
   serieId?: string; // Identificativo condiviso tra i turni creati come serie ripetuta
   sedeId: string;
   sedeNome: string;
+  /** ID delle sezioni i cui volontari sono destinatari/abilitati per questo turno (se assente, usa [sedeId]) */
+  sezioniVolontariDestinatariIds?: string[];
+  /** ID delle bacheche/tabelloni di sezione su cui visualizzare questo turno (se assente, usa [sedeId]) */
+  sezioniBachecaVisibilitaIds?: string[];
+  /** Luogo GPS designato per la timbratura di entrata del turno (opzionale) */
+  luogoTimbraturaEntrataId?: string;
+  luogoTimbraturaEntrataNome?: string;
+  /** Luogo GPS designato per la timbratura di uscita del turno (opzionale; se omesso ma entrata è impostata, coincide con entrata) */
+  luogoTimbraturaUscitaId?: string;
+  luogoTimbraturaUscitaNome?: string;
   nomeTurno?: string; // Nome del turno (obbligatorio e sempre editabile)
   tipoTurnoId?: string; // ID del Tipo di Turno selezionato dalla sottosezione Tipi di Turni
   tipoTurnoNome?: string; // Nome del Tipo di Turno selezionato

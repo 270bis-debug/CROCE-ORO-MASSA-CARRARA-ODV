@@ -76,6 +76,28 @@ export function isOperazioneCriticaAttiva(): boolean {
     if ((window as any).__CROCE_ORO_ALLARME_IN_CORSO__ === true) {
       return true;
     }
+
+    // 5. Finestra inserimento Servizio Autonomo aperta o missione attiva non archiviata (evita reload forzato al rientro dallo standby)
+    try {
+      const modaleAutonomoRaw = localStorage.getItem('CROCE_ORO_MODALE_AUTONOMO_APERTA');
+      if (modaleAutonomoRaw) {
+        const ts = Number(modaleAutonomoRaw) || 0;
+        if (ts > 0 && Date.now() - ts < 12 * 60 * 60 * 1000) {
+          return true;
+        }
+      }
+      const pendingAutonomoRaw = localStorage.getItem('CROCE_ORO_AUTONOMO_PENDING_SYNC');
+      if (pendingAutonomoRaw) {
+        return true;
+      }
+      const missioneAttivaRaw = localStorage.getItem('CROCE_ORO_MISSIONE_ATTIVA');
+      if (missioneAttivaRaw) {
+        const m = JSON.parse(missioneAttivaRaw);
+        if (m && m.codice && !m.archiviata && !m.annullata && !m.completata) {
+          return true;
+        }
+      }
+    } catch {}
   } catch (e) {
     console.warn('[PWA Updater] Errore verifica operazione critica:', e);
   }

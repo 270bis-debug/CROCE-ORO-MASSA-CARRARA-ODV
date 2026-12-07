@@ -534,6 +534,9 @@ class RealtimeService {
   private pinSyncWriteTimers: Partial<Record<SyncShardId, any>> = {};
   private pinSyncInFlightPoll: boolean = false;
   private pinSyncReadyEmitted: boolean = false;
+  private readonly PENDING_AUTONOMOUS_MISSION_KEY = 'CROCE_ORO_AUTONOMO_PENDING_SYNC';
+  private lastAutonomousRetryAt: number = 0;
+  private lastAutonomousVolunteerOpAt: number = 0;
 
   private firebaseSession: FirebaseSessionState = {
     ready: false,
@@ -573,6 +576,11 @@ class RealtimeService {
     config: false,
   };
   private shardDirtyTimers: Partial<Record<SyncShardId, any>> = {};
+  private firestoreFlushInFlight: Partial<Record<SyncShardId, boolean>> = {};
+  private firestoreNeedsFollowup: Partial<Record<SyncShardId, boolean>> = {};
+  private pinSyncFlushInFlight: Partial<Record<SyncShardId, boolean>> = {};
+  private pinSyncNeedsFollowup: Partial<Record<SyncShardId, boolean>> = {};
+  private readonly VOLUNTEER_SAFE_PIN_SHARDS = new Set<SyncShardId>(['mission', 'turni', 'bacheca']);
   private shardLoadedFromCloud: Record<SyncShardId, boolean> = {
     mission: false,
     volontari: false,
@@ -1426,12 +1434,19 @@ class RealtimeService {
       this.offlineQueue = remaining;
       if (flushed > 0) {
         this.lastOfflineQueueSyncedAt = Date.now();
-        // Forza flush immediato di tutti gli shard dirty su Firestore
+        // Forza flush immediato di tutti gli shard dirty su Firestore e Postgres PIN Sync
         (Object.keys(this.shardDirtyTimers) as SyncShardId[]).forEach((shardId) => {
           if (this.shardDirtyTimers[shardId]) {
             clearTimeout(this.shardDirtyTimers[shardId]);
             delete this.shardDirtyTimers[shardId];
-            this.flushShardToFirestore(shardId).catch(() => {});
+            this.flushShardToFirestoreWithRetry(shardId);
+          }
+        });
+        (Object.keys(this.pinSyncWriteTimers) as SyncShardId[]).forEach((shardId) => {
+          if (this.pinSyncWriteTimers[shardId]) {
+            clearTimeout(this.pinSyncWriteTimers[shardId]);
+            delete this.pinSyncWriteTimers[shardId];
+            void this.flushShardToPinSync(shardId, false, true);
           }
         });
       }
@@ -1505,11 +1520,22 @@ class RealtimeService {
           this.flushShardToFirestore(shardId).catch(() => {});
         }
       });
+      (Object.keys(this.pinSyncWriteTimers) as SyncShardId[]).forEach((shardId) => {
+        if (this.pinSyncWriteTimers[shardId]) {
+          clearTimeout(this.pinSyncWriteTimers[shardId]);
+          delete this.pinSyncWriteTimers[shardId];
+          void this.flushShardToPinSync(shardId, false, true);
+        }
+      });
     };
 
     const wakeTransport = () => {
       this.ensureConnected();
       const now = Date.now();
+      // Se un servizio autonomo avviato localmente non era ancora arrivato al server prima dello standby, reinvialo subito!
+      if (this.readPendingAutonomousMission() && navigator.onLine !== false) {
+        this.retryPendingAutonomousMissionSync(false);
+      }
       // Riduciamo le letture forzate al ritorno in primo piano (10 min) perché onSnapshot è già live
       const refreshCooldownMs = this.firestoreActive || this.publicRosterUnsub ? 600_000 : 30_000;
       if (this.firebaseSession.isAuthorized && now - this.lastVolontariRefreshAt > refreshCooldownMs) {
@@ -3805,11 +3831,16 @@ class RealtimeService {
           case 'mission_autonomous': {
             const mission = parsed.mission || parsed;
             if (mission && mission.codice) {
+              const kmInizioVal = String(mission.kmInizio ?? '');
               this.cloudState.activeMission = mission;
               this.cloudState.letturaConfermata = true;
+              if (kmInizioVal) {
+                this.cloudState.kmInizio = kmInizioVal;
+              }
               this.scheduleShardWrite('mission', {
                 activeMission: mission,
                 letturaConfermata: true,
+                ...(kmInizioVal ? { kmInizio: kmInizioVal } : {}),
               });
               this.emit('MISSION_DISPATCHED', mission);
               appliedCount++;
@@ -4551,10 +4582,145 @@ class RealtimeService {
     } catch {}
   }
 
+  private readPendingAutonomousMission(): {
+    codice: string;
+    mission: any;
+    kmInizio: string;
+    createdAt: number;
+  } | null {
+    if (typeof localStorage === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(this.PENDING_AUTONOMOUS_MISSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || !parsed.codice || !parsed.mission) {
+        localStorage.removeItem(this.PENDING_AUTONOMOUS_MISSION_KEY);
+        return null;
+      }
+      const createdAt = Number(parsed.createdAt || 0);
+      if (!createdAt || Date.now() - createdAt > 18 * 60 * 60 * 1000) {
+        localStorage.removeItem(this.PENDING_AUTONOMOUS_MISSION_KEY);
+        return null;
+      }
+      return {
+        codice: String(parsed.codice),
+        mission: parsed.mission,
+        kmInizio: typeof parsed.kmInizio === 'string' ? parsed.kmInizio : String(parsed.mission?.kmInizio ?? ''),
+        createdAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private savePendingAutonomousMission(mission: any): void {
+    if (typeof localStorage === 'undefined' || !mission?.codice || !mission?.autonomoVolontario) return;
+    try {
+      localStorage.setItem(
+        this.PENDING_AUTONOMOUS_MISSION_KEY,
+        JSON.stringify({
+          codice: String(mission.codice),
+          mission,
+          kmInizio: String(mission.kmInizio ?? ''),
+          createdAt: Date.now(),
+        })
+      );
+    } catch {}
+  }
+
+  public clearPendingAutonomousMission(codice?: string): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      if (!codice) {
+        localStorage.removeItem(this.PENDING_AUTONOMOUS_MISSION_KEY);
+        return;
+      }
+      const current = this.readPendingAutonomousMission();
+      if (!current || current.codice === codice) {
+        localStorage.removeItem(this.PENDING_AUTONOMOUS_MISSION_KEY);
+      }
+    } catch {}
+  }
+
+  public hasPendingAutonomousMission(codice?: string): boolean {
+    const pending = this.readPendingAutonomousMission();
+    if (!pending) return false;
+    if (codice && pending.codice !== codice) return false;
+    return true;
+  }
+
+  public retryPendingAutonomousMissionSync(force = false): void {
+    const pending = this.readPendingAutonomousMission();
+    if (!pending) return;
+    const now = Date.now();
+    if (!force && now - this.lastAutonomousRetryAt < 5000) return;
+    this.lastAutonomousRetryAt = now;
+
+    // Ripristina sempre la missione locale nella cache cloudState prima di inviare
+    let latestMission = pending.mission;
+    let latestTempi: Record<string, any> = {};
+    try {
+      const mRaw = localStorage.getItem('CROCE_ORO_MISSIONE_ATTIVA');
+      if (mRaw) {
+        const parsedM = JSON.parse(mRaw);
+        if (parsedM && parsedM.codice === pending.codice) {
+          latestMission = parsedM;
+        }
+      }
+      const tRaw = localStorage.getItem('CROCE_ORO_TEMPI');
+      if (tRaw) {
+        const parsedT = JSON.parse(tRaw);
+        if (parsedT && typeof parsedT === 'object') {
+          latestTempi = parsedT;
+        }
+      }
+    } catch {}
+
+    this.cloudState.activeMission = latestMission;
+    this.cloudState.letturaConfermata = true;
+    if (pending.kmInizio && !this.cloudState.kmInizio) {
+      this.cloudState.kmInizio = pending.kmInizio;
+    }
+    if (Object.keys(latestTempi).length > 0) {
+      this.cloudState.operativeTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, latestTempi);
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    if (this.firebaseSession.isAuthorized) {
+      this.scheduleShardWrite('mission', {
+        activeMission: latestMission,
+        letturaConfermata: true,
+        kmInizio: this.cloudState.kmInizio ?? pending.kmInizio ?? '',
+        operativeTimes: this.cloudState.operativeTimes || {},
+      });
+      return;
+    }
+
+    // Volontario solo PIN: salva subito su Postgres PIN Sync + reinvia coda volunteer_ops (con throttle 30s)
+    if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+      void this.flushShardToPinSync('mission', false, false);
+    } else if (this.hasLocalPinSession()) {
+      void this.activatePinCloudSync(false).then((res) => {
+        if (res.active) {
+          void this.flushShardToPinSync('mission', false, false);
+        }
+      });
+    }
+
+    if (force || now - this.lastAutonomousVolunteerOpAt > 30_000) {
+      this.lastAutonomousVolunteerOpAt = now;
+      this.submitVolunteerOp('mission_autonomous', {
+        mission: { ...latestMission, _manualDispatch: true },
+      }).catch(() => {});
+    }
+  }
+
   private applyCloudShardPayload(shardId: SyncShardId, payload: Record<string, any>, isRemoteLiveDelta = false) {
     if (!payload || typeof payload !== 'object') return;
 
     const prevMission = this.cloudState.activeMission || null;
+    let protectedPendingAutoMission = false;
     const prevLettura = Boolean(this.cloudState.letturaConfermata);
     const prevRinging = this.cloudState.ringing || null;
     const prevShift = this.cloudState.activeShift || null;
@@ -4643,6 +4809,59 @@ class RealtimeService {
         const incEmTs = Number(payload.radioEmergency?.triggeredAt || 0);
         if (prevRadioEmBeforeAssign && prevEmTs > 0 && incEmTs < prevEmTs) {
           this.cloudState.radioEmergency = prevRadioEmBeforeAssign;
+        }
+
+        // Protezione anti-cancellazione per Servizio Autonomo avviato localmente prima dello standby:
+        // se il server non ha ancora ricevuto la missione autonoma (activeMission: null) e NON risulta eliminata/archiviata,
+        // mantieni la missione locale e reinviala al server invece di azzerarla!
+        const pendingAuto = this.readPendingAutonomousMission();
+        if (pendingAuto) {
+          const codElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
+          const archList = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
+          const isDeletedOrArchived =
+            codElim.includes(pendingAuto.codice) ||
+            archList.some(
+              (x: any) =>
+                x &&
+                x.codice === pendingAuto.codice &&
+                !x.inAttesaInizio &&
+                !x.inAttesaKm &&
+                (Boolean(x.tempi?.rientro) || Number(x.kmFine || 0) > 0 || Boolean(x.pdfBase64) || Boolean(x.annullata))
+            );
+          if (isDeletedOrArchived) {
+            this.clearPendingAutonomousMission(pendingAuto.codice);
+          } else if (payload.activeMission && payload.activeMission.codice === pendingAuto.codice) {
+            this.clearPendingAutonomousMission(pendingAuto.codice);
+          } else if (!payload.activeMission) {
+            protectedPendingAutoMission = true;
+            let restoredMission = pendingAuto.mission;
+            let restoredTempi: Record<string, any> = {};
+            try {
+              const mRaw = localStorage.getItem('CROCE_ORO_MISSIONE_ATTIVA');
+              if (mRaw) {
+                const parsedM = JSON.parse(mRaw);
+                if (parsedM && parsedM.codice === pendingAuto.codice) {
+                  restoredMission = parsedM;
+                }
+              }
+              const tRaw = localStorage.getItem('CROCE_ORO_TEMPI');
+              if (tRaw) {
+                const parsedT = JSON.parse(tRaw);
+                if (parsedT && typeof parsedT === 'object') {
+                  restoredTempi = parsedT;
+                }
+              }
+            } catch {}
+            this.cloudState.activeMission = restoredMission;
+            this.cloudState.letturaConfermata = true;
+            if (!this.cloudState.kmInizio && pendingAuto.kmInizio) {
+              this.cloudState.kmInizio = pendingAuto.kmInizio;
+            }
+            if (Object.keys(restoredTempi).length > 0) {
+              this.cloudState.operativeTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, restoredTempi);
+            }
+            this.retryPendingAutonomousMissionSync(false);
+          }
         }
       }
     }
@@ -5212,7 +5431,7 @@ class RealtimeService {
             mission: payload.activeMission,
             ringing: payload.ringing,
           });
-        } else if (!payload.activeMission && prevMission) {
+        } else if (!payload.activeMission && prevMission && !protectedPendingAutoMission) {
           this.emit('MISSION_CLEARED', { forceClear: true });
         } else if (payload.activeMission && prevMission && payload.activeMission.codice === prevMission.codice) {
           const prevDraftSig = JSON.stringify({
@@ -5501,14 +5720,25 @@ class RealtimeService {
       }
     }
 
-    // Sincronizza sempre anche sul backend PIN Cloud Sync quando attivo (funziona senza Google!)
-    if (hasPinSyncWriter) {
+    // Sincronizza istantaneamente sul backend Cloud Postgres PIN Sync (anche in dual-write per operatori Google!)
+    const canPinWriteShardNow =
+      hasPinSyncWriter &&
+      (this.pinSyncAccessLevel === 'operator' || this.VOLUNTEER_SAFE_PIN_SHARDS.has(shardId));
+
+    if (canPinWriteShardNow) {
       this.schedulePinSyncShardWrite(shardId);
-    } else if (!hasFirestoreWriter && this.hasLocalPinSession()) {
+    } else if (
+      !hasPinSyncWriter &&
+      this.pinSyncStorageMode !== 'unconfigured' &&
+      (hasFirestoreWriter || this.hasLocalPinSession())
+    ) {
       void this.activatePinCloudSync(false).then((res) => {
-        if (res.active) {
+        if (
+          res.active &&
+          (res.accessLevel === 'operator' || this.VOLUNTEER_SAFE_PIN_SHARDS.has(shardId))
+        ) {
           this.schedulePinSyncShardWrite(shardId);
-        } else if (PERSISTENT_DATA_SHARDS.has(shardId)) {
+        } else if (!res.active && !hasFirestoreWriter && PERSISTENT_DATA_SHARDS.has(shardId)) {
           this.markShardDirtyLocal(
             shardId,
             'no_cloud_session',
@@ -5527,20 +5757,24 @@ class RealtimeService {
       return;
     }
 
-    if (this.shardDirtyTimers[shardId]) {
-      clearTimeout(this.shardDirtyTimers[shardId]);
-    }
     if (this.shardRetryTimers[shardId]) {
       clearTimeout(this.shardRetryTimers[shardId]);
       delete this.shardRetryTimers[shardId];
     }
 
-    // Coalescing intelligente: raggruppa le modifiche ravvicinate in una singola scrittura Firestore (risparmia 50-70% scritture)
-    const delayMs = shardId === 'mission' ? 180 : 600;
+    // Salvataggio Cloud ISTANTANEO (leading-edge 0ms):
+    // raggruppa solo le chiamate sincrone nello stesso tick e, se una scrittura è già in volo, accoda 1 solo follow-up immediato.
+    if (this.firestoreFlushInFlight[shardId]) {
+      this.firestoreNeedsFollowup[shardId] = true;
+      return;
+    }
+    if (this.shardDirtyTimers[shardId]) {
+      return;
+    }
     this.shardDirtyTimers[shardId] = setTimeout(() => {
       delete this.shardDirtyTimers[shardId];
       this.flushShardToFirestoreWithRetry(shardId);
-    }, delayMs);
+    }, 0);
   }
 
   private getPinSyncEndpointUrl(): string {
@@ -5802,30 +6036,82 @@ class RealtimeService {
   }
 
   private schedulePinSyncShardWrite(shardId: SyncShardId) {
-    if (this.pinSyncWriteTimers[shardId]) {
-      clearTimeout(this.pinSyncWriteTimers[shardId]);
+    if (this.pinSyncFlushInFlight[shardId]) {
+      this.pinSyncNeedsFollowup[shardId] = true;
+      return;
     }
-    const delayMs = shardId === 'mission' ? 200 : 500;
+    if (this.pinSyncWriteTimers[shardId]) {
+      return;
+    }
+    // Salvataggio istantaneo (0ms leading-edge) con keepalive automatico per resistere a standby/chiusura app
     this.pinSyncWriteTimers[shardId] = setTimeout(() => {
       delete this.pinSyncWriteTimers[shardId];
-      void this.flushShardToPinSync(shardId);
-    }, delayMs);
+      void this.flushShardToPinSync(shardId, false, true);
+    }, 0);
   }
 
-  private async flushShardToPinSync(shardId: SyncShardId, seedOnly = false): Promise<boolean> {
+  private async sendPinSyncVolunteerAppend(
+    kind: 'timbratura' | 'checklist' | 'servizio_archivio' | 'rifornimento' | 'guasto',
+    record: any
+  ): Promise<boolean> {
+    if (typeof window === 'undefined' || !record || typeof record !== 'object') return false;
+    if (this.pinSyncStorageMode === 'unconfigured') return false;
+    try {
+      if (!this.pinSyncActive && this.hasLocalPinSession()) {
+        const res = await this.activatePinCloudSync(false);
+        if (!res.active || res.storageMode === 'unconfigured') return false;
+      }
+      if (!this.pinSyncActive) return false;
+
+      const bodyStr = JSON.stringify({
+        action: 'volunteer_append',
+        kind,
+        record,
+      });
+      const resp = await this.pinSyncFetch(this.getPinSyncEndpointUrl(), {
+        method: 'POST',
+        body: bodyStr,
+        ...(bodyStr.length < 55000 ? { keepalive: true } : {}),
+      });
+      const json: any = await resp.json().catch(() => null);
+      if (json?.sessionToken) {
+        this.pinSyncToken = String(json.sessionToken);
+      }
+      if (resp.ok && json?.ok) {
+        if (json.shardId && typeof json.version === 'number') {
+          this.pinSyncShardVersions[json.shardId as SyncShardId] = json.version;
+          if (!this.firebaseSession.isAuthorized) {
+            this.markShardCloudSynced(json.shardId as SyncShardId);
+          }
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  private async flushShardToPinSync(shardId: SyncShardId, seedOnly = false, useKeepalive = false): Promise<boolean> {
     if (!this.pinSyncActive || this.pinSyncStorageMode === 'unconfigured') return false;
+    if (this.pinSyncAccessLevel === 'volunteer' && !this.VOLUNTEER_SAFE_PIN_SHARDS.has(shardId)) {
+      return false;
+    }
+    this.pinSyncFlushInFlight[shardId] = true;
     try {
       const payload = this.getShardPayloadFromCache(shardId);
       const nextVer = (this.pinSyncShardVersions[shardId] || 0) + 1;
+      const bodyStr = JSON.stringify({
+        action: 'write',
+        shardId,
+        version: nextVer,
+        payload,
+        seedOnly,
+      });
       const resp = await this.pinSyncFetch(this.getPinSyncEndpointUrl(), {
         method: 'POST',
-        body: JSON.stringify({
-          action: 'write',
-          shardId,
-          version: nextVer,
-          payload,
-          seedOnly,
-        }),
+        body: bodyStr,
+        ...(useKeepalive && bodyStr.length < 55000 ? { keepalive: true } : {}),
       });
       const json: any = await resp.json().catch(() => null);
       if (json?.sessionToken) {
@@ -5834,6 +6120,12 @@ class RealtimeService {
       if (resp.ok && json?.ok) {
         if (typeof json.version === 'number') {
           this.pinSyncShardVersions[shardId] = json.version;
+        }
+        if (shardId === 'mission' && payload?.activeMission?.codice) {
+          const pendingAuto = this.readPendingAutonomousMission();
+          if (pendingAuto && pendingAuto.codice === payload.activeMission.codice) {
+            this.clearPendingAutonomousMission(pendingAuto.codice);
+          }
         }
         // Salvataggio confermato su Postgres: libera lo stato dirty locale (se non ci sono errori Firestore pendenti)
         if (!this.firebaseSession.isAuthorized) {
@@ -5856,6 +6148,12 @@ class RealtimeService {
         );
       }
       return false;
+    } finally {
+      this.pinSyncFlushInFlight[shardId] = false;
+      if (this.pinSyncNeedsFollowup[shardId]) {
+        delete this.pinSyncNeedsFollowup[shardId];
+        this.schedulePinSyncShardWrite(shardId);
+      }
     }
   }
 
@@ -5932,10 +6230,17 @@ class RealtimeService {
   }
 
   private flushShardToFirestoreWithRetry(shardId: SyncShardId, attempt = 0) {
+    this.firestoreFlushInFlight[shardId] = true;
     this.flushShardToFirestore(shardId)
       .then(() => {
         this.shardRetryCounts[shardId] = 0;
         this.markShardCloudSynced(shardId);
+        if (shardId === 'mission' && this.cloudState.activeMission?.codice) {
+          const pendingAuto = this.readPendingAutonomousMission();
+          if (pendingAuto && pendingAuto.codice === this.cloudState.activeMission.codice) {
+            this.clearPendingAutonomousMission(pendingAuto.codice);
+          }
+        }
         if (this.lastError && this.lastError.includes(shardId)) {
           this.lastError = null;
           this.recomputeConnectionStatus();
@@ -5967,6 +6272,13 @@ class RealtimeService {
             friendlyMsg,
             true
           );
+        }
+      })
+      .finally(() => {
+        this.firestoreFlushInFlight[shardId] = false;
+        if (this.firestoreNeedsFollowup[shardId] && this.firebaseSession.isAuthorized) {
+          delete this.firestoreNeedsFollowup[shardId];
+          this.flushShardToFirestoreWithRetry(shardId, 0);
         }
       });
   }
@@ -7442,25 +7754,45 @@ class RealtimeService {
     const nowTime = formatTimeItaly(undefined, false);
 
     switch (type) {
-      case 'DISPATCH_MISSION':
+      case 'DISPATCH_MISSION': {
+        const isAutonomo = Boolean(data?.autonomoVolontario);
+        const kmInizioIniziale = String(data?.kmInizio ?? '');
         this.cloudState.activeMission = data;
-        this.cloudState.ringing = {
-          active: true,
-          source: `Centrale Operativa (${data?.codice || 'Nuova Scheda'})`,
-          soundType: data?.urgenza === 'ROSSO' ? 'sirena' : 'telefono',
-          timestamp: Date.now(),
-        };
+        this.cloudState.letturaConfermata = isAutonomo;
+        this.cloudState.kmInizio = kmInizioIniziale;
+        this.cloudState.ringing = isAutonomo
+          ? { active: false, source: '', soundType: 'telefono', timestamp: Date.now() }
+          : {
+              active: true,
+              source: `Centrale Operativa (${data?.codice || 'Nuova Scheda'})`,
+              soundType: data?.urgenza === 'ROSSO' ? 'sirena' : 'telefono',
+              timestamp: Date.now(),
+            };
+        if (isAutonomo) {
+          this.savePendingAutonomousMission(data);
+        } else {
+          this.clearPendingAutonomousMission();
+        }
         this.scheduleShardWrite('mission', {
           activeMission: data,
-          letturaConfermata: false,
+          letturaConfermata: isAutonomo,
           operativeTimes: {},
           datiDestinazione: null,
-          kmInizio: '',
+          kmInizio: kmInizioIniziale,
           kmFine: '',
           ringing: this.cloudState.ringing,
         });
+        // Per servizi autonomi: invia subito su Postgres senza attendere il debounce di 200ms (protezione standby immediato)
+        if (isAutonomo && this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+          if (this.pinSyncWriteTimers['mission']) {
+            clearTimeout(this.pinSyncWriteTimers['mission']);
+            delete this.pinSyncWriteTimers['mission'];
+          }
+          void this.flushShardToPinSync('mission', false, true);
+        }
         this.writeRadioLiveStateToCloud('general');
         break;
+      }
       case 'CONFIRM_MISSION_READ':
         this.scheduleShardWrite('mission', {
           letturaConfermata: true,
@@ -8110,6 +8442,7 @@ class RealtimeService {
         }
         break;
       case 'CLEAR_MISSION':
+        this.clearPendingAutonomousMission();
         this.scheduleShardWrite('mission', {
           activeMission: null,
           letturaConfermata: false,
@@ -8121,6 +8454,7 @@ class RealtimeService {
         });
         break;
       case 'ANNULLA_INTERVENTO': {
+        this.clearPendingAutonomousMission(data?.codice);
         const list = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
         const codiciElim = new Set(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []);
         if (data?.codice && !data?.schedaAperta) {
@@ -8141,6 +8475,9 @@ class RealtimeService {
         break;
       }
       case 'ARCHIVE_SERVICE': {
+        if (data?.codice && !data?.inAttesaInizio && !data?.inAttesaKm) {
+          this.clearPendingAutonomousMission(data.codice);
+        }
         const baseCloud = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
         const baseList = baseCloud.length > 0 ? baseCloud : readServiziArchivioFromLocalStorage();
         const filtered = baseList.filter((x: any) => x.codice !== data?.codice && x.id !== data?.id);
@@ -8207,6 +8544,7 @@ class RealtimeService {
           codiciEliminati: Array.from(codiciElim),
         });
         if (clearActive) {
+          this.clearPendingAutonomousMission(data?.codice);
           this.scheduleShardWrite('mission', { activeMission: null, letturaConfermata: false, operativeTimes: {} });
         }
         break;
@@ -10195,6 +10533,9 @@ class RealtimeService {
   }
 
   public archiveService(servizio: any) {
+    if (!this.firebaseSession.isAuthorized && this.pinSyncAccessLevel !== 'operator' && servizio) {
+      void this.sendPinSyncVolunteerAppend('servizio_archivio', servizio);
+    }
     this.send('ARCHIVE_SERVICE', servizio);
     if (!this.isServerlessStaticHost()) {
       try {
@@ -10289,6 +10630,9 @@ class RealtimeService {
   }
 
   public submitChecklistCompilata(checklist: any) {
+    if (!this.firebaseSession.isAuthorized && this.pinSyncAccessLevel !== 'operator' && checklist) {
+      void this.sendPinSyncVolunteerAppend('checklist', checklist);
+    }
     this.send('SUBMIT_CHECKLIST_COMPILATA', { checklist });
     if (!this.isServerlessStaticHost()) {
       try {
@@ -10351,6 +10695,9 @@ class RealtimeService {
             record: latestRec,
             messaggio: messaggio || '',
           }).catch(() => {});
+          if (this.pinSyncAccessLevel !== 'operator') {
+            void this.sendPinSyncVolunteerAppend('timbratura', latestRec);
+          }
         }
       }
     }
@@ -11117,6 +11464,9 @@ class RealtimeService {
     this.cloudState.rifornimentiUpdatedAt = ts;
     if (!this.firebaseSession.isAuthorized && clean.length > 0) {
       this.submitVolunteerOp('rifornimento', { record: clean[0] }).catch(() => {});
+      if (this.pinSyncAccessLevel !== 'operator') {
+        void this.sendPinSyncVolunteerAppend('rifornimento', clean[0]);
+      }
     }
     this.send('UPDATE_RIFORNIMENTI_MEZZI', { rifornimenti: clean, updatedAt: ts });
   }
@@ -11136,6 +11486,9 @@ class RealtimeService {
     this.cloudState.segnalazioniGuastiUpdatedAt = ts;
     if (!this.firebaseSession.isAuthorized && clean.length > 0) {
       this.submitVolunteerOp('guasto', { record: clean[0] }).catch(() => {});
+      if (this.pinSyncAccessLevel !== 'operator') {
+        void this.sendPinSyncVolunteerAppend('guasto', clean[0]);
+      }
     }
     this.send('UPDATE_GUASTI_MEZZI', { guasti: clean, updatedAt: ts });
   }

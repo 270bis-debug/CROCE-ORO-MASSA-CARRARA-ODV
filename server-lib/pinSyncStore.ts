@@ -1087,6 +1087,139 @@ export async function handlePinSyncHttpRequest(
         return;
       }
 
+      // Action 2b: Server-validated additive append for PIN-verified volunteers
+      // Persists operational records (timbratura, checklist, servizio_archivio, rifornimento, guasto)
+      // directly into Cloud Postgres immediately, without ever allowing deletion or overwrite of admin/accounting data.
+      if (action === 'volunteer_append') {
+        const kind = String(body?.kind || '').trim().toLowerCase();
+        const rec = body?.record && typeof body.record === 'object' && !Array.isArray(body.record) ? body.record : null;
+        if (!rec) {
+          send(400, { ok: false, error: 'Record mancante.' });
+          return;
+        }
+        const recBytes = Buffer.byteLength(JSON.stringify(rec), 'utf8');
+        if (recBytes > 900 * 1024) {
+          send(413, { ok: false, error: 'Record troppo grande.' });
+          return;
+        }
+
+        let targetShard: PinSyncShardId | null = null;
+        let nextPayload: Record<string, any> | null = null;
+
+        if (kind === 'timbratura') {
+          const recId = String(rec.id || '').trim();
+          if (!recId) {
+            send(400, { ok: false, error: 'ID timbratura mancante.' });
+            return;
+          }
+          // Enforce ownership for non-operator volunteers when volontarioId is specified
+          if (
+            authCtx.accessLevel === 'volunteer' &&
+            rec.volontarioId &&
+            String(rec.volontarioId).trim() !== authCtx.actorId
+          ) {
+            send(403, { ok: false, error: 'Puoi registrare timbrature solo per il tuo profilo.' });
+            return;
+          }
+          targetShard = 'timbrature';
+          const existing = await readSingleShardFromStore(targetShard);
+          const prevPayload = existing?.payload && typeof existing.payload === 'object' ? existing.payload : {};
+          const prevList = Array.isArray(prevPayload.timbrature) ? prevPayload.timbrature : [];
+          const mergedList = mergeArrayByKey(prevList, [rec], (x) => String(x?.id || '').trim());
+          nextPayload = { ...prevPayload, timbrature: mergedList };
+        } else if (kind === 'checklist') {
+          const recId = String(rec.id || '').trim();
+          if (!recId) {
+            send(400, { ok: false, error: 'ID checklist mancante.' });
+            return;
+          }
+          targetShard = 'checklists';
+          const existing = await readSingleShardFromStore(targetShard);
+          const prevPayload = existing?.payload && typeof existing.payload === 'object' ? existing.payload : {};
+          const prevList = Array.isArray(prevPayload.checklistsCompilate) ? prevPayload.checklistsCompilate : [];
+          const mergedList = mergeArrayByKey(prevList, [rec], (x) => String(x?.id || '').trim()).slice(0, 200);
+          nextPayload = { ...prevPayload, checklistsCompilate: mergedList };
+        } else if (kind === 'servizio_archivio') {
+          const recKey = String(rec.codice || rec.id || '').trim();
+          if (!recKey) {
+            send(400, { ok: false, error: 'Codice servizio mancante.' });
+            return;
+          }
+          targetShard = 'servizi';
+          const existing = await readSingleShardFromStore(targetShard);
+          const prevPayload = existing?.payload && typeof existing.payload === 'object' ? existing.payload : {};
+          const codiciElim = new Set<string>(
+            (Array.isArray(prevPayload.codiciEliminati) ? prevPayload.codiciEliminati : [])
+              .map((c: any) => String(c || '').trim())
+              .filter(Boolean)
+          );
+          if (codiciElim.has(recKey)) {
+            send(200, {
+              ok: true,
+              storageMode,
+              shardId: targetShard,
+              skippedDeleted: true,
+              ...(freshSession ? { sessionToken: freshSession.token, expiresAtMs: freshSession.expiresAtMs } : {}),
+            });
+            return;
+          }
+          const prevList = Array.isArray(prevPayload.serviziArchivio) ? prevPayload.serviziArchivio : [];
+          const mergedList = mergeArrayByKey(
+            prevList,
+            [rec],
+            (s) => String(s?.codice || s?.id || '').trim(),
+            codiciElim
+          );
+          nextPayload = { ...prevPayload, serviziArchivio: mergedList };
+        } else if (kind === 'rifornimento') {
+          const recId = String(rec.id || '').trim();
+          if (!recId) {
+            send(400, { ok: false, error: 'ID rifornimento mancante.' });
+            return;
+          }
+          targetShard = 'config';
+          const existing = await readSingleShardFromStore(targetShard);
+          const prevPayload = existing?.payload && typeof existing.payload === 'object' ? existing.payload : {};
+          const prevList = Array.isArray(prevPayload.rifornimentiMezzi) ? prevPayload.rifornimentiMezzi : [];
+          const mergedList = mergeArrayByKey(prevList, [rec], (x) => String(x?.id || '').trim()).slice(0, 180);
+          nextPayload = { ...prevPayload, rifornimentiMezzi: mergedList, rifornimentiUpdatedAt: Date.now() };
+        } else if (kind === 'guasto') {
+          const recId = String(rec.id || '').trim();
+          if (!recId) {
+            send(400, { ok: false, error: 'ID segnalazione guasto mancante.' });
+            return;
+          }
+          targetShard = 'magazzino';
+          const existing = await readSingleShardFromStore(targetShard);
+          const prevPayload = existing?.payload && typeof existing.payload === 'object' ? existing.payload : {};
+          const prevList = Array.isArray(prevPayload.segnalazioniGuastiMezzi) ? prevPayload.segnalazioniGuastiMezzi : [];
+          const mergedList = mergeArrayByKey(prevList, [rec], (x) => String(x?.id || '').trim()).slice(0, 80);
+          nextPayload = { ...prevPayload, segnalazioniGuastiMezzi: mergedList, segnalazioniGuastiUpdatedAt: Date.now() };
+        } else {
+          send(400, { ok: false, error: 'Tipo operazione volontario non supportato.' });
+          return;
+        }
+
+        const existingRec = await readSingleShardFromStore(targetShard);
+        const saved = await writeSingleShardToStore({
+          shardId: targetShard,
+          version: (existingRec?.version || 0) + 1,
+          payload: nextPayload,
+          updatedBy: authCtx.actorName || authCtx.actorId,
+          updatedAt: new Date().toISOString(),
+        });
+
+        send(200, {
+          ok: true,
+          storageMode,
+          shardId: targetShard,
+          version: saved.version,
+          updatedAt: saved.updatedAt,
+          ...(freshSession ? { sessionToken: freshSession.token, expiresAtMs: freshSession.expiresAtMs } : {}),
+        });
+        return;
+      }
+
       // Action 3: Single shard live write
       const shardIdRaw = String(body?.shardId || '').trim();
       if (!canAccessShard(authCtx.accessLevel, shardIdRaw)) {

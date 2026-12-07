@@ -2,6 +2,7 @@ import { Volontario } from '../components/DatabaseVolontariModal';
 import { TurnoSedeOperativa } from '../types/adminTypes';
 import { puoCoprireRuoloTurno } from './mansioniVolontari';
 import { formatISODateItaly } from './italianTime';
+import { isVolontarioDestinatarioTurno } from './turniSezioniHelper';
 
 export interface RuoloScopertoTurno {
   ruoloKey: string;
@@ -167,15 +168,8 @@ export function analizzaTurniScopertiProssime48h(
           if (assegnati.ids.has(v.id) || (nomeFull && assegnati.nomi.has(nomeFull))) {
             return false;
           }
-          // Se il volontario ha una sezione assegnata e il turno ha una sezione, preferisce stessa sezione
-          // (se la sezione non è impostata sul volontario o coincide, è idoneo)
-          const volSedeId = String(v.sezioneAppartenenzaId || '').trim();
-          const volSedeNome = String(v.sezioneAppartenenzaNome || '').trim().toLowerCase();
-          const sezioneCompatibile =
-            !sedeNorm ||
-            (!volSedeId && !volSedeNome) ||
-            (sedeId && volSedeId === sedeId) ||
-            (volSedeNome && (volSedeNome.includes(sedeNorm) || sedeNorm.includes(volSedeNome)));
+          // Verifica compatibilità multi-sezione dei volontari destinatari del turno
+          const sezioneCompatibile = isVolontarioDestinatarioTurno(t, v);
           if (!sezioneCompatibile) return false;
 
           return puoCoprireRuoloTurno(v, ruoloKey).idoneo;

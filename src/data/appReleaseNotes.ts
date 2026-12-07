@@ -52,6 +52,56 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.8.3',
+    dataPubblicazione: '2026-12-07',
+    oraPubblicazione: '14:30',
+    updatedAt: 1796653800000,
+    titolo: 'Novità Aggiornamento App v5.8.3 — Protezione Totale Servizio Autonomo in Standby & Salvataggio Bozza Automatico',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Servizio Autonomo — Bozza Persistente Anti-Standby',
+        testo: 'Durante l’inserimento di un nuovo Servizio Autonomo tutti i campi digitati e lo stato di apertura della finestra vengono salvati automaticamente in tempo reale: anche se lo smartphone va in standby o ricarica l’app, al rientro tutti i dati sono recuperati senza perdere nulla.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo'],
+      },
+      {
+        gruppoLabel: 'Protezione Anti-Cancellazione al Risveglio dallo Standby',
+        testo: 'Un Servizio Autonomo avviato dal volontario non viene più cancellato dal risveglio della sincronizzazione: i dati vengono salvati subito sul dispositivo, inviati immediatamente al server (anche in chiusura/standby) e protetti con reinvio automatico finché il server non ne conferma la ricezione.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo'],
+      },
+      {
+        gruppoLabel: 'Blocco Ricaricamento Automatico Durante Compilazione e Servizio Attivo',
+        testo: 'Gli aggiornamenti automatici dell’app vengono ora sospesi automaticamente mentre è aperta la finestra del Servizio Autonomo o è presente un servizio attivo non ancora concluso.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo'],
+      },
+    ],
+  },
+  {
+    version: '5.8.2',
+    dataPubblicazione: '2026-12-05',
+    oraPubblicazione: '23:20',
+    updatedAt: 1796512800000,
+    titolo: 'Novità Aggiornamento App v5.8.2 — Turni Multi-Sezione, Pubblicazione su Più Bacheche & Luogo Timbratura GPS per Entrata/Uscita',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Programmazione Turni Singoli e Ripetuti Multi-Sezione',
+        testo: 'Nella creazione e modifica di turni singoli o ripetuti (serie) è ora possibile selezionare più sezioni per i volontari destinatari e pubblicare lo stesso turno contemporaneamente su più bacheche/tabelloni di sezione (inclusi i monitor dedicati).',
+        scopes: ['tutti', 'admin', 'direttivo', 'centrale', 'volontario'],
+      },
+      {
+        gruppoLabel: 'Scelta Luogo di Timbratura GPS (Entrata ed Uscita) sul Turno',
+        testo: 'È ora possibile associare a ogni turno singolo o ripetuto il luogo GPS specifico per la timbratura di entrata e di uscita (anche due luoghi diversi). Il pannello timbratura del volontario applica automaticamente il luogo designato per il turno in corso.',
+        scopes: ['tutti', 'admin', 'direttivo', 'centrale', 'volontario'],
+      },
+      {
+        gruppoLabel: 'Creazione Luoghi di Timbratura GPS',
+        testo: 'Corretta la finestra di creazione dei nuovi luoghi GPS (ora completamente scorrevole con avvisi chiari) e impedita la fusione dei luoghi personalizzati contenenti il nome di un comune con le sedi principali.',
+        scopes: ['admin', 'direttivo', 'centrale'],
+      },
+    ],
+  },
+  {
     version: '5.8.1',
     dataPubblicazione: '2026-12-05',
     oraPubblicazione: '17:30',
