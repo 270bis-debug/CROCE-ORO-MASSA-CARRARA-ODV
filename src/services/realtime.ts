@@ -715,6 +715,7 @@ class RealtimeService {
   private dirtyLocalShards: Partial<Record<SyncShardId, DirtyLocalShardRecord>> = {};
   private dirtyStatusNotifyTimer: any = null;
   private isRetryingDirtyShards = false;
+  private pinSyncInitialCheckDone = false;
 
   constructor() {
     capturePublicUrlIfApplicable();
@@ -727,7 +728,7 @@ class RealtimeService {
     if (typeof window !== 'undefined') {
       setTimeout(() => {
         void this.activatePinCloudSync(true);
-      }, 450);
+      }, 50);
     }
   }
 
@@ -1057,13 +1058,13 @@ class RealtimeService {
         if (!rec || typeof rec !== 'object') continue;
         const ts = Number(rec.updatedAt || 0);
         if (!ts || now - ts > maxAgeMs) continue;
-        const savedReason = (rec.reason || 'no_cloud_session') as DirtyShardReason;
+        const savedReason = (rec.reason || 'pending_sync') as DirtyShardReason;
         restored[sid] = {
           shardId: sid,
           updatedAt: ts,
-          // Nessuna richiesta HTTP/Firestore sopravvive al riavvio: evita che il pulsante resti bloccato su "INVIO..."
-          reason: savedReason === 'pending_sync' ? 'no_cloud_session' : savedReason,
-          lastError: typeof rec.lastError === 'string' ? rec.lastError : undefined,
+          // Mantieni pending_sync all'avvio finché l'autenticazione Cloud (Google / Postgres PIN) non termina: evita falsi avvisi "Cloud Non Collegato"
+          reason: savedReason === 'no_cloud_session' ? 'pending_sync' : savedReason,
+          lastError: savedReason === 'no_cloud_session' ? undefined : (typeof rec.lastError === 'string' ? rec.lastError : undefined),
           attempts: Number(rec.attempts || 0),
         };
         this.hydrateDirtyShardFromLocalStorage(sid);
@@ -1112,18 +1113,56 @@ class RealtimeService {
     );
   }
 
+  private isCloudAuthStillInitializing(): boolean {
+    if (this.hasActiveCloudWriteChannel()) return false;
+    return !this.firebaseSession.ready || !this.pinSyncInitialCheckDone;
+  }
+
+  private escalatePendingShardsIfNoCloudChannel(customMsg?: string) {
+    if (this.hasActiveCloudWriteChannel() || this.isCloudAuthStillInitializing()) return;
+    const msg =
+      customMsg ||
+      (this.pinSyncStorageMode === 'unconfigured'
+        ? 'Accesso solo PIN senza database Postgres su Vercel: modifica protetta in locale finché non colleghi Postgres o Cloud Sync Google.'
+        : 'Cloud Sync non collegato: modifica protetta in locale e non ancora inviata al server.');
+    let changed = false;
+    for (const sid of Object.keys(this.dirtyLocalShards) as SyncShardId[]) {
+      const rec = this.dirtyLocalShards[sid];
+      if (rec && rec.reason === 'pending_sync') {
+        this.dirtyLocalShards[sid] = {
+          ...rec,
+          reason: 'no_cloud_session',
+          lastError: rec.lastError || msg,
+        };
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persistDirtyLocalShards();
+      this.emitCloudSaveStatus();
+    }
+  }
+
   public getCloudSaveStatus(): CloudSaveStatus {
     const records = Object.values(this.dirtyLocalShards)
       .filter((r): r is DirtyLocalShardRecord => Boolean(r))
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
+    const hasWriter = this.hasActiveCloudWriteChannel();
+    const authBooting = this.isCloudAuthStillInitializing();
     const hasError = records.some(
       (r) => r.reason === 'quota_exceeded' || r.reason === 'network_or_write_error'
     );
     const isQuotaExceeded = records.some((r) => r.reason === 'quota_exceeded');
-    const isMissingCloudBackend = records.some((r) => r.reason === 'no_cloud_session');
-    const lastErrRec = records.find((r) => r.lastError);
-    const hasWriter = this.hasActiveCloudWriteChannel();
+    // Se un canale Cloud (Google Firestore o Postgres PIN) è già Live oppure è ancora in fase di avvio iniziale,
+    // non mostrare il falso avviso "CLOUD NON COLLEGATO".
+    const isMissingCloudBackend =
+      !hasWriter && !authBooting && records.some((r) => r.reason === 'no_cloud_session');
+    const lastErrRec = records.find((r) => {
+      if (!r.lastError) return false;
+      if (hasWriter && r.reason === 'no_cloud_session') return false;
+      return true;
+    });
     const now = Date.now();
     const hasFreshPending =
       hasWriter &&
@@ -1134,8 +1173,8 @@ class RealtimeService {
         shardId: r.shardId,
         label: SHARD_LABELS_IT[r.shardId] || r.shardId,
         updatedAt: r.updatedAt,
-        reason: r.reason,
-        lastError: r.lastError,
+        reason: hasWriter && r.reason === 'no_cloud_session' ? 'pending_sync' : r.reason,
+        lastError: hasWriter && r.reason === 'no_cloud_session' ? undefined : r.lastError,
       })),
       hasUnsavedLocalChanges: records.length > 0,
       hasError,
@@ -1148,6 +1187,16 @@ class RealtimeService {
 
   private emitCloudSaveStatus() {
     this.emit('cloud_save_status', this.getCloudSaveStatus());
+  }
+
+  private withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+    let timer: any = null;
+    const timeoutPromise = new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   }
 
   public async retryDirtyLocalShards(): Promise<{
@@ -1190,23 +1239,71 @@ class RealtimeService {
         return { saved: [], failed: dirtyIds, reason: msg };
       }
 
+      // Promuove subito eventuali vecchi no_cloud_session a pending_sync ora che il canale Cloud è attivo
       for (const sid of dirtyIds) {
+        const rec = this.dirtyLocalShards[sid];
+        if (rec && rec.reason === 'no_cloud_session') {
+          this.dirtyLocalShards[sid] = {
+            ...rec,
+            reason: 'pending_sync',
+            lastError: undefined,
+            updatedAt: Date.now(),
+          };
+        }
+      }
+      this.persistDirtyLocalShards();
+      this.emitCloudSaveStatus();
+
+      const processShard = async (sid: SyncShardId) => {
+        // Un profilo volontario solo PIN non ha permessi di scrittura sugli shard amministrativi: evita errori falsi/bloccanti
+        if (!canWriteFirestore && this.pinSyncAccessLevel === 'volunteer' && !this.VOLUNTEER_SAFE_PIN_SHARDS.has(sid)) {
+          this.markShardCloudSynced(sid);
+          saved.push(sid);
+          return;
+        }
+
         this.hydrateDirtyShardFromLocalStorage(sid);
         let okAny = false;
         let lastErr = '';
 
-        if (canWritePinSync) {
-          const okPin = await this.flushShardToPinSync(sid);
-          if (okPin) okAny = true;
+        const tasks: Array<Promise<void>> = [];
+
+        if (
+          canWritePinSync &&
+          (this.pinSyncAccessLevel === 'operator' || this.VOLUNTEER_SAFE_PIN_SHARDS.has(sid))
+        ) {
+          tasks.push(
+            this.withTimeout(
+              this.flushShardToPinSync(sid),
+              14000,
+              `Timeout salvataggio Postgres (${sid})`
+            )
+              .then((okPin) => {
+                if (okPin) okAny = true;
+              })
+              .catch((err: any) => {
+                if (!lastErr) lastErr = err?.message || `Errore salvataggio Postgres (${sid})`;
+              })
+          );
         }
+
         if (canWriteFirestore) {
-          try {
-            await this.flushShardToFirestore(sid);
-            okAny = true;
-          } catch (err: any) {
-            lastErr = err?.message || `Errore scrittura Cloud (${sid})`;
-          }
+          tasks.push(
+            this.withTimeout(
+              this.flushShardToFirestore(sid),
+              15000,
+              `Timeout salvataggio Firestore (${sid})`
+            )
+              .then(() => {
+                okAny = true;
+              })
+              .catch((err: any) => {
+                lastErr = err?.message || `Errore scrittura Cloud (${sid})`;
+              })
+          );
         }
+
+        await Promise.all(tasks);
 
         if (okAny) {
           this.markShardCloudSynced(sid);
@@ -1224,6 +1321,13 @@ class RealtimeService {
           failed.push(sid);
           if (!reason && lastErr) reason = lastErr;
         }
+      };
+
+      // Esegue l'invio a batch paralleli da 4 shard per evitare attese lunghe o blocchi sequenziali su INVIO...
+      const CONCURRENCY = 4;
+      for (let i = 0; i < dirtyIds.length; i += CONCURRENCY) {
+        const batch = dirtyIds.slice(i, i + CONCURRENCY);
+        await Promise.all(batch.map((sid) => processShard(sid)));
       }
     } finally {
       this.isRetryingDirtyShards = false;
@@ -1778,8 +1882,12 @@ class RealtimeService {
           this.attachFirestoreShardListeners();
         } else {
           this.detachFirestoreShardListeners();
+          if (session.ready && this.pinSyncInitialCheckDone && !this.hasActiveCloudWriteChannel()) {
+            this.escalatePendingShardsIfNoCloudChannel();
+          }
         }
         this.recomputeConnectionStatus();
+        this.emitCloudSaveStatus();
       });
     } catch (err) {
       console.error('[Realtime] Errore inizializzazione Firebase:', err);
@@ -5709,7 +5817,7 @@ class RealtimeService {
 
     // Registra lo shard come modificato localmente per proteggerlo da sovrascritture cloud finché il salvataggio non è confermato
     if (PERSISTENT_DATA_SHARDS.has(shardId)) {
-      if (hasFirestoreWriter || hasPinSyncWriter) {
+      if (hasFirestoreWriter || hasPinSyncWriter || this.isCloudAuthStillInitializing()) {
         this.markShardDirtyLocal(shardId, 'pending_sync', undefined, false);
       } else {
         const msg =
@@ -5827,11 +5935,24 @@ class RealtimeService {
   }
 
   private async pinSyncFetch(url: string, init: RequestInit): Promise<Response> {
+    const runWithTimeout = async (headers: Record<string, string>): Promise<Response> => {
+      if (init.signal || init.keepalive || typeof AbortController === 'undefined') {
+        return authFetch(url, { ...init, headers, cache: 'no-store' });
+      }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      try {
+        return await authFetch(url, { ...init, headers, signal: ctrl.signal, cache: 'no-store' });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     const firstHeaders = {
       ...this.buildPinSyncAuthHeaders(true),
       ...(init.headers && typeof init.headers === 'object' ? (init.headers as Record<string, string>) : {}),
     };
-    let resp = await authFetch(url, { ...init, headers: firstHeaders, cache: 'no-store' });
+    let resp = await runWithTimeout(firstHeaders);
     // Se il token HMAC in memoria è scaduto o la funzione serverless ha ruotato la chiave, riautentica 1 volta automaticamente
     if (resp.status === 401 && this.pinSyncToken) {
       this.pinSyncToken = null;
@@ -5839,7 +5960,7 @@ class RealtimeService {
         ...this.buildPinSyncAuthHeaders(false),
         ...(init.headers && typeof init.headers === 'object' ? (init.headers as Record<string, string>) : {}),
       };
-      resp = await authFetch(url, { ...init, headers: retryHeaders, cache: 'no-store' });
+      resp = await runWithTimeout(retryHeaders);
     }
     return resp;
   }
@@ -5948,6 +6069,12 @@ class RealtimeService {
 
     this.pinSyncAuthInFlight = runAuth().finally(() => {
       this.pinSyncAuthInFlight = null;
+      this.pinSyncInitialCheckDone = true;
+      if (!this.hasActiveCloudWriteChannel() && this.firebaseSession.ready) {
+        this.escalatePendingShardsIfNoCloudChannel();
+      } else {
+        this.emitCloudSaveStatus();
+      }
     });
     return this.pinSyncAuthInFlight;
   }
