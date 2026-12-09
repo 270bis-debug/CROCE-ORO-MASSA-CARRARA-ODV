@@ -42,6 +42,8 @@ import { CroceOroLogo } from '../CroceOroLogo';
 import { inviaNotificaModificaAdmin } from '../../utils/notificaModificaAdmin';
 import { CommentiBachecaPost, BachecaInteractionMeta } from '../bacheca/CommentiBachecaPost';
 import { sortComunicazioniBacheca } from '../../utils/bachecaSort';
+import { authFetch } from '../../utils/apiAuthFetch';
+import { realtime } from '../../services/realtime';
 import {
   ImmaginePostProtetta,
   ModalVisualizzatoreProtetto,
@@ -55,7 +57,7 @@ import {
   elaboraAllegatoBacheca,
   formatDimensioneFile
 } from '../../utils/bachecaMedia';
-import { realtime } from '../../services/realtime';
+import { isVolontarioInSezione } from '../../utils/turniSezioniHelper';
 import { formatDateTimeItaly, formatISODateItaly, formatTimeItaly } from '../../utils/italianTime';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
@@ -216,7 +218,10 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
     const attivi = (volontari || []).filter((v) => {
       if (!v || v.approvato === false || v.bloccatoPerTentativi) return false;
       if (com.sezioneTargetId && com.sezioneTargetId !== 'tutte') {
-        return v.sezioneAppartenenzaId === com.sezioneTargetId;
+        const sezIds = Array.isArray(v.sezioniAppartenenzaIds) && v.sezioniAppartenenzaIds.length > 0
+          ? v.sezioniAppartenenzaIds
+          : (v.sezioneAppartenenzaId ? [v.sezioneAppartenenzaId] : []);
+        return sezIds.includes(com.sezioneTargetId);
       }
       return true;
     });
@@ -408,7 +413,23 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
 
       const aggiornate = [nuova, ...comunicazioni];
 
-      // Notifica SOLO in-app a tutti gli account con il titolo del post (sincronizzata in un'unica operazione atomica)
+      // Calcolo rigoroso dei destinatari (sezione territoriale specifica selezionata, altrimenti tutti gli account attivi)
+      const isSezioneSpecifica = Boolean(nuova.sezioneTargetId && nuova.sezioneTargetId !== 'tutte');
+      const destinatariAccount = (volontari || []).filter((v) => {
+        if (!v || v.approvato === false || v.bloccatoPerTentativi) return false;
+        if (!isSezioneSpecifica) return true;
+        return isVolontarioInSezione(v, nuova.sezioneTargetId, true);
+      });
+      const destinatariVolontariIds = destinatariAccount.map((v) => v.id).filter(Boolean);
+      const destinatariEmails = Array.from(
+        new Set(
+          destinatariAccount
+            .map((v) => ((v as any).emailNotifiche || v.email || '').trim().toLowerCase())
+            .filter((em) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))
+        )
+      );
+
+      // Notifica in-app + Web Push mirata ai destinatari selezionati
       const notifPayload = {
         id: `bacheca-post-${nuova.id}-${nowTs}`,
         tipo: 'nuovo_post' as const,
@@ -417,12 +438,32 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
         autoreCommento: nuova.autore,
         sezioneTargetId: nuova.sezioneTargetId,
         sezioneTargetNome: targetNome,
+        destinatariVolontariIds,
         priorita: nuova.priorita,
-        soloInApp: true,
+        soloInApp: false,
         createdAt: nowTs,
         messaggio: `Nuovo post in bacheca: "${nuova.titolo}" [${nuova.priorita}] — ${targetNome}`
       };
       onAggiornaComunicazioni(aggiornate, { notifica: notifPayload });
+
+      // Invio Email ai destinatari selezionati (sia su Vercel serverless sia su Express)
+      if (destinatariEmails.length > 0) {
+        authFetch(`${realtime.getApiBaseUrl()}/api/notifica-bacheca`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            titolo: nuova.titolo,
+            contenuto: nuova.contenuto,
+            categoria: nuova.categoria,
+            priorita: nuova.priorita,
+            autore: nuova.autore,
+            sezioneTargetId: nuova.sezioneTargetId,
+            sezioneTargetNome: targetNome,
+            richiedePresaVisione: nuova.richiedePresaVisione,
+            destinatariEmails,
+          }),
+        }).catch(() => {});
+      }
 
       onNotificaRadio?.(
         `📢 NUOVA COMUNICAZIONE BACHECA: "${nuova.titolo}" destinata a ${targetNome} [${nuova.priorita}]`,
@@ -436,7 +477,9 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
           operatoreCorrente
         );
       }
-      mostraAvviso('✓ Nuova comunicazione pubblicata in bacheca.');
+      mostraAvviso(
+        `✓ Nuova comunicazione pubblicata in bacheca: inviata notifica push${destinatariEmails.length > 0 ? ` ed email a ${destinatariEmails.length} destinatari` : ''} (${targetNome}).`
+      );
     }
 
     setModaleAperta(false);

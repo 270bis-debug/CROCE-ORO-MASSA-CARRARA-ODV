@@ -662,11 +662,26 @@ export interface ContoCorrenteSede {
   note?: string;
 }
 
+export interface TipologiaSedeItem {
+  id: string;
+  nome: string;
+  descrizione?: string;
+  icona?: string;
+  predefinita?: boolean;
+  dataCreazione?: string;
+}
+
 export interface SedeAssociativaCompleta {
   id: string;
   codice: string; // es. "SEDE-MASSA-LEJARE"
   nome: string;
-  tipologia: 'Sede Legale & Territoriale' | 'Sede Operativa H24 & Centrale' | 'Sezione Territoriale' | 'Polo Logistico & Magazzino' | 'Postazione Convenzionata 118';
+  tipologia:
+    | 'Sede Legale & Territoriale'
+    | 'Sede Operativa H24 & Centrale'
+    | 'Sezione Territoriale'
+    | 'Polo Logistico & Magazzino'
+    | 'Postazione Convenzionata 118'
+    | (string & {});
   indirizzoCompleto: string;
   comune: string;
   cap: string;
@@ -929,6 +944,7 @@ export type TipoContattoEsterno =
   | 'officina'
   | 'cliente_ente'
   | 'donatore'
+  | 'ente_collaborazione'
   | 'altro';
 
 export interface ContattoEsterno {
@@ -997,7 +1013,7 @@ export interface NotificaRicevutaAccount {
   letta: boolean; // false = nuova / non letta (evidenziata), true = già letta
   priorita?: 'Urgente' | 'Importante' | 'Ordinaria';
   linkAzione?: {
-    tipo: 'bacheca' | 'turno' | 'servizio' | 'corso' | 'radio';
+    tipo: 'bacheca' | 'turno' | 'servizio' | 'corso' | 'radio' | 'sondaggio';
     idRiferimento?: string;
   };
 }

@@ -291,9 +291,21 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
     : [
         { label: 'Nome e Cognome', value: `${volontario?.nome || ''} ${volontario?.cognome || ''}`.trim() },
         { label: 'Matricola', value: volontario?.matricola || 'Non assegnata' },
-        { label: 'Qualifica', value: volontario?.qualifica || 'Volontario' },
+        {
+          label: 'Tipologia & Qualifica',
+          value: `${volontario?.isDipendente ? 'Personale Dipendente • ' : ''}${volontario?.qualifica || 'Volontario'}`,
+        },
         { label: 'Carica Consiglio Direttivo', value: volontario?.caricaConsiglioDirettivo || 'Nessuna carica' },
-        { label: 'Sezione Territoriale', value: volontario?.sezioneAppartenenzaNome || 'Non specificata' },
+        {
+          label:
+            Array.isArray(volontario?.sezioniAppartenenzaNomi) && volontario.sezioniAppartenenzaNomi.length > 1
+              ? 'Sezioni Territoriali Assegnate'
+              : 'Sezione Territoriale',
+          value:
+            Array.isArray(volontario?.sezioniAppartenenzaNomi) && volontario.sezioniAppartenenzaNomi.length > 0
+              ? volontario.sezioniAppartenenzaNomi.join(' • ')
+              : volontario?.sezioneAppartenenzaNome || 'Non specificata',
+        },
         { label: 'Codice Fiscale', value: volontario?.codiceFiscale || 'Non registrato' },
         { label: 'Data di Nascita', value: volontario?.dataNascita || 'Non registrata' },
         {

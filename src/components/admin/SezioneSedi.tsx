@@ -40,10 +40,19 @@ import {
   Terminal,
   Megaphone,
   Monitor,
-  Target
+  Target,
+  Tags,
+  AlertTriangle
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-import { SedeAssociativaCompleta, MezzoFlotta, ContoCorrenteSede, LuogoTimbratura } from '../../types/adminTypes';
+import { SedeAssociativaCompleta, MezzoFlotta, ContoCorrenteSede, LuogoTimbratura, TipologiaSedeItem } from '../../types/adminTypes';
+import {
+  useTipologieSede,
+  salvaTipologieSedeCatalogo,
+  TIPOLOGIE_SEDE_DEFAULT,
+  getIconaTipologiaSede
+} from '../../utils/tipologieSede';
+import { formatDateItaly } from '../../utils/italianTime';
 import { CONTI_CORRENTI_CROCE_ORO_DEFAULT } from '../../data/adminMockData';
 import { GeolocalizzazioneMappaSede } from './GeolocalizzazioneMappaSede';
 import { getRaggioMetriSede } from '../../utils/sediNormalize';
@@ -107,12 +116,204 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
 }) => {
   const canManageWifiRaspberry = puoGestireWifiRaspberry !== undefined ? puoGestireWifiRaspberry : isAdmin;
   const nomiSubCustom = useNomiSottosezioniCustom();
-  const [sottoTab, setSottoTab] = useState<'elenco' | 'mappa' | 'autoparco' | 'cartaIntestata' | 'contiCorrenti'>('elenco');
+  const [sottoTab, setSottoTab] = useState<'elenco' | 'mappa' | 'autoparco' | 'cartaIntestata' | 'contiCorrenti' | 'tipologieSede'>('elenco');
   const canShowSubtab = (id: string) => !allowedSubtabs || allowedSubtabs.includes(id);
+
+  // Catalogo dinamico Tipologie Sede (sincronizzato localStorage + cloud)
+  const tipologieSedeCatalogo = useTipologieSede();
+  const ICONE_TIPOLOGIA_SEDE = ['🏛️', '🚑', '🏥', '📦', '🚨', '🏢', '🏖️', '⛰️', '🏠', '🛰️', '🚒', '⚓'];
+  const [ricercaTipologiaSede, setRicercaTipologiaSede] = useState('');
+  const [modaleTipologiaSedeAperta, setModaleTipologiaSedeAperta] = useState(false);
+  const [tipologiaSedeInModifica, setTipologiaSedeInModifica] = useState<TipologiaSedeItem | null>(null);
+  const [formTipoSedeNome, setFormTipoSedeNome] = useState('');
+  const [formTipoSedeDescrizione, setFormTipoSedeDescrizione] = useState('');
+  const [formTipoSedeIcona, setFormTipoSedeIcona] = useState('🏢');
+  const [erroreFormTipoSede, setErroreFormTipoSede] = useState<string | null>(null);
+  const [tipologiaSedeDaEliminare, setTipologiaSedeDaEliminare] = useState<TipologiaSedeItem | null>(null);
+  const [tipologiaSedeSostitutiva, setTipologiaSedeSostitutiva] = useState('');
+
+  // Unifica catalogo Tipologie Sede con eventuali tipologie già presenti sulle sedi in archivio
+  const tipologieSedeUnificate = React.useMemo<TipologiaSedeItem[]>(() => {
+    const map = new Map<string, TipologiaSedeItem>();
+    tipologieSedeCatalogo.forEach((t) => {
+      map.set(t.nome.trim().toLowerCase(), t);
+    });
+    sedi.forEach((s) => {
+      const k = String(s.tipologia || '').trim().toLowerCase();
+      if (k && !map.has(k)) {
+        map.set(k, {
+          id: `tipo-sede-auto-${k.replace(/[^a-z0-9]/g, '-')}`,
+          nome: String(s.tipologia).trim(),
+          descrizione: 'Tipologia rilevata in archivio sedi associative',
+          icona: getIconaTipologiaSede(s.tipologia, tipologieSedeCatalogo),
+          predefinita: false,
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [tipologieSedeCatalogo, sedi]);
+
+  const persistiTipologieSede = (nuovaLista: TipologiaSedeItem[]) => {
+    const salvate = salvaTipologieSedeCatalogo(nuovaLista);
+    realtime.syncTipologieSede(salvate);
+    return salvate;
+  };
+
+  const apriNuovaTipologiaSede = () => {
+    setTipologiaSedeInModifica(null);
+    setFormTipoSedeNome('');
+    setFormTipoSedeDescrizione('');
+    setFormTipoSedeIcona('🏢');
+    setErroreFormTipoSede(null);
+    setModaleTipologiaSedeAperta(true);
+  };
+
+  const apriModificaTipologiaSede = (item: TipologiaSedeItem) => {
+    setTipologiaSedeInModifica(item);
+    setFormTipoSedeNome(item.nome);
+    setFormTipoSedeDescrizione(item.descrizione || '');
+    setFormTipoSedeIcona(item.icona || '🏢');
+    setErroreFormTipoSede(null);
+    setModaleTipologiaSedeAperta(true);
+  };
+
+  const handleSalvaTipologiaSede = (e: React.FormEvent) => {
+    e.preventDefault();
+    const nomePulito = formTipoSedeNome.trim();
+    if (!nomePulito) {
+      setErroreFormTipoSede('Inserisci la denominazione della tipologia sede.');
+      return;
+    }
+    const duplicato = tipologieSedeUnificate.some(
+      (t) =>
+        t.nome.trim().toLowerCase() === nomePulito.toLowerCase() &&
+        (!tipologiaSedeInModifica || t.id !== tipologiaSedeInModifica.id)
+    );
+    if (duplicato) {
+      setErroreFormTipoSede(`Esiste già una tipologia sede denominata "${nomePulito}".`);
+      return;
+    }
+
+    if (tipologiaSedeInModifica) {
+      const vecchioNome = tipologiaSedeInModifica.nome;
+      const esisteInCatalogo = tipologieSedeCatalogo.some((t) => t.id === tipologiaSedeInModifica.id);
+      const aggiornata: TipologiaSedeItem = {
+        ...tipologiaSedeInModifica,
+        nome: nomePulito,
+        descrizione: formTipoSedeDescrizione.trim(),
+        icona: formTipoSedeIcona || '🏢',
+      };
+      const nuovaLista = esisteInCatalogo
+        ? tipologieSedeCatalogo.map((t) => (t.id === tipologiaSedeInModifica.id ? aggiornata : t))
+        : [...tipologieSedeCatalogo, aggiornata];
+      persistiTipologieSede(nuovaLista);
+
+      // Se rinominata, aggiorna automaticamente tutte le sedi collegate
+      if (vecchioNome.trim().toLowerCase() !== nomePulito.toLowerCase()) {
+        const sediAggiornate = sedi.map((s) =>
+          String(s.tipologia || '').trim().toLowerCase() === vecchioNome.trim().toLowerCase()
+            ? { ...s, tipologia: nomePulito }
+            : s
+        );
+        onAggiornaSedi(sediAggiornate);
+      }
+      if (!isAdmin) {
+        inviaNotificaModificaAdmin(
+          'sedi',
+          'Modifica tipologia sede',
+          `Aggiornata tipologia sede "${vecchioNome}" → "${nomePulito}"`,
+          operatoreCorrente
+        );
+      }
+      mostraAvviso(`✓ Tipologia sede "${nomePulito}" aggiornata con successo.`);
+    } else {
+      const nuova: TipologiaSedeItem = {
+        id: `tipo-sede-${Date.now()}`,
+        nome: nomePulito,
+        descrizione: formTipoSedeDescrizione.trim(),
+        icona: formTipoSedeIcona || '🏢',
+        predefinita: false,
+        dataCreazione: formatDateItaly(),
+      };
+      persistiTipologieSede([...tipologieSedeCatalogo, nuova]);
+      if (!isAdmin) {
+        inviaNotificaModificaAdmin(
+          'sedi',
+          'Nuova tipologia sede',
+          `Creata tipologia sede "${nomePulito}"`,
+          operatoreCorrente
+        );
+      }
+      mostraAvviso(`✓ Nuova tipologia sede "${nomePulito}" aggiunta al catalogo.`);
+    }
+    setModaleTipologiaSedeAperta(false);
+    setTipologiaSedeInModifica(null);
+  };
+
+  const richiediEliminazioneTipologiaSede = (item: TipologiaSedeItem) => {
+    const altre = tipologieSedeUnificate.filter((t) => t.id !== item.id);
+    if (altre.length === 0) {
+      mostraAvviso('⚠️ Deve rimanere almeno una tipologia sede attiva nel catalogo.');
+      return;
+    }
+    setTipologiaSedeDaEliminare(item);
+    setTipologiaSedeSostitutiva(altre[0].nome);
+  };
+
+  const confermaEliminazioneTipologiaSede = () => {
+    if (!tipologiaSedeDaEliminare) return;
+    const targetNome = tipologiaSedeDaEliminare.nome;
+    const sediCollegate = sedi.filter(
+      (s) => String(s.tipologia || '').trim().toLowerCase() === targetNome.trim().toLowerCase()
+    );
+    const nuovaLista = tipologieSedeUnificate.filter((t) => t.id !== tipologiaSedeDaEliminare.id);
+    if (nuovaLista.length === 0) {
+      mostraAvviso('⚠️ Deve rimanere almeno una tipologia sede nel catalogo.');
+      setTipologiaSedeDaEliminare(null);
+      return;
+    }
+    if (sediCollegate.length > 0 && tipologiaSedeSostitutiva) {
+      const sediAggiornate = sedi.map((s) =>
+        String(s.tipologia || '').trim().toLowerCase() === targetNome.trim().toLowerCase()
+          ? { ...s, tipologia: tipologiaSedeSostitutiva }
+          : s
+      );
+      onAggiornaSedi(sediAggiornate);
+    }
+    persistiTipologieSede(nuovaLista);
+    if (filtroTipo === targetNome) {
+      setFiltroTipo('tutti');
+    }
+    if (!isAdmin) {
+      inviaNotificaModificaAdmin(
+        'sedi',
+        'Eliminazione tipologia sede',
+        `Eliminata tipologia sede "${targetNome}"${sediCollegate.length > 0 ? ` (${sediCollegate.length} sedi riassegnate a "${tipologiaSedeSostitutiva}")` : ''}`,
+        operatoreCorrente
+      );
+    }
+    mostraAvviso(
+      sediCollegate.length > 0
+        ? `Tipologia "${targetNome}" eliminata (${sediCollegate.length} sedi riassegnate a "${tipologiaSedeSostitutiva}").`
+        : `Tipologia "${targetNome}" eliminata dal catalogo.`
+    );
+    setTipologiaSedeDaEliminare(null);
+  };
+
+  const handleRipristinaTipologieSedeDefault = () => {
+    const nomiEsistenti = new Set(tipologieSedeCatalogo.map((t) => t.nome.trim().toLowerCase()));
+    const mancanti = TIPOLOGIE_SEDE_DEFAULT.filter((d) => !nomiEsistenti.has(d.nome.trim().toLowerCase()));
+    if (mancanti.length === 0) {
+      mostraAvviso('Tutte le tipologie sede predefinite sono già presenti nel catalogo.');
+      return;
+    }
+    persistiTipologieSede([...mancanti, ...tipologieSedeCatalogo]);
+    mostraAvviso(`✓ Ripristinate ${mancanti.length} tipologie sede predefinite.`);
+  };
 
   useEffect(() => {
     if (!canShowSubtab(sottoTab)) {
-      const ordine = ['elenco', 'mappa', 'autoparco', 'cartaIntestata', 'contiCorrenti'] as const;
+      const ordine = ['elenco', 'mappa', 'autoparco', 'cartaIntestata', 'contiCorrenti', 'tipologieSede'] as const;
       const prima = ordine.find((t) => canShowSubtab(t));
       if (prima) setSottoTab(prima);
     }
@@ -876,7 +1077,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
       )}
 
       {/* Barra Navigazione Sotto-Categorie: tutte visibili senza scorrimento orizzontale */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
         {canShowSubtab('elenco') && (
         <button
           type="button"
@@ -941,7 +1142,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         <button
           type="button"
           onClick={() => setSottoTab('contiCorrenti')}
-          className={`w-full min-w-0 col-span-2 sm:col-span-1 px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-left leading-tight transition-all cursor-pointer ${
+          className={`w-full min-w-0 px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-left leading-tight transition-all cursor-pointer ${
             sottoTab === 'contiCorrenti'
               ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30 border border-emerald-400'
               : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
@@ -949,6 +1150,21 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         >
           <Landmark className={`w-4 h-4 shrink-0 ${sottoTab === 'contiCorrenti' ? 'text-white' : 'text-emerald-400'}`} />
           <span className="break-words">5. {getTitoloSottosezione('sedi', 'contiCorrenti', 'COORDINATE BANCARIE & POSTALI', nomiSubCustom)} (2 CONTI)</span>
+        </button>
+        )}
+
+        {canShowSubtab('tipologieSede') && (
+        <button
+          type="button"
+          onClick={() => setSottoTab('tipologieSede')}
+          className={`w-full min-w-0 px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-left leading-tight transition-all cursor-pointer ${
+            sottoTab === 'tipologieSede'
+              ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30 border border-amber-400'
+              : 'bg-slate-900 text-amber-200 hover:text-white border border-amber-500/40'
+          }`}
+        >
+          <Tags className={`w-4 h-4 shrink-0 ${sottoTab === 'tipologieSede' ? 'text-white' : 'text-amber-400'}`} />
+          <span className="break-words">6. {getTitoloSottosezione('sedi', 'tipologieSede', 'Tipologie Sede', nomiSubCustom)} ({tipologieSedeUnificate.length})</span>
         </button>
         )}
       </div>
@@ -989,9 +1205,11 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none"
               >
                 <option value="tutti">Tutte le Tipologie</option>
-                <option value="Sede Legale & Territoriale">Sede Legale</option>
-                <option value="Sede Operativa H24 & Centrale">Sede Operativa H24</option>
-                <option value="Sezione Territoriale">Sezione Territoriale</option>
+                {tipologieSedeUnificate.map((t) => (
+                  <option key={t.id} value={t.nome}>
+                    {t.icona ? `${t.icona} ` : ''}{t.nome}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -2264,6 +2482,346 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
           />
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* 6. SOTTO-TAB: GESTIONE TIPOLOGIE SEDE                                 */}
+      {/* ===================================================================== */}
+      {sottoTab === 'tipologieSede' && (
+        <div className="space-y-4">
+          <div className="bg-gradient-to-r from-slate-900 via-amber-950/35 to-slate-900 border border-amber-500/40 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-300 flex items-center justify-center shrink-0">
+                <Tags className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-white uppercase tracking-wide">
+                  Catalogo Tipologie Sede ({tipologieSedeUnificate.length})
+                </h3>
+                <p className="text-xs text-slate-300 leading-snug mt-0.5">
+                  Crea, modifica o elimina le tipologie selezionabili nel menu <strong>Tipologia Sede</strong> durante la creazione o modifica delle sedi associative. Le rinomine si propagano automaticamente alle sedi già associate.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap w-full md:w-auto justify-end">
+              <button
+                type="button"
+                onClick={handleRipristinaTipologieSedeDefault}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                title="Ripristina eventuali tipologie sede predefinite rimosse"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                <span>Ripristina Predefinite</span>
+              </button>
+              <button
+                type="button"
+                onClick={apriNuovaTipologiaSede}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-black text-xs uppercase flex items-center gap-1.5 shadow-lg active:scale-95 transition-all cursor-pointer border border-amber-400/50"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>Nuova Tipologia Sede</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Barra Ricerca Tipologie */}
+          <div className="bg-slate-900 p-3.5 rounded-2xl border border-slate-800">
+            <div className="relative max-w-md">
+              <Search className="w-4 h-4 absolute left-3.5 top-2.5 text-slate-400" />
+              <input
+                type="text"
+                value={ricercaTipologiaSede}
+                onChange={(e) => setRicercaTipologiaSede(e.target.value)}
+                placeholder="Cerca tipologia sede per nome o descrizione..."
+                className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          {/* Griglia Tipologie Sede */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {tipologieSedeUnificate
+              .filter((t) => {
+                const q = ricercaTipologiaSede.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  t.nome.toLowerCase().includes(q) ||
+                  (t.descrizione && t.descrizione.toLowerCase().includes(q))
+                );
+              })
+              .map((t) => {
+                const sediCollegate = sedi.filter(
+                  (s) => String(s.tipologia || '').trim().toLowerCase() === t.nome.trim().toLowerCase()
+                );
+                return (
+                  <div
+                    key={t.id}
+                    className="bg-slate-950 border border-slate-800 hover:border-amber-500/50 rounded-2xl p-4 shadow-xl flex flex-col justify-between gap-3 transition-all"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-xl shrink-0">
+                            {t.icona || '🏢'}
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="font-black text-white text-sm leading-tight break-words">
+                              {t.nome}
+                            </h4>
+                            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                              {t.predefinita && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[9.5px] font-bold uppercase border border-slate-700">
+                                  Predefinita
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFiltroTipo(t.nome);
+                                  setSottoTab('elenco');
+                                }}
+                                className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[10px] font-bold cursor-pointer transition-colors"
+                                title="Visualizza le sedi di questa tipologia nell'Elenco Sedi"
+                              >
+                                {sediCollegate.length} {sediCollegate.length === 1 ? 'sede associata' : 'sedi associate'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {t.descrizione ? (
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          {t.descrizione}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-500 italic">
+                          Nessuna descrizione aggiuntiva.
+                        </p>
+                      )}
+
+                      {sediCollegate.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {sediCollegate.slice(0, 4).map((sc) => (
+                            <span
+                              key={sc.id}
+                              className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-[10px] text-slate-300 font-semibold truncate max-w-[200px]"
+                            >
+                              {sc.nome}
+                            </span>
+                          ))}
+                          {sediCollegate.length > 4 && (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-900 text-[10px] text-slate-400 font-mono">
+                              +{sediCollegate.length - 4}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800/80">
+                      <button
+                        type="button"
+                        onClick={() => apriModificaTipologiaSede(t)}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 hover:text-amber-200 border border-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        <span>Modifica</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => richiediEliminazioneTipologiaSede(t)}
+                        className="px-3 py-1.5 rounded-xl bg-red-950/60 hover:bg-red-900/70 text-red-300 hover:text-white border border-red-500/40 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Elimina</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
+      {/* MODALE NUOVA / MODIFICA TIPOLOGIA SEDE */}
+      {modaleTipologiaSedeAperta &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[140] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setModaleTipologiaSedeAperta(false);
+            }}
+          >
+            <div className="bg-slate-900 border-2 border-amber-500/50 rounded-3xl max-w-lg w-full p-5 shadow-2xl text-slate-200 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <Tags className="w-5 h-5 text-amber-400" />
+                  <h3 className="text-base font-black text-white uppercase">
+                    {tipologiaSedeInModifica ? 'Modifica Tipologia Sede' : 'Nuova Tipologia Sede'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModaleTipologiaSedeAperta(false)}
+                  className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSalvaTipologiaSede} className="space-y-3.5 text-xs">
+                {erroreFormTipoSede && (
+                  <div className="p-2.5 rounded-xl bg-red-950/70 border border-red-500/50 text-red-200 text-xs font-bold">
+                    {erroreFormTipoSede}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Denominazione Tipologia Sede *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formTipoSedeNome}
+                    onChange={(e) => {
+                      setFormTipoSedeNome(e.target.value);
+                      setErroreFormTipoSede(null);
+                    }}
+                    placeholder="Es. Presidio Stagionale Estivo / Sede Distaccata"
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Descrizione (Opzionale)</label>
+                  <textarea
+                    rows={2}
+                    value={formTipoSedeDescrizione}
+                    onChange={(e) => setFormTipoSedeDescrizione(e.target.value)}
+                    placeholder="Breve descrizione dell'utilizzo di questa tipologia di sede..."
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1.5">Icona Identificativa</label>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {ICONE_TIPOLOGIA_SEDE.map((ic) => (
+                      <button
+                        key={ic}
+                        type="button"
+                        onClick={() => setFormTipoSedeIcona(ic)}
+                        className={`p-2 rounded-xl text-lg flex items-center justify-center border transition-all cursor-pointer ${
+                          formTipoSedeIcona === ic
+                            ? 'bg-amber-500/25 border-amber-400 scale-105 shadow'
+                            : 'bg-slate-950 border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
+                        {ic}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setModaleTipologiaSedeAperta(false)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-black text-xs uppercase flex items-center gap-1.5 shadow-lg cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{tipologiaSedeInModifica ? 'Salva Modifiche' : 'Crea Tipologia'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* MODALE CONFERMA ELIMINAZIONE TIPOLOGIA SEDE */}
+      {tipologiaSedeDaEliminare &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          (() => {
+            const sediCollegate = sedi.filter(
+              (s) =>
+                String(s.tipologia || '').trim().toLowerCase() ===
+                tipologiaSedeDaEliminare.nome.trim().toLowerCase()
+            );
+            const alternative = tipologieSedeUnificate.filter((t) => t.id !== tipologiaSedeDaEliminare.id);
+            return (
+              <div
+                className="fixed inset-0 z-[140] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setTipologiaSedeDaEliminare(null);
+                }}
+              >
+                <div className="bg-slate-900 border-2 border-red-500/50 rounded-3xl max-w-md w-full p-5 shadow-2xl text-slate-200 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-red-500/20 border border-red-500/40 text-red-400 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-black text-white uppercase">
+                        Elimina Tipologia Sede
+                      </h3>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        Vuoi eliminare la tipologia{' '}
+                        <strong className="text-white">&quot;{tipologiaSedeDaEliminare.nome}&quot;</strong>?
+                      </p>
+                    </div>
+                  </div>
+
+                  {sediCollegate.length > 0 && (
+                    <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 space-y-2 text-xs">
+                      <p className="text-amber-200 font-bold">
+                        Attenzione: {sediCollegate.length} {sediCollegate.length === 1 ? 'sede utilizza' : 'sedi utilizzano'} attualmente questa tipologia. Seleziona la tipologia sostitutiva da assegnare:
+                      </p>
+                      <select
+                        value={tipologiaSedeSostitutiva}
+                        onChange={(e) => setTipologiaSedeSostitutiva(e.target.value)}
+                        className="w-full p-2 rounded-xl bg-slate-950 border border-amber-500/50 text-white font-semibold"
+                      >
+                        {alternative.map((alt) => (
+                          <option key={alt.id} value={alt.nome}>
+                            {alt.icona ? `${alt.icona} ` : ''}{alt.nome}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setTipologiaSedeDaEliminare(null)}
+                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
+                    >
+                      Annulla
+                    </button>
+                    <button
+                      type="button"
+                      onClick={confermaEliminazioneTipologiaSede}
+                      className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase cursor-pointer"
+                    >
+                      Elimina Tipologia
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })(),
+          document.body
+        )}
+
       {modaleSedeAperta &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -2303,17 +2861,31 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">Tipologia Sede</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-400 font-bold">Tipologia Sede</label>
+                    {canShowSubtab('tipologieSede') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModaleSedeAperta(false);
+                          setSottoTab('tipologieSede');
+                        }}
+                        className="text-[10px] font-bold text-amber-400 hover:text-amber-300 underline cursor-pointer"
+                      >
+                        Gestisci Tipologie
+                      </button>
+                    )}
+                  </div>
                   <select
                     value={formTipo}
-                    onChange={(e) => setFormTipo(e.target.value as any)}
+                    onChange={(e) => setFormTipo(e.target.value)}
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
                   >
-                    <option value="Sede Legale & Territoriale">Sede Legale & Territoriale</option>
-                    <option value="Sede Operativa H24 & Centrale">Sede Operativa H24 & Centrale</option>
-                    <option value="Sezione Territoriale">Sezione Territoriale</option>
-                    <option value="Polo Logistico & Magazzino">Polo Logistico & Magazzino</option>
-                    <option value="Postazione Convenzionata 118">Postazione Convenzionata 118</option>
+                    {tipologieSedeUnificate.map((t) => (
+                      <option key={t.id} value={t.nome}>
+                        {t.nome}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

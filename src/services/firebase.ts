@@ -1861,6 +1861,12 @@ export interface PublicVolunteerRosterEntry {
   sediTurniAbilitate?: string[];
   sezioneAppartenenzaId?: string;
   sezioneAppartenenzaNome?: string;
+  sezioniAppartenenzaIds?: string[];
+  sezioniAppartenenzaNomi?: string[];
+  isDipendente?: boolean;
+  datoreLavoroTipo?: 'associazione' | 'ente_esterno';
+  datoreLavoroEnteId?: string;
+  datoreLavoroEnteNome?: string;
   bloccatoPerTentativi?: boolean;
   tentativiErrati?: number;
   sbloccoUpdatedAt?: number;
@@ -1979,6 +1985,30 @@ export function buildPublicVolunteerRosterEntries(volontari: any[]): PublicVolun
     if (typeof v.sezioneAppartenenzaNome === 'string' && v.sezioneAppartenenzaNome.trim()) {
       entry.sezioneAppartenenzaNome = v.sezioneAppartenenzaNome.trim().slice(0, 120);
     }
+    if (Array.isArray(v.sezioniAppartenenzaIds) && v.sezioniAppartenenzaIds.length > 0) {
+      entry.sezioniAppartenenzaIds = v.sezioniAppartenenzaIds
+        .filter((s: any) => typeof s === 'string' && s.trim())
+        .map((s: string) => s.trim().slice(0, 64))
+        .slice(0, 20);
+    }
+    if (Array.isArray(v.sezioniAppartenenzaNomi) && v.sezioniAppartenenzaNomi.length > 0) {
+      entry.sezioniAppartenenzaNomi = v.sezioniAppartenenzaNomi
+        .filter((s: any) => typeof s === 'string' && s.trim())
+        .map((s: string) => s.trim().slice(0, 120))
+        .slice(0, 20);
+    }
+    if (v.isDipendente) {
+      entry.isDipendente = true;
+      if (v.datoreLavoroTipo === 'ente_esterno' || v.datoreLavoroTipo === 'associazione') {
+        entry.datoreLavoroTipo = v.datoreLavoroTipo;
+      }
+      if (typeof v.datoreLavoroEnteId === 'string' && v.datoreLavoroEnteId.trim()) {
+        entry.datoreLavoroEnteId = v.datoreLavoroEnteId.trim().slice(0, 128);
+      }
+      if (typeof v.datoreLavoroEnteNome === 'string' && v.datoreLavoroEnteNome.trim()) {
+        entry.datoreLavoroEnteNome = v.datoreLavoroEnteNome.trim().slice(0, 160);
+      }
+    }
     entry.bloccatoPerTentativi = Boolean(v.bloccatoPerTentativi);
     entry.tentativiErrati = typeof v.tentativiErrati === 'number' && v.tentativiErrati > 0
       ? Math.min(3, Math.floor(v.tentativiErrati))
@@ -2031,6 +2061,12 @@ export function convertPublicRosterEntriesToVolontari(entries: PublicVolunteerRo
       ...(Array.isArray(e.sediTurniAbilitate) ? { sediTurniAbilitate: e.sediTurniAbilitate } : {}),
       ...(e.sezioneAppartenenzaId ? { sezioneAppartenenzaId: e.sezioneAppartenenzaId } : {}),
       ...(e.sezioneAppartenenzaNome ? { sezioneAppartenenzaNome: e.sezioneAppartenenzaNome } : {}),
+      ...(Array.isArray(e.sezioniAppartenenzaIds) ? { sezioniAppartenenzaIds: e.sezioniAppartenenzaIds } : {}),
+      ...(Array.isArray(e.sezioniAppartenenzaNomi) ? { sezioniAppartenenzaNomi: e.sezioniAppartenenzaNomi } : {}),
+      ...(e.isDipendente ? { isDipendente: true } : {}),
+      ...(e.datoreLavoroTipo ? { datoreLavoroTipo: e.datoreLavoroTipo } : {}),
+      ...(e.datoreLavoroEnteId ? { datoreLavoroEnteId: e.datoreLavoroEnteId } : {}),
+      ...(e.datoreLavoroEnteNome ? { datoreLavoroEnteNome: e.datoreLavoroEnteNome } : {}),
       bloccatoPerTentativi: Boolean(e.bloccatoPerTentativi),
       tentativiErrati: typeof e.tentativiErrati === 'number' ? e.tentativiErrati : 0,
       ...(typeof e.sbloccoUpdatedAt === 'number' && e.sbloccoUpdatedAt > 0 ? { sbloccoUpdatedAt: e.sbloccoUpdatedAt } : {}),

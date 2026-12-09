@@ -3,7 +3,7 @@ import { formatISODateItaly } from './italianTime';
 
 export interface NotificaBachecaRecord {
   id: string;
-  tipo: 'nuovo_post' | 'nuovo_corso' | 'nuovo_commento';
+  tipo: 'nuovo_post' | 'nuovo_corso' | 'nuovo_commento' | 'nuovo_sondaggio' | 'nuova_convocazione';
   postId: string;
   postTitolo: string;
   messaggio: string;

@@ -122,13 +122,14 @@ export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezion
   ],
   volontari: [
     { id: 'anagrafiche', numero: '1', titoloDefault: 'Anagrafiche Volontari' },
-    { id: 'vestiario', numero: '2', titoloDefault: 'Vestiario & DPI Personale' },
-    { id: 'pin', numero: '3', titoloDefault: 'Gestione PIN & Sicurezza', adminOnly: true },
-    { id: 'domande', numero: '4', titoloDefault: 'Domande Ammissione' },
-    { id: 'timbrature', numero: '5', titoloDefault: 'Registro Timbrature' },
-    { id: 'gruppi', numero: '6', titoloDefault: 'Gruppi & Sezioni Territoriali' },
-    { id: 'mansioni', numero: '7', titoloDefault: 'Mansioni & Competenze' },
-    { id: 'permessi_database', numero: '8', titoloDefault: 'Accesso Database & Permessi', adminOnly: true },
+    { id: 'dipendenti', numero: '2', titoloDefault: 'Personale Dipendente' },
+    { id: 'vestiario', numero: '3', titoloDefault: 'Vestiario & DPI Personale' },
+    { id: 'pin', numero: '4', titoloDefault: 'Gestione PIN & Sicurezza', adminOnly: true },
+    { id: 'domande', numero: '5', titoloDefault: 'Domande Ammissione' },
+    { id: 'timbrature', numero: '6', titoloDefault: 'Registro Timbrature' },
+    { id: 'gruppi', numero: '7', titoloDefault: 'Gruppi & Sezioni Territoriali' },
+    { id: 'mansioni', numero: '8', titoloDefault: 'Mansioni & Competenze' },
+    { id: 'permessi_database', numero: '9', titoloDefault: 'Accesso Database & Permessi', adminOnly: true },
   ],
   mezzi: [
     { id: 'flotta', numero: '1', titoloDefault: 'Flotta Mezzi' },
@@ -172,6 +173,7 @@ export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezion
     { id: 'autoparco', numero: '3', titoloDefault: 'Autoparco per Sede' },
     { id: 'cartaIntestata', numero: '4', titoloDefault: 'Carta Intestata & Intestazioni' },
     { id: 'contiCorrenti', numero: '5', titoloDefault: 'Coordinate Bancarie & Postali' },
+    { id: 'tipologieSede', numero: '6', titoloDefault: 'Tipologie Sede' },
   ],
   turni: [
     { id: 'calendario', numero: '1', titoloDefault: 'Calendario Turni & Equipaggi' },
@@ -190,7 +192,8 @@ export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezion
     { id: 'officina', numero: '2', titoloDefault: 'Officine & Manutentori' },
     { id: 'cliente_ente', numero: '3', titoloDefault: 'Clienti & Enti Debitori' },
     { id: 'donatore', numero: '4', titoloDefault: 'Donatori da Intervento' },
-    { id: 'indirizzi_collezionati', numero: '5', titoloDefault: 'Indirizzi Collezionati (Mappa GPS)' },
+    { id: 'ente_collaborazione', numero: '5', titoloDefault: 'Enti di Collaborazione' },
+    { id: 'indirizzi_collezionati', numero: '6', titoloDefault: 'Indirizzi Collezionati (Mappa GPS)' },
   ],
 };
 

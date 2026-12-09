@@ -15,6 +15,8 @@ export interface DatiNuovoServizioAutonomo {
   ambito: 'SERVIZIO D\'ISTITUTO' | 'PROTEZIONE CIVILE';
   tipologiaServizio: string;
   luogo: string;
+  destinazione?: string;
+  codiceRientro?: string;
   mezzo: string;
   urgenza: 'ROSSO' | 'GIALLO' | 'VERDE' | 'BIANCO';
   note: string;
@@ -47,12 +49,22 @@ export const BOZZA_SERVIZIO_AUTONOMO_STORAGE_KEY = 'CROCE_ORO_BOZZA_SERVIZIO_AUT
 export const MODALE_SERVIZIO_AUTONOMO_APERTA_KEY = 'CROCE_ORO_MODALE_AUTONOMO_APERTA';
 const BOZZA_TTL_MS = 12 * 60 * 60 * 1000; // 12 ore
 
+const CODICI_RIENTRO_AUTONOMO = [
+  { codice: 'B', label: 'B = Codice Bianco' },
+  { codice: '0', label: '0 = Rientro in sede' },
+  { codice: '1', label: '1 = Codice Verde' },
+  { codice: '2', label: '2 = Codice Giallo' },
+  { codice: '3', label: '3 = Codice Rosso' },
+];
+
 interface BozzaServizioAutonomo {
   volontarioId?: string;
   ambito: 'SERVIZIO D\'ISTITUTO' | 'PROTEZIONE CIVILE';
   tipologia: string;
   tipologiaCustom: string;
   luogo: string;
+  destinazione: string;
+  codiceRientro: string;
   mezzo: string;
   kmInizio: string;
   kmInizioModificato: boolean;
@@ -100,6 +112,8 @@ function leggiBozzaSalvata(volontarioId?: string): BozzaServizioAutonomo | null 
       tipologia,
       tipologiaCustom: typeof parsed.tipologiaCustom === 'string' ? parsed.tipologiaCustom : '',
       luogo: typeof parsed.luogo === 'string' ? parsed.luogo : 'Territorio Comunale Massa-Carrara',
+      destinazione: typeof parsed.destinazione === 'string' ? parsed.destinazione : '',
+      codiceRientro: typeof parsed.codiceRientro === 'string' && parsed.codiceRientro.trim() ? parsed.codiceRientro : 'B',
       mezzo: typeof parsed.mezzo === 'string' ? parsed.mezzo : '',
       kmInizio: typeof parsed.kmInizio === 'string' ? parsed.kmInizio : '',
       kmInizioModificato: Boolean(parsed.kmInizioModificato),
@@ -135,6 +149,8 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
   const [tipologia, setTipologia] = useState<string>(TIPOLOGIE_SERVIZIO_ISTITUTO[0]);
   const [tipologiaCustom, setTipologiaCustom] = useState<string>('');
   const [luogo, setLuogo] = useState<string>('Territorio Comunale Massa-Carrara');
+  const [destinazione, setDestinazione] = useState<string>('');
+  const [codiceRientro, setCodiceRientro] = useState<string>('B');
   const [mezzo, setMezzo] = useState<string>(mezzoPredefinito || '');
   const [erroreMezzo, setErroreMezzo] = useState<string | null>(null);
   const [kmInizio, setKmInizio] = useState<string>('');
@@ -168,6 +184,8 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
       setTipologia(TIPOLOGIE_SERVIZIO_ISTITUTO[0]);
       setTipologiaCustom('');
       setLuogo('Territorio Comunale Massa-Carrara');
+      setDestinazione('');
+      setCodiceRientro('B');
       setMezzo(mezzoPredefinito || '');
       setErroreMezzo(null);
       setKmInizioModificato(false);
@@ -202,6 +220,8 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
         setTipologia(bozza.tipologia);
         setTipologiaCustom(bozza.tipologiaCustom);
         setLuogo(bozza.luogo);
+        setDestinazione(bozza.destinazione || '');
+        setCodiceRientro(bozza.codiceRientro || 'B');
         setMezzo(bozza.mezzo || mezzoPredefinito || '');
         setKmInizio(bozza.kmInizio);
         setKmInizioModificato(bozza.kmInizioModificato);
@@ -213,6 +233,7 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
         const haDatiCompilati = Boolean(
           bozza.mezzo ||
           bozza.note.trim() ||
+          bozza.destinazione?.trim() ||
           bozza.tipologiaCustom.trim() ||
           bozza.numeroSegreteriaSoupRt.trim() ||
           bozza.ambito === 'PROTEZIONE CIVILE' ||
@@ -251,6 +272,8 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
       tipologia,
       tipologiaCustom,
       luogo,
+      destinazione,
+      codiceRientro,
       mezzo,
       kmInizio,
       kmInizioModificato,
@@ -282,6 +305,8 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
     tipologia,
     tipologiaCustom,
     luogo,
+    destinazione,
+    codiceRientro,
     mezzo,
     kmInizio,
     kmInizioModificato,
@@ -333,10 +358,15 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
     pulisciBozzaServizioAutonomo();
     setBozzaRecuperata(false);
 
+    const codiceRientroObj = CODICI_RIENTRO_AUTONOMO.find((c) => c.codice === codiceRientro);
+    const codiceRientroLabel = codiceRientroObj ? codiceRientroObj.label : 'B = Codice Bianco';
+
     onConferma({
       ambito,
       tipologiaServizio: tipologiaFinale,
       luogo: luogoFinale,
+      destinazione: destinazione.trim() || undefined,
+      codiceRientro: codiceRientroLabel,
       mezzo: mezzo.trim(),
       urgenza,
       note: note.trim(),
@@ -556,7 +586,7 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
                 className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold text-xs focus:ring-1 focus:ring-amber-500"
               />
 
-              {/* Preset rapidi di destinazione */}
+              {/* Preset rapidi di luogo */}
               <div className="flex items-center gap-1.5 flex-wrap pt-1.5 text-[10px]">
                 <span className="text-slate-500 font-bold">Preset:</span>
                 {PRESET_LUOGHI.slice(0, 4).map((p) => (
@@ -565,6 +595,65 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
                     type="button"
                     onClick={() => setLuogo(p)}
                     className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors cursor-pointer"
+                  >
+                    {p.split(',')[0]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* DESTINAZIONE & CODICE RIENTRO AUTONOMO (OPZIONALE — NON SERVE ATTENDERE LA CENTRALE) */}
+            <div className="p-3 rounded-2xl bg-slate-950/90 border border-emerald-500/35 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="block text-emerald-300 font-black uppercase text-[11px]">
+                  4. Destinazione & Codice Rientro (Opzionale)
+                </label>
+                <span className="text-[10px] text-slate-400">
+                  Non serve attendere l'invio dalla Centrale
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-slate-300 font-semibold text-[10.5px] mb-1">
+                    Destinazione Finale (se già nota)
+                  </label>
+                  <input
+                    type="text"
+                    value={destinazione}
+                    onChange={(e) => setDestinazione(e.target.value)}
+                    placeholder="Es. Sede Operativa Le Jare, NOA, altro..."
+                    className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-semibold text-xs focus:ring-1 focus:ring-emerald-400 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-semibold text-[10.5px] mb-1">
+                    Codice Rientro / Trasporto verso Destinazione
+                  </label>
+                  <select
+                    value={codiceRientro}
+                    onChange={(e) => setCodiceRientro(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-bold text-xs cursor-pointer focus:ring-1 focus:ring-emerald-400 focus:outline-none"
+                  >
+                    {CODICI_RIENTRO_AUTONOMO.map((c) => (
+                      <option key={c.codice} value={c.codice}>
+                        {c.codice === 'B' ? '⚪ ' : c.codice === '0' ? '🏠 ' : c.codice === '1' ? '🟢 ' : c.codice === '2' ? '🟡 ' : '🔴 '}
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                <span className="text-slate-500 font-bold">Destinazione rapida:</span>
+                {PRESET_LUOGHI.slice(0, 3).map((p) => (
+                  <button
+                    key={`dest-${p}`}
+                    type="button"
+                    onClick={() => setDestinazione(p)}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-200 border border-slate-700 transition-colors cursor-pointer"
                   >
                     {p.split(',')[0]}
                   </button>
@@ -659,7 +748,7 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
                 1. All'uscita dalla sede dovrai cliccare il pulsante <strong>"1. PARTENZA DA SEDE"</strong>.
               </p>
               <p>
-                2. La Centrale riceverà la notifica che il mezzo si sta spostando e potrà disporre rientro o nuovo obiettivo all'arrivo.
+                2. Non è obbligatorio attendere la destinazione dalla Centrale: puoi procedere in autonomia verso la destinazione (anche con <strong>Codice Bianco</strong>) o aggiornarla dal terminale di bordo.
               </p>
             </div>
 

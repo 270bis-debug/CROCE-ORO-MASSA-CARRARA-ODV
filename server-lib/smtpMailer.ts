@@ -1678,32 +1678,48 @@ export async function handleServerlessEmailRoute(
     const kind = body?.kind === 'convocazione' ? 'convocazione' : 'sondaggio';
     const titolo = String(body?.titolo || '').trim().slice(0, 180);
     const dettagli = String(body?.dettagli || '').trim().slice(0, 1500);
+    const sezioneTargetNome = String(body?.sezioneTargetNome || 'Tutte le Sezioni Territoriali').trim().slice(0, 140);
     if (!titolo) {
       return { status: 400, payload: { ok: false, success: false, error: 'Titolo mancante.' } };
     }
-    const destinatari = normalizeEmailList(body?.destinatariEmails, 150);
+    const destinatari = normalizeEmailList(body?.destinatariEmails || body?.destinatari, 350);
     if (destinatari.length === 0) {
       return { status: 200, payload: { ok: true, success: true, speditoViaSmtp: false, destinatariCount: 0 } };
     }
 
     const isConv = kind === 'convocazione';
-    const subject = isConv ? `[CONVOCAZIONE ASSEMBLEA] ${titolo}` : `[SONDAGGIO VOLONTARI] ${titolo}`;
+    const subject = isConv ? `[CONVOCAZIONE ASSEMBLEA] ${titolo}` : `[NUOVO SONDAGGIO] ${titolo}`;
     const bodyHtml = `
-      <p style="margin-top:0;">Gentile Volontario/Socio,</p>
+      <p style="margin-top:0;">Gentile Volontario/Dipendente/Socio,</p>
       <p>${isConv ? 'il Consiglio Direttivo ha pubblicato una nuova <strong>Convocazione Ufficiale</strong>:' : 'il Consiglio Direttivo ha aperto un nuovo <strong>Sondaggio Rapido</strong>:'}</p>
       <div style="background:#f8fafc;border-left:4px solid #e7b80b;padding:12px 16px;border-radius:6px;margin:14px 0;">
         <p style="margin:4px 0;font-size:15px;font-weight:bold;color:#1d1a60;">${escapeHtml(titolo)}</p>
+        <p style="margin:4px 0;font-size:12px;color:#475569;"><strong>📍 Destinatari:</strong> ${escapeHtml(sezioneTargetNome)}</p>
         ${dettagli ? `<p style="margin:6px 0 0;font-size:13px;color:#334155;">${escapeHtml(dettagli).replace(/\n/g, '<br/>')}</p>` : ''}
       </div>
       <p style="font-size:13px;color:#475569;">Accedi all'App Croce Oro nella sezione <strong>Assemblee &amp; Sondaggi</strong> per confermare la presenza, delegare un socio o esprimere la tua preferenza.</p>
     `;
     const text =
-      `${subject}\n\n${dettagli ? `${dettagli}\n\n` : ''}Accedi all'App Croce Oro -> Assemblee & Sondaggi.\nCroce Oro Massa Carrara OdV`;
+      `${subject}\nDestinatari: ${sezioneTargetNome}\n\n${dettagli ? `${dettagli}\n\n` : ''}Accedi all'App Croce Oro -> Assemblee & Sondaggi.\nCroce Oro Massa Carrara OdV`;
     const html = wrapBrandedEmail(titolo, isConv ? 'CONSIGLIO DIRETTIVO • CONVOCAZIONE' : 'CONSIGLIO DIRETTIVO • SONDAGGIO', bodyHtml);
-    const resSend = await sendMailWithFallback({ to: DEFAULT_FROM_ADDR, bcc: destinatari, subject, text, html });
+
+    let anySent = false;
+    let lastError = '';
+    for (let i = 0; i < destinatari.length; i += 70) {
+      const batch = destinatari.slice(i, i + 70);
+      const resBatch = await sendMailWithFallback({ to: DEFAULT_FROM_ADDR, bcc: batch, subject, text, html });
+      if (resBatch.ok) anySent = true;
+      else if (resBatch.error) lastError = resBatch.error;
+    }
     return {
-      status: resSend.ok ? 200 : 502,
-      payload: { ok: resSend.ok, success: resSend.ok, speditoViaSmtp: resSend.ok, destinatariCount: destinatari.length },
+      status: anySent ? 200 : 502,
+      payload: {
+        ok: anySent,
+        success: anySent,
+        speditoViaSmtp: anySent,
+        destinatariCount: destinatari.length,
+        ...(lastError && !anySent ? { error: lastError } : {}),
+      },
     };
   }
 
@@ -1895,6 +1911,80 @@ export async function handleServerlessEmailRoute(
     return {
       status: resSend.ok ? 200 : 502,
       payload: { ok: resSend.ok, success: resSend.ok, speditoViaSmtp: resSend.ok, count: destinatari.length },
+    };
+  }
+
+  // =========================================================================
+  // 17B. NUOVA COMUNICAZIONE IN BACHECA (BCC ai destinatari della sezione o a tutti)
+  // =========================================================================
+  if (p.endsWith('/notifica-bacheca')) {
+    const titolo = String(body?.titolo || body?.postTitolo || 'Nuova Comunicazione in Bacheca').trim().slice(0, 180);
+    const contenuto = String(body?.contenuto || body?.messaggio || '').trim().slice(0, 2500);
+    const categoria = String(body?.categoria || 'Comunicazione Generale').trim().slice(0, 80);
+    const priorita = String(body?.priorita || 'Ordinaria').trim().slice(0, 40);
+    const sezioneTargetNome = String(body?.sezioneTargetNome || 'Tutte le Sezioni Territoriali').trim().slice(0, 140);
+    const autore = String(body?.autore || 'Direzione').trim().slice(0, 120);
+    const richiedePresaVisione = Boolean(body?.richiedePresaVisione);
+    const destinatari = normalizeEmailList(body?.destinatariEmails || body?.destinatari, 350);
+
+    if (destinatari.length === 0) {
+      return { status: 200, payload: { ok: true, success: true, speditoViaSmtp: false, destinatariCount: 0 } };
+    }
+
+    const isUrgente = priorita.toLowerCase() === 'urgente';
+    const subject = `${isUrgente ? '[BACHECA URGENTE] ' : '[BACHECA CROCE ORO] '}${titolo}`;
+    const bodyHtml = `
+      <p style="margin-top:0;">Gentile Volontario/Dipendente,</p>
+      <p>&Egrave; stata pubblicata una nuova comunicazione nella <strong>Bacheca</strong> di Croce Oro Massa Carrara OdV:</p>
+      <div style="background:${isUrgente ? '#fef2f2' : '#f8fafc'};border-left:4px solid ${isUrgente ? '#dc2626' : '#e7b80b'};padding:14px 16px;border-radius:6px;margin:14px 0;">
+        <p style="margin:0 0 6px;font-size:15px;font-weight:bold;color:#1d1a60;">${escapeHtml(titolo)}</p>
+        <p style="margin:4px 0;font-size:12px;color:#475569;">
+          <strong>📂 Categoria:</strong> ${escapeHtml(categoria)} &bull;
+          <strong>⚡ Priorit&agrave;:</strong> <strong style="color:${isUrgente ? '#b91c1c' : '#1e293b'};">${escapeHtml(priorita)}</strong>
+        </p>
+        <p style="margin:4px 0;font-size:12px;color:#475569;">
+          <strong>📍 Destinatari:</strong> ${escapeHtml(sezioneTargetNome)} &bull;
+          <strong>👤 Pubblicata da:</strong> ${escapeHtml(autore)}
+        </p>
+        ${contenuto ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:13px;color:#1e293b;white-space:pre-wrap;">${escapeHtml(contenuto)}</div>` : ''}
+      </div>
+      ${
+        richiedePresaVisione
+          ? `<p style="background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:10px 12px;font-size:12.5px;color:#92400e;"><strong>✍️ Presa Visione Richiesta:</strong> accedi alla Bacheca in App per leggere la comunicazione e cliccare su <strong>&ldquo;Conferma Presa Visione&rdquo;</strong>.</p>`
+          : `<p style="font-size:13px;color:#475569;">Accedi all'App Croce Oro nella sezione <strong>Bacheca</strong> per leggere la comunicazione completa e gli eventuali allegati.</p>`
+      }
+    `;
+    const text =
+      `${subject}\n\n` +
+      `Categoria: ${categoria} | Priorità: ${priorita}\n` +
+      `Destinatari: ${sezioneTargetNome} | Pubblicata da: ${autore}\n\n` +
+      `${contenuto}\n\n` +
+      (richiedePresaVisione ? `PRESA VISIONE RICHIESTA: accedi all'App Croce Oro -> Bacheca per confermare la lettura.\n` : `Accedi all'App Croce Oro -> Bacheca per leggere la comunicazione completa.\n`) +
+      `Croce Oro Massa Carrara OdV`;
+    const html = wrapBrandedEmail(
+      titolo,
+      isUrgente ? 'BACHECA DI SEZIONE • AVVISO URGENTE' : 'BACHECA DI SEZIONE • NUOVA COMUNICAZIONE',
+      bodyHtml,
+      isUrgente ? '#991b1b' : '#1d1a60'
+    );
+
+    let anySent = false;
+    let lastError = '';
+    for (let i = 0; i < destinatari.length; i += 70) {
+      const batch = destinatari.slice(i, i + 70);
+      const resBatch = await sendMailWithFallback({ to: DEFAULT_FROM_ADDR, bcc: batch, subject, text, html });
+      if (resBatch.ok) anySent = true;
+      else if (resBatch.error) lastError = resBatch.error;
+    }
+    return {
+      status: anySent ? 200 : 502,
+      payload: {
+        ok: anySent,
+        success: anySent,
+        speditoViaSmtp: anySent,
+        destinatariCount: destinatari.length,
+        ...(lastError && !anySent ? { error: lastError } : {}),
+      },
     };
   }
 

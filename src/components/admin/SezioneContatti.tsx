@@ -29,7 +29,8 @@ import {
   Navigation,
   Map as MapIcon,
   Receipt,
-  Link2
+  Link2,
+  HeartHandshake
 } from 'lucide-react';
 import { ContattoEsterno, TipoContattoEsterno, IndirizzoCollezionato, NotaDiDebito, RicevutaContabile } from '../../types/adminTypes';
 import { inviaNotificaModificaAdmin } from '../../utils/notificaModificaAdmin';
@@ -123,7 +124,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
   const canShowSubtab = (id: string) => !allowedSubtabs || allowedSubtabs.includes(id);
 
   useEffect(() => {
-    const ordine = ['fornitore', 'officina', 'cliente_ente', 'donatore', 'indirizzi_collezionati'] as const;
+    const ordine = ['fornitore', 'officina', 'cliente_ente', 'donatore', 'ente_collaborazione', 'indirizzi_collezionati'] as const;
     if (filtroTipo === 'tutti') {
       if (allowedSubtabs && ordine.some((t) => !allowedSubtabs.includes(t))) {
         const prima = ordine.find((t) => allowedSubtabs.includes(t));
@@ -523,13 +524,17 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
     officina: tuttiContatti.filter((c) => c.tipo === 'officina').length,
     cliente_ente: tuttiContatti.filter((c) => c.tipo === 'cliente_ente').length,
     donatore: tuttiContatti.filter((c) => c.tipo === 'donatore').length,
+    ente_collaborazione: tuttiContatti.filter((c) => c.tipo === 'ente_collaborazione').length,
     indirizzi_collezionati: indirizziCollezionati.length
   };
 
   // Apertura modale nuovo contatto
   const apriNuovoContatto = (prefillTipo?: TipoContattoEsterno) => {
+    const tipoIniziale: TipoContattoEsterno =
+      prefillTipo ||
+      (filtroTipo !== 'tutti' && filtroTipo !== 'indirizzi_collezionati' ? filtroTipo : 'fornitore');
     setContattoInModifica(null);
-    setFormTipo(prefillTipo || 'fornitore');
+    setFormTipo(tipoIniziale);
     setFormRagioneSociale('');
     setFormReferente('');
     setFormPivaCf('');
@@ -860,6 +865,12 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
             <Heart className="w-3 h-3 text-red-400 fill-red-400" /> Donatore da Intervento
           </span>
         );
+      case 'ente_collaborazione':
+        return (
+          <span className="px-2 py-0.5 rounded-md bg-teal-500/20 text-teal-300 border border-teal-500/40 font-mono text-[10px] font-black uppercase flex items-center gap-1">
+            <HeartHandshake className="w-3 h-3 text-teal-300" /> Ente di Collaborazione
+          </span>
+        );
       default:
         return (
           <span className="px-2 py-0.5 rounded-md bg-slate-700 text-slate-300 text-[10px] font-mono font-bold">
@@ -890,7 +901,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
               {titoloDbContatti}
             </h2>
             <p className="text-xs text-slate-300 leading-snug">
-              Anagrafiche complete fornitori DPI e ricambi, officine manutenzioni, destinatari note di debito e ricevute di donazioni (con elenco documenti emessi e servizi collegati) e indirizzi collezionati con mappa GPS.
+              Anagrafiche complete fornitori DPI e ricambi, officine manutenzioni, clienti/enti debitori, donatori, enti di collaborazione (datori di lavoro / soggetti giuridici esterni) e indirizzi collezionati con mappa GPS.
             </p>
           </div>
         </div>
@@ -969,7 +980,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
         <div className="flex flex-col gap-3">
           {/* Tabs Filtro Tipologia (a capo automatico per mostrare sempre tutte le sottosezioni) */}
           <div className="flex flex-wrap items-center gap-2 w-full">
-            {(!allowedSubtabs || ['fornitore', 'officina', 'cliente_ente', 'donatore', 'indirizzi_collezionati'].every((id) => allowedSubtabs.includes(id))) && (
+            {(!allowedSubtabs || ['fornitore', 'officina', 'cliente_ente', 'donatore', 'ente_collaborazione', 'indirizzi_collezionati'].every((id) => allowedSubtabs.includes(id))) && (
             <button
               type="button"
               onClick={() => setFiltroTipo('tutti')}
@@ -1045,6 +1056,22 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
               <Heart className="w-3.5 h-3.5 text-red-400" />
               <span>{getTitoloSottosezione('contatti', 'donatore', 'Donatori Interventi', nomiSubCustom)}</span>
               <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono">{conteggi.donatore}</span>
+            </button>
+            )}
+
+            {canShowSubtab('ente_collaborazione') && (
+            <button
+              type="button"
+              onClick={() => setFiltroTipo('ente_collaborazione')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
+                filtroTipo === 'ente_collaborazione'
+                  ? 'bg-teal-600 text-white shadow-md ring-1 ring-teal-300/60'
+                  : 'bg-slate-950 text-teal-200 hover:text-white border border-teal-500/40'
+              }`}
+            >
+              <HeartHandshake className="w-3.5 h-3.5 text-teal-300" />
+              <span>{getTitoloSottosezione('contatti', 'ente_collaborazione', 'Enti di Collaborazione', nomiSubCustom)}</span>
+              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono">{conteggi.ente_collaborazione}</span>
             </button>
             )}
 
@@ -1538,7 +1565,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                     {contattoInModifica ? `Modifica Anagrafica: ${contattoInModifica.ragioneSociale}` : 'Nuova Anagrafica Contatto'}
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    Fornitori, Officine manutenzione, Enti debitori e Donatori da intervento
+                    Fornitori, Officine manutenzione, Enti debitori, Donatori ed Enti di Collaborazione
                   </p>
                 </div>
               </div>
@@ -1557,7 +1584,7 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                 <label className="block text-[11px] font-bold text-indigo-300 uppercase">
                   Tipologia di Anagrafica *
                 </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -1621,21 +1648,52 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                     <Heart className="w-4 h-4 text-red-400" />
                     <span>Donatore</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormTipo('ente_collaborazione');
+                      setFormHaDonazione(false);
+                    }}
+                    className={`p-2 rounded-xl text-center font-bold text-xs flex flex-col items-center gap-1 border transition-all cursor-pointer col-span-2 sm:col-span-1 ${
+                      formTipo === 'ente_collaborazione'
+                        ? 'bg-teal-600 text-white border-teal-400 shadow'
+                        : 'bg-slate-900 text-slate-400 hover:text-white border-slate-800'
+                    }`}
+                  >
+                    <HeartHandshake className="w-4 h-4 text-teal-300" />
+                    <span>Ente Collab.</span>
+                  </button>
                 </div>
+                {formTipo === 'ente_collaborazione' && (
+                  <p className="text-[10.5px] text-teal-300 bg-teal-950/50 border border-teal-500/30 rounded-xl px-2.5 py-1.5 leading-snug">
+                    Gli <strong>Enti di Collaborazione</strong> sono soggetti giuridici / enti partner richiamabili direttamente nella sottosezione <em>Personale Dipendente</em> per indicare di quale ente è dipendente una persona esterna all&apos;associazione.
+                  </p>
+                )}
               </div>
 
               {/* Dati Generali */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-slate-400 font-bold mb-1">
-                    {formTipo === 'donatore' ? 'Nome & Cognome Donatore *' : 'Ragione Sociale / Denominazione *'}
+                    {formTipo === 'donatore'
+                      ? 'Nome & Cognome Donatore *'
+                      : formTipo === 'ente_collaborazione'
+                      ? 'Denominazione Soggetto Giuridico / Ente di Collaborazione *'
+                      : 'Ragione Sociale / Denominazione *'}
                   </label>
                   <input
                     type="text"
                     required
                     value={formRagioneSociale}
                     onChange={(e) => setFormRagioneSociale(e.target.value)}
-                    placeholder={formTipo === 'donatore' ? 'Es. Mario Rossi' : 'Es. Officina Meccanica Autorizzata Srl'}
+                    placeholder={
+                      formTipo === 'donatore'
+                        ? 'Es. Mario Rossi'
+                        : formTipo === 'ente_collaborazione'
+                        ? 'Es. Cooperativa Sociale / Associazione / Azienda Partner Srl'
+                        : 'Es. Officina Meccanica Autorizzata Srl'
+                    }
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
                   />
                 </div>
@@ -1652,10 +1710,12 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">Partita IVA / Codice Fiscale *</label>
+                  <label className="block text-slate-400 font-bold mb-1">
+                    Partita IVA / Codice Fiscale {formTipo === 'ente_collaborazione' ? '' : '*'}
+                  </label>
                   <input
                     type="text"
-                    required
+                    required={formTipo !== 'ente_collaborazione'}
                     value={formPivaCf}
                     onChange={(e) => setFormPivaCf(e.target.value.toUpperCase())}
                     placeholder="11 cifre P.IVA o 16 caratteri CF"
@@ -1672,10 +1732,12 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div className="sm:col-span-2">
-                    <label className="block text-slate-400 mb-0.5 text-[11px]">Via / Piazza e Civico *</label>
+                    <label className="block text-slate-400 mb-0.5 text-[11px]">
+                      Via / Piazza e Civico {formTipo === 'ente_collaborazione' ? '' : '*'}
+                    </label>
                     <input
                       type="text"
-                      required
+                      required={formTipo !== 'ente_collaborazione'}
                       value={formIndirizzo}
                       onChange={(e) => setFormIndirizzo(e.target.value)}
                       placeholder="Es. Via Dorsale 42"
@@ -1684,10 +1746,12 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-slate-400 mb-0.5 text-[11px]">Comune *</label>
+                    <label className="block text-slate-400 mb-0.5 text-[11px]">
+                      Comune {formTipo === 'ente_collaborazione' ? '' : '*'}
+                    </label>
                     <input
                       type="text"
-                      required
+                      required={formTipo !== 'ente_collaborazione'}
                       value={formCitta}
                       onChange={(e) => setFormCitta(e.target.value)}
                       className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white"
@@ -1697,10 +1761,12 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div>
-                    <label className="block text-slate-400 mb-0.5 text-[11px]">CAP *</label>
+                    <label className="block text-slate-400 mb-0.5 text-[11px]">
+                      CAP {formTipo === 'ente_collaborazione' ? '' : '*'}
+                    </label>
                     <input
                       type="text"
-                      required
+                      required={formTipo !== 'ente_collaborazione'}
                       maxLength={5}
                       value={formCap}
                       onChange={(e) => setFormCap(e.target.value)}
@@ -1708,10 +1774,12 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-400 mb-0.5 text-[11px]">Provincia *</label>
+                    <label className="block text-slate-400 mb-0.5 text-[11px]">
+                      Provincia {formTipo === 'ente_collaborazione' ? '' : '*'}
+                    </label>
                     <input
                       type="text"
-                      required
+                      required={formTipo !== 'ente_collaborazione'}
                       maxLength={2}
                       value={formProvincia}
                       onChange={(e) => setFormProvincia(e.target.value.toUpperCase())}
@@ -1719,10 +1787,12 @@ export const SezioneContatti: React.FC<SezioneContattiProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-400 mb-0.5 text-[11px]">Telefono *</label>
+                    <label className="block text-slate-400 mb-0.5 text-[11px]">
+                      Telefono {formTipo === 'ente_collaborazione' ? '' : '*'}
+                    </label>
                     <input
                       type="tel"
-                      required
+                      required={formTipo !== 'ente_collaborazione'}
                       value={formTelefono}
                       onChange={(e) => setFormTelefono(e.target.value)}
                       placeholder="0585..."

@@ -47,7 +47,9 @@ import {
   PlusCircle,
   RefreshCw,
   Save,
-  Copy
+  Copy,
+  Briefcase,
+  HeartHandshake
 } from 'lucide-react';
 import { CroceOroLogo } from './CroceOroLogo';
 import { SignaturePad } from './SignaturePad';
@@ -143,7 +145,8 @@ import {
   TimbraturaVolontario,
   ArticoloVestiarioMagazzino,
   MovimentoMagazzino,
-  ChiaveVestiarioAccount
+  ChiaveVestiarioAccount,
+  ContattoEsterno
 } from '../types/adminTypes';
 import {
   isTimbraturaAttualmentePresente,
@@ -218,9 +221,14 @@ export interface Volontario {
   sottosezioniAbilitate?: Record<string, string[]>; // Sottosezioni specifiche abilitate per ciascun database (se assente: tutte)
   pulsantiStrumentiAbilitati?: PulsanteStrumentiId[]; // Pulsanti barra strumenti riservati ad Admin/Presidente delegati a questo account (Database, Web PC, 10 GB, Rinomina DB, Rinomina SUB)
   sediTurniAbilitate?: string[]; // Sedi/sezioni autorizzate per visualizzare il tabellone turni (modificabile da centrale)
-  sezioneAppartenenzaId?: string; // Sezione territoriale di appartenenza dell'associazione
-  sezioneAppartenenzaNome?: string; // Nome della sezione territoriale di appartenenza
-  isDipendente?: boolean; // True se dipendente associativo (può essere nascosto ai volontari nel calendario turni)
+  sezioneAppartenenzaId?: string; // Sezione territoriale di appartenenza primaria dell'associazione
+  sezioneAppartenenzaNome?: string; // Nome della sezione territoriale di appartenenza primaria
+  sezioniAppartenenzaIds?: string[]; // Una o più sezioni territoriali assegnate (usato in particolare per il personale dipendente)
+  sezioniAppartenenzaNomi?: string[]; // Nomi delle sezioni territoriali assegnate
+  isDipendente?: boolean; // True se personale dipendente dell'associazione (esente da tessera associativa)
+  datoreLavoroTipo?: 'associazione' | 'ente_esterno'; // Per personale dipendente: dipendente associazione o di altro soggetto giuridico
+  datoreLavoroEnteId?: string; // ID dell'Ente di Collaborazione collegato (da Contatti)
+  datoreLavoroEnteNome?: string; // Denominazione editabile del soggetto giuridico / datore di lavoro
 }
 
 export interface DatabaseVolontariModalInitialAction {
@@ -228,6 +236,7 @@ export interface DatabaseVolontariModalInitialAction {
   volontario?: Volontario;
   tab?: 'anagrafica' | 'tesseramento' | 'documenti' | 'vestiario' | 'domanda_iscrizione';
   directOnly?: boolean;
+  isDipendente?: boolean;
 }
 
 interface DatabaseVolontariModalProps {
@@ -245,6 +254,7 @@ interface DatabaseVolontariModalProps {
   onAggiornaMagazzinoVestiario?: (nuovi: ArticoloVestiarioMagazzino[]) => void;
   movimentiMagazzino?: MovimentoMagazzino[];
   onAggiornaMovimentiMagazzino?: (nuovi: MovimentoMagazzino[]) => void;
+  contatti?: ContattoEsterno[];
   initialAction?: DatabaseVolontariModalInitialAction | null;
 }
 
@@ -263,6 +273,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   onAggiornaMagazzinoVestiario,
   movimentiMagazzino = [],
   onAggiornaMovimentiMagazzino,
+  contatti = [],
   initialAction = null
 }) => {
   const [adminSbloccato, setAdminSbloccato] = useState(false);
@@ -401,6 +412,17 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   const [formApprovato, setFormApprovato] = useState(true);
   const [formFirmaBase64, setFormFirmaBase64] = useState<string | null>(null);
   const [formSezioneAppartenenzaId, setFormSezioneAppartenenzaId] = useState<string>('sede-massa-ronchi');
+  const [formSezioniAppartenenzaIds, setFormSezioniAppartenenzaIds] = useState<string[]>(['sede-massa-ronchi']);
+  const [formIsDipendente, setFormIsDipendente] = useState<boolean>(false);
+  const [formDatoreLavoroTipo, setFormDatoreLavoroTipo] = useState<'associazione' | 'ente_esterno'>('associazione');
+  const [formDatoreLavoroEnteId, setFormDatoreLavoroEnteId] = useState<string>('');
+  const [formDatoreLavoroEnteNome, setFormDatoreLavoroEnteNome] = useState<string>('');
+  const [dropdownEntiCollabAperto, setDropdownEntiCollabAperto] = useState<boolean>(false);
+
+  const entiCollaborazioneDisponibili = React.useMemo(
+    () => (contatti || []).filter((c) => c.tipo === 'ente_collaborazione'),
+    [contatti]
+  );
 
   // Tesseramento & Quote Sociali
   const [formNumeroTessera, setFormNumeroTessera] = useState('');
@@ -1521,6 +1543,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     setFormFirmaBase64(null);
     setFormMacroCategorie(['centrale']);
     setFormSezioneAppartenenzaId('sede-massa-ronchi');
+    setFormSezioniAppartenenzaIds(['sede-massa-ronchi']);
+    setFormIsDipendente(false);
     setFormVestiario(creaDotazioneVuota());
     setCauzioneDrafts({});
     setRiconsegnaAperta(false);
@@ -1545,7 +1569,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     }
     if (!initialAction) return;
     if (initialAction.mode === 'nuovo') {
-      apriAggiungiVolontario();
+      apriAggiungiVolontario(Boolean(initialAction.isDipendente));
       if (initialAction.tab) {
         setTabModaleEdit(initialAction.tab);
       }
@@ -2014,8 +2038,13 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     setSelectedMansioniNomiModal([]);
   };
 
-  const apriAggiungiVolontario = () => {
+  const apriAggiungiVolontario = (isDipendenteDefault = false) => {
     setVolontarioInModifica(null);
+    setFormIsDipendente(isDipendenteDefault);
+    setFormDatoreLavoroTipo('associazione');
+    setFormDatoreLavoroEnteId('');
+    setFormDatoreLavoroEnteNome('');
+    setDropdownEntiCollabAperto(false);
     setFormNome('');
     setFormCognome('');
     setFormCodiceFiscale('');
@@ -2038,7 +2067,11 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     setFormProvinciaNascita('MS');
     setFeedbackCF(null);
 
-    setFormMatricola(`VOL-${Math.floor(100 + Math.random() * 900)}`);
+    setFormMatricola(
+      isDipendenteDefault
+        ? `DIP-${Math.floor(100 + Math.random() * 900)}`
+        : `VOL-${Math.floor(100 + Math.random() * 900)}`
+    );
     setFormQualifica('Autista');
     setFormCaricaDirettivo('Nessuna');
     setFormTelefono('');
@@ -2049,23 +2082,24 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     setFormFirmaBase64(null);
     setFormFotoBase64(null);
     setFormSezioneAppartenenzaId('sede-massa-ronchi');
+    setFormSezioniAppartenenzaIds(['sede-massa-ronchi']);
 
-    // Tesseramento & Quote: calcolo del progressivo (+1 dall'ultima emessa)
+    // Tesseramento & Quote: calcolo del progressivo (+1 dall'ultima emessa) — non applicato al personale dipendente
     const annoCorrente = getCurrentYearItaly();
     const infoTessVol = calcolaProssimoNumeroTessera(volontari, false);
-    setFormNumeroTessera(infoTessVol.prossimoNumeroTessera);
+    setFormNumeroTessera(isDipendenteDefault ? '' : infoTessVol.prossimoNumeroTessera);
     setFormForzaNumeroTessera(false);
-    setFormDataPrimaIscrizione(formatISODateItaly());
-    setFormTesseraRinnovata(true);
-    setFormDataRinnovoTessera(formatISODateItaly());
+    setFormDataPrimaIscrizione(isDipendenteDefault ? '' : formatISODateItaly());
+    setFormTesseraRinnovata(!isDipendenteDefault);
+    setFormDataRinnovoTessera(isDipendenteDefault ? '' : formatISODateItaly());
     const proxNum = calcolaProssimoNumeroRicevuta(volontari, annoCorrente);
-    setFormNumeroRicevuta(proxNum);
-    setFormNumeroRicevutaFormattato(formattaNumeroRicevuta(proxNum, annoCorrente));
-    setFormQuotaVersata(QUOTA_TESSERA_VOLONTARIO);
+    setFormNumeroRicevuta(isDipendenteDefault ? undefined : proxNum);
+    setFormNumeroRicevutaFormattato(isDipendenteDefault ? '' : formattaNumeroRicevuta(proxNum, annoCorrente));
+    setFormQuotaVersata(isDipendenteDefault ? 0 : QUOTA_TESSERA_VOLONTARIO);
     setFormTimbroCartaceoEseguito(false);
     setFormNoteTesseramento('');
-    setFormEsenteQuota(false);
-    setFormMotivoEsenzioneQuota('Benemerito');
+    setFormEsenteQuota(isDipendenteDefault);
+    setFormMotivoEsenzioneQuota(isDipendenteDefault ? ('Personale Dipendente' as any) : 'Benemerito');
     setFormMacroCategorie([]);
 
     setFormDocTipo('Carta d\'Identità');
@@ -2205,8 +2239,25 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     setRiconsegnaRimborsoStr('0');
     setRiconsegnaNote('');
 
+    const isDip = Boolean(volontario.isDipendente);
+    setFormIsDipendente(isDip);
+    const hasEnteEsterno =
+      volontario.datoreLavoroTipo === 'ente_esterno' ||
+      Boolean(volontario.datoreLavoroEnteId || volontario.datoreLavoroEnteNome?.trim());
+    setFormDatoreLavoroTipo(isDip && hasEnteEsterno ? 'ente_esterno' : 'associazione');
+    setFormDatoreLavoroEnteId(volontario.datoreLavoroEnteId || '');
+    setFormDatoreLavoroEnteNome(volontario.datoreLavoroEnteNome || '');
+    setDropdownEntiCollabAperto(false);
     setFormMacroCategorie(volontario.macroCategorieAbilitate || (volontario.profiloCentrale ? ['centrale'] : []));
-    setFormSezioneAppartenenzaId(volontario.sezioneAppartenenzaId || 'sede-massa-ronchi');
+    const sezPrimaria = volontario.sezioneAppartenenzaId || 'sede-massa-ronchi';
+    setFormSezioneAppartenenzaId(sezPrimaria);
+    const sezioniMultipleInit =
+      Array.isArray(volontario.sezioniAppartenenzaIds) && volontario.sezioniAppartenenzaIds.length > 0
+        ? volontario.sezioniAppartenenzaIds
+        : isDip && Array.isArray(volontario.sediTurniAbilitate) && volontario.sediTurniAbilitate.length > 0
+        ? volontario.sediTurniAbilitate
+        : [sezPrimaria];
+    setFormSezioniAppartenenzaIds(Array.from(new Set(sezioniMultipleInit)));
     setFormDomandaIscrizioneDati(volontario.domandaIscrizioneDati);
     setFormDomandaIscrizioneFirmata(volontario.domandaIscrizioneFirmata);
     setTabModaleEdit('anagrafica');
@@ -2330,7 +2381,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     const isOttNovDic = haIscrizioneOttNovDicAnnoPrecedente(formDataPrimaIscrizione, annoCorrente);
 
     let tesseramentoFinale: DatiTesseramento | undefined = undefined;
-    if (formNumeroTessera.trim() || formDataPrimaIscrizione || formTesseraRinnovata || volontarioInModifica?.tesseramento) {
+    if (!formIsDipendente && (formNumeroTessera.trim() || formDataPrimaIscrizione || formTesseraRinnovata || volontarioInModifica?.tesseramento)) {
       const numProg = formTesseraRinnovata
         ? (formNumeroRicevuta || volontarioInModifica?.tesseramento?.numeroRicevuta || calcolaProssimoNumeroRicevuta(volontari, annoCorrente))
         : undefined;
@@ -2352,15 +2403,6 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       const indirizzoCompleto = indComp
         ? `${indComp}, ${capComp ? capComp + ' ' : ''}${comComp}${provComp ? ' (' + provComp + ')' : ''}`
         : (formIndirizzoResidenza.trim() || undefined);
-
-      const dettaglioResidenzaSalvato: DatiResidenzaMultiCampo | undefined = indComp ? {
-        indirizzo: indComp,
-        comune: comComp,
-        cap: capComp,
-        provincia: provComp,
-        lat: formResidenza.lat,
-        lng: formResidenza.lng
-      } : undefined;
 
       const ricevutaAttuale: RicevutaTesseramento | undefined = formTesseraRinnovata && numProg ? {
         id: `ric-${volontarioInModifica?.id || Date.now()}-${annoCorrente}`,
@@ -2404,6 +2446,22 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       };
     }
 
+    const sezioniFinaliIds = formIsDipendente
+      ? Array.from(
+          new Set(
+            (formSezioniAppartenenzaIds.length > 0
+              ? formSezioniAppartenenzaIds
+              : [formSezioneAppartenenzaId || 'sede-massa-ronchi']
+            ).filter(Boolean)
+          )
+        )
+      : [formSezioneAppartenenzaId || 'sede-massa-ronchi'];
+    const sezionePrimariaId = sezioniFinaliIds[0] || 'sede-massa-ronchi';
+    const sezioniFinaliNomi = sezioniFinaliIds.map(
+      (id) => SEDI_TURNI_DISPONIBILI.find((s) => s.id === id)?.nome || 'Sede Associativa'
+    );
+    const sezionePrimariaNome = sezioniFinaliNomi[0] || 'Sede Associativa';
+
     const indComp = formResidenza.indirizzo.trim();
     const comComp = formResidenza.comune.trim();
     const capComp = formResidenza.cap.trim();
@@ -2442,7 +2500,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
               mansione: formQualifica,
               mansioni: formMansioni.length > 0 ? formMansioni : [formQualifica],
               caricaConsiglioDirettivo: formCaricaDirettivo !== 'Nessuna' ? formCaricaDirettivo : undefined,
-              tesseramento: tesseramentoFinale,
+              tesseramento: formIsDipendente ? undefined : tesseramentoFinale,
               telefono: formTelefono.trim(),
               email: emailPulita,
               pin: formPIN,
@@ -2455,26 +2513,49 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
               vestiario: vestiarioAggiornato,
               domandaIscrizioneDati: formDomandaIscrizioneDati ?? v.domandaIscrizioneDati,
               domandaIscrizioneFirmata: formDomandaIscrizioneFirmata,
-              esenteQuotaAssociativa: formEsenteQuota,
-              motivoEsenzioneQuota: formEsenteQuota ? formMotivoEsenzioneQuota : undefined,
+              isDipendente: formIsDipendente,
+              datoreLavoroTipo: formIsDipendente ? formDatoreLavoroTipo : undefined,
+              datoreLavoroEnteId:
+                formIsDipendente && formDatoreLavoroTipo === 'ente_esterno'
+                  ? (entiCollaborazioneDisponibili.find(
+                      (ec) =>
+                        ec.id === formDatoreLavoroEnteId ||
+                        ec.ragioneSociale.trim().toLowerCase() === formDatoreLavoroEnteNome.trim().toLowerCase()
+                    )?.id || formDatoreLavoroEnteId || undefined)
+                  : undefined,
+              datoreLavoroEnteNome:
+                formIsDipendente && formDatoreLavoroTipo === 'ente_esterno'
+                  ? (formDatoreLavoroEnteNome.trim() || undefined)
+                  : undefined,
+              esenteQuotaAssociativa: formIsDipendente ? true : formEsenteQuota,
+              motivoEsenzioneQuota: formIsDipendente
+                ? 'Personale Dipendente'
+                : (formEsenteQuota ? formMotivoEsenzioneQuota : undefined),
               macroCategorieAbilitate: formMacroCategorie,
-              sezioneAppartenenzaId: formSezioneAppartenenzaId,
-              sezioneAppartenenzaNome: SEDI_TURNI_DISPONIBILI.find(s => s.id === formSezioneAppartenenzaId)?.nome || 'Sede Associativa',
-              sediTurniAbilitate: (v.sediTurniAbilitate && v.sediTurniAbilitate.length > 0)
-                ? (v.sediTurniAbilitate.includes(formSezioneAppartenenzaId) ? v.sediTurniAbilitate : [...v.sediTurniAbilitate, formSezioneAppartenenzaId])
-                : [formSezioneAppartenenzaId]
+              sezioneAppartenenzaId: sezionePrimariaId,
+              sezioneAppartenenzaNome: sezionePrimariaNome,
+              sezioniAppartenenzaIds: sezioniFinaliIds,
+              sezioniAppartenenzaNomi: sezioniFinaliNomi,
+              sediTurniAbilitate: formIsDipendente
+                ? sezioniFinaliIds
+                : ((v.sediTurniAbilitate && v.sediTurniAbilitate.length > 0)
+                  ? (v.sediTurniAbilitate.includes(sezionePrimariaId) ? v.sediTurniAbilitate : [...v.sediTurniAbilitate, sezionePrimariaId])
+                  : [sezionePrimariaId])
             }
           : v
       );
       onAggiornaVolontari(aggiornati);
-      onNotificaRadio(`CENTRALE: Profilo, tesseramento, documenti e vestiario aggiornati per ${formNome} ${formCognome}`, 'centrale');
+      onNotificaRadio(
+        `CENTRALE: Profilo${formIsDipendente ? ' dipendente' : ', tesseramento'}, documenti e vestiario aggiornati per ${formNome} ${formCognome}`,
+        'centrale'
+      );
       if (!canDeleteEffettivo) {
         inviaNotificaModificaAdmin({
           operatoreNome: operatoreCorrente || 'Operatore Delegato',
           operatoreRuolo: 'Accesso Delegato',
           macroCategoria: 'Database Volontari',
-          azione: 'Modifica Scheda Volontario',
-          dettaglio: `Aggiornato profilo di ${formNome.trim()} ${formCognome.trim()} (${formQualifica}). Sezione: ${SEDI_TURNI_DISPONIBILI.find(s => s.id === formSezioneAppartenenzaId)?.nome || formSezioneAppartenenzaId}. Macro categorie abilitate: [${formMacroCategorie.join(', ') || 'Nessuna'}].`,
+          azione: formIsDipendente ? 'Modifica Scheda Dipendente' : 'Modifica Scheda Volontario',
+          dettaglio: `Aggiornato profilo di ${formNome.trim()} ${formCognome.trim()} (${formQualifica}). Sezioni: ${sezioniFinaliNomi.join(', ')}. Macro categorie abilitate: [${formMacroCategorie.join(', ') || 'Nessuna'}].`,
           elementoNome: `${formNome.trim()} ${formCognome.trim()}`
         });
       }
@@ -2486,9 +2567,13 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       const resetTokenGenerato = generaTokenResetPinSicuro();
       const dataOra = formatDateTimeItaly();
 
-      // Nuovo volontario o operatore
+      // Nuovo volontario, dipendente o operatore
       const nuovo: Volontario = {
-        id: formProfiloCentrale ? `op-centrale-${Date.now()}` : `vol-${Date.now()}`,
+        id: formProfiloCentrale
+          ? `op-centrale-${Date.now()}`
+          : formIsDipendente
+          ? `dip-${Date.now()}`
+          : `vol-${Date.now()}`,
         nome: formNome.trim(),
         cognome: formCognome.trim(),
         codiceFiscale: cfPulito || undefined,
@@ -2498,12 +2583,14 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
         sesso: formSesso,
         comuneNascita: formComuneNascita.trim() || undefined,
         provinciaNascita: formProvinciaNascita.trim().toUpperCase() || undefined,
-        matricola: formMatricola.trim() || calcolaProssimaMatricola(formProfiloCentrale),
+        matricola:
+          formMatricola.trim() ||
+          (formIsDipendente ? `DIP-${Math.floor(100 + Math.random() * 900)}` : calcolaProssimaMatricola(formProfiloCentrale)),
         qualifica: formQualifica,
         mansione: formQualifica,
         mansioni: formMansioni.length > 0 ? formMansioni : [formQualifica],
         caricaConsiglioDirettivo: formCaricaDirettivo !== 'Nessuna' ? formCaricaDirettivo : undefined,
-        tesseramento: tesseramentoFinale,
+        tesseramento: formIsDipendente ? undefined : tesseramentoFinale,
         telefono: formTelefono.trim(),
         email: emailPulita,
         pin: pinProvvisorio,
@@ -2523,22 +2610,43 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
         vestiario: vestiarioAggiornato,
         domandaIscrizioneDati: formDomandaIscrizioneDati,
         domandaIscrizioneFirmata: formDomandaIscrizioneFirmata,
-        esenteQuotaAssociativa: formEsenteQuota,
-        motivoEsenzioneQuota: formEsenteQuota ? formMotivoEsenzioneQuota : undefined,
+        isDipendente: formIsDipendente,
+        datoreLavoroTipo: formIsDipendente ? formDatoreLavoroTipo : undefined,
+        datoreLavoroEnteId:
+          formIsDipendente && formDatoreLavoroTipo === 'ente_esterno'
+            ? (entiCollaborazioneDisponibili.find(
+                (ec) =>
+                  ec.id === formDatoreLavoroEnteId ||
+                  ec.ragioneSociale.trim().toLowerCase() === formDatoreLavoroEnteNome.trim().toLowerCase()
+              )?.id || formDatoreLavoroEnteId || undefined)
+            : undefined,
+        datoreLavoroEnteNome:
+          formIsDipendente && formDatoreLavoroTipo === 'ente_esterno'
+            ? (formDatoreLavoroEnteNome.trim() || undefined)
+            : undefined,
+        esenteQuotaAssociativa: formIsDipendente ? true : formEsenteQuota,
+        motivoEsenzioneQuota: formIsDipendente
+          ? 'Personale Dipendente'
+          : (formEsenteQuota ? formMotivoEsenzioneQuota : undefined),
         macroCategorieAbilitate: formMacroCategorie,
-        sezioneAppartenenzaId: formSezioneAppartenenzaId,
-        sezioneAppartenenzaNome: SEDI_TURNI_DISPONIBILI.find(s => s.id === formSezioneAppartenenzaId)?.nome || 'Sede Associativa',
-        sediTurniAbilitate: [formSezioneAppartenenzaId]
+        sezioneAppartenenzaId: sezionePrimariaId,
+        sezioneAppartenenzaNome: sezionePrimariaNome,
+        sezioniAppartenenzaIds: sezioniFinaliIds,
+        sezioniAppartenenzaNomi: sezioniFinaliNomi,
+        sediTurniAbilitate: sezioniFinaliIds
       };
       onAggiornaVolontari([nuovo, ...volontari]);
-      onNotificaRadio(`CENTRALE: Inserito nuovo ${nuovo.profiloCentrale ? 'Operatore Centrale' : 'volontario'} ${nuovo.nome} ${nuovo.cognome} con PIN provvisorio assegnato`, 'centrale');
+      onNotificaRadio(
+        `CENTRALE: Inserito nuovo ${nuovo.isDipendente ? 'dipendente' : nuovo.profiloCentrale ? 'Operatore Centrale' : 'volontario'} ${nuovo.nome} ${nuovo.cognome} con PIN provvisorio assegnato`,
+        'centrale'
+      );
       if (!canDeleteEffettivo) {
         inviaNotificaModificaAdmin({
           operatoreNome: operatoreCorrente || 'Operatore Delegato',
           operatoreRuolo: 'Accesso Delegato',
           macroCategoria: 'Database Volontari',
-          azione: 'Nuovo Inserimento Volontario',
-          dettaglio: `Registrato nuovo profilo per ${formNome.trim()} ${formCognome.trim()} (${formQualifica}). Macro categorie abilitate: [${formMacroCategorie.join(', ') || 'Nessuna'}].`,
+          azione: formIsDipendente ? 'Nuovo Inserimento Dipendente' : 'Nuovo Inserimento Volontario',
+          dettaglio: `Registrato nuovo profilo per ${formNome.trim()} ${formCognome.trim()} (${formQualifica}). Sezioni: ${sezioniFinaliNomi.join(', ')}. Macro categorie abilitate: [${formMacroCategorie.join(', ') || 'Nessuna'}].`,
           elementoNome: `${formNome.trim()} ${formCognome.trim()}`
         });
       }
@@ -2808,7 +2916,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
               <span className="sm:hidden">Web PC</span>
             </button>
             <button
-              onClick={apriAggiungiVolontario}
+              onClick={() => apriAggiungiVolontario()}
               className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer border-2 border-amber-700"
               style={{ backgroundColor: '#f59e0b', color: '#020617', borderColor: '#b45309' }}
             >
@@ -5248,15 +5356,24 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                   )}
                 </div>
                 <div>
-                  <h4 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                  <h4 className="text-sm sm:text-base font-bold text-white flex items-center gap-2 flex-wrap">
                     <span>
                       {volontarioInModifica
                         ? `Modifica Profilo: ${volontarioInModifica.nome} ${volontarioInModifica.cognome}`
+                        : formIsDipendente
+                        ? 'Nuovo Personale Dipendente nel Database'
                         : 'Nuovo Account nel Database'}
                     </span>
+                    {formIsDipendente && (
+                      <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/50 text-cyan-300 text-[10px] font-black uppercase">
+                        Dipendente
+                      </span>
+                    )}
                   </h4>
                   <p className="text-xs text-slate-400">
-                    Gestione anagrafica, credenziali, documenti, patente e vestiario DPI
+                    {formIsDipendente
+                      ? 'Anagrafica dipendente, sezioni territoriali, credenziali, documenti, patente, corsi e vestiario DPI'
+                      : 'Gestione anagrafica, credenziali, documenti, patente e vestiario DPI'}
                   </p>
                 </div>
               </div>
@@ -5739,95 +5856,381 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Sezione Territoriale di Appartenenza dell'Associazione (Obbligatoria) */}
-                  <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-1.5">
-                    <label className="block text-[11px] font-bold text-amber-300 flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
-                        <Building2 className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Sezione Territoriale di Appartenenza * (Obbligatoria)</span>
-                      </span>
-                      <span className="text-[10px] text-slate-400">
-                        Assegnazione account a sede dell'associazione
-                      </span>
-                    </label>
-                    <select
-                      value={formSezioneAppartenenzaId}
-                      onChange={(e) => setFormSezioneAppartenenzaId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-amber-500/40 text-amber-300 font-bold text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
-                    >
-                      {SEDI_TURNI_DISPONIBILI.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.icona} {s.nome} [{s.codice}]
-                        </option>
-                      ))}
-                    </select>
+                  {/* Tipologia Personale: Volontario / Socio oppure Personale Dipendente */}
+                  <div className="p-3 rounded-2xl bg-cyan-950/30 border border-cyan-500/30 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
+                        <Briefcase className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>Inquadramento Personale</span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormIsDipendente(false);
+                            setFormSezioniAppartenenzaIds([formSezioneAppartenenzaId || 'sede-massa-ronchi']);
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                            !formIsDipendente
+                              ? 'bg-blue-600 text-white border-blue-400 shadow-sm'
+                              : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                          }`}
+                        >
+                          Volontario / Socio
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormIsDipendente(true);
+                            setFormEsenteQuota(true);
+                            setFormSezioniAppartenenzaIds((prev) =>
+                              prev.length > 0 ? prev : [formSezioneAppartenenzaId || 'sede-massa-ronchi']
+                            );
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                            formIsDipendente
+                              ? 'bg-cyan-600 text-white border-cyan-300 shadow-sm'
+                              : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                          }`}
+                        >
+                          <Briefcase className="w-3.5 h-3.5" />
+                          <span>Personale Dipendente</span>
+                        </button>
+                      </div>
+                    </div>
                     <p className="text-[10px] text-slate-400 leading-tight">
-                      Ogni volontario appartiene a una sezione dell'associazione e visualizzerà solo ed esclusivamente i tabelloni e i corsi formativi delle sezioni autorizzate.
+                      {formIsDipendente
+                        ? 'Il personale dipendente è incluso nelle attività operative (Vestiario & DPI, Corsi di Formazione, Turni, Timbrature e Servizi), può operare su una o più sezioni territoriali ed è esente da tessera associativa. I permessi sui database gestionali si assegnano separatamente in Accesso Database.'
+                        : 'Socio volontario o operatore dell’associazione con tesseramento annuale e sezione territoriale di appartenenza.'}
                     </p>
+
+                    {formIsDipendente && (() => {
+                      const qEnte = formDatoreLavoroEnteNome.trim().toLowerCase();
+                      const entiSuggeriti = entiCollaborazioneDisponibili.filter(
+                        (ec) =>
+                          !qEnte ||
+                          ec.ragioneSociale.toLowerCase().includes(qEnte) ||
+                          (ec.partitaIvaCodiceFiscale && ec.partitaIvaCodiceFiscale.toLowerCase().includes(qEnte)) ||
+                          (ec.citta && ec.citta.toLowerCase().includes(qEnte))
+                      );
+                      const enteCollegato = entiCollaborazioneDisponibili.find(
+                        (ec) =>
+                          (formDatoreLavoroEnteId && ec.id === formDatoreLavoroEnteId) ||
+                          (qEnte && ec.ragioneSociale.trim().toLowerCase() === qEnte)
+                      );
+
+                      return (
+                        <div className="pt-2.5 mt-1 border-t border-cyan-500/20 space-y-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <label className="text-[11px] font-bold text-teal-300 flex items-center gap-1.5">
+                              <HeartHandshake className="w-3.5 h-3.5 text-teal-400" />
+                              <span>Soggetto Giuridico / Datore di Lavoro</span>
+                            </label>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFormDatoreLavoroTipo('associazione');
+                                  setDropdownEntiCollabAperto(false);
+                                }}
+                                className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition-all cursor-pointer ${
+                                  formDatoreLavoroTipo === 'associazione'
+                                    ? 'bg-emerald-600 text-white border-emerald-400 shadow-sm'
+                                    : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                                }`}
+                              >
+                                Dipendente Associazione
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setFormDatoreLavoroTipo('ente_esterno')}
+                                className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
+                                  formDatoreLavoroTipo === 'ente_esterno'
+                                    ? 'bg-teal-600 text-white border-teal-300 shadow-sm'
+                                    : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                                }`}
+                              >
+                                <HeartHandshake className="w-3 h-3" />
+                                <span>Altro Soggetto Giuridico</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {formDatoreLavoroTipo === 'ente_esterno' && (
+                            <div className="space-y-2">
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  value={formDatoreLavoroEnteNome}
+                                  onFocus={() => setDropdownEntiCollabAperto(true)}
+                                  onBlur={() => setTimeout(() => setDropdownEntiCollabAperto(false), 180)}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setFormDatoreLavoroEnteNome(val);
+                                    const match = entiCollaborazioneDisponibili.find(
+                                      (ec) => ec.ragioneSociale.trim().toLowerCase() === val.trim().toLowerCase()
+                                    );
+                                    setFormDatoreLavoroEnteId(match ? match.id : '');
+                                    setDropdownEntiCollabAperto(true);
+                                  }}
+                                  placeholder="Seleziona da Enti di Collaborazione o digita denominazione soggetto giuridico..."
+                                  className="w-full px-3 py-2 pr-8 rounded-xl bg-slate-900 border border-teal-500/50 text-teal-100 placeholder:text-slate-500 font-semibold text-xs focus:outline-none focus:ring-1 focus:ring-teal-400"
+                                />
+                                {formDatoreLavoroEnteNome && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setFormDatoreLavoroEnteNome('');
+                                      setFormDatoreLavoroEnteId('');
+                                    }}
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                                    title="Pulisci campo"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+
+                                {dropdownEntiCollabAperto && entiSuggeriti.length > 0 && (
+                                  <div className="absolute z-40 left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-xl bg-slate-950 border border-teal-500/50 shadow-2xl divide-y divide-slate-800/80">
+                                    <div className="px-2.5 py-1 text-[9.5px] font-black uppercase tracking-wider text-teal-400 bg-teal-950/60">
+                                      Enti di Collaborazione (Contatti)
+                                    </div>
+                                    {entiSuggeriti.map((ec) => (
+                                      <button
+                                        key={ec.id}
+                                        type="button"
+                                        onMouseDown={(ev) => {
+                                          ev.preventDefault();
+                                          setFormDatoreLavoroEnteId(ec.id);
+                                          setFormDatoreLavoroEnteNome(ec.ragioneSociale);
+                                          setDropdownEntiCollabAperto(false);
+                                        }}
+                                        className="w-full px-3 py-2 text-left hover:bg-teal-900/40 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-bold text-white truncate">
+                                            {ec.ragioneSociale}
+                                          </div>
+                                          <div className="text-[10px] text-slate-400 truncate">
+                                            {[ec.partitaIvaCodiceFiscale && `P.IVA/CF: ${ec.partitaIvaCodiceFiscale}`, ec.citta]
+                                              .filter(Boolean)
+                                              .join(' • ') || 'Ente di Collaborazione'}
+                                          </div>
+                                        </div>
+                                        <span className="text-[10px] font-bold text-teal-300 shrink-0">
+                                          Seleziona
+                                        </span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              {enteCollegato ? (
+                                <div className="px-2.5 py-1.5 rounded-xl bg-teal-950/50 border border-teal-500/40 text-[10.5px] text-teal-200 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                  <span className="font-bold text-teal-300">✓ Collegato a Ente di Collaborazione:</span>
+                                  <span>{enteCollegato.ragioneSociale}</span>
+                                  {enteCollegato.partitaIvaCodiceFiscale && (
+                                    <span className="font-mono text-slate-300">P.IVA/CF: {enteCollegato.partitaIvaCodiceFiscale}</span>
+                                  )}
+                                  {enteCollegato.citta && (
+                                    <span className="text-slate-300">{enteCollegato.citta}</span>
+                                  )}
+                                </div>
+                              ) : entiCollaborazioneDisponibili.length === 0 ? (
+                                <p className="text-[10px] text-amber-300/90 leading-snug">
+                                  Nessun ente registrato al momento in <em>Contatti Fornitori / Clienti / Ecc. → Enti di Collaborazione</em>. Puoi comunque digitare qui il soggetto giuridico oppure aggiungerlo nella sottosezione dedicata.
+                                </p>
+                              ) : (
+                                <p className="text-[10px] text-slate-400 leading-snug">
+                                  Puoi scegliere un ente dall&apos;elenco <em>Contatti → Enti di Collaborazione</em> ({entiCollaborazioneDisponibili.length} disponibili) oppure modificare liberamente il testo.
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
-                  {/* TESSERA DEL SOCIO / OPERATORE (GESTIONE DELIBERA E SOCI APPROVATI) */}
-                  <div className="p-3 rounded-2xl bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950/40 border border-amber-500/30 space-y-2">
+                  {/* Sezione/i Territoriale/i di Appartenenza dell'Associazione (Obbligatoria) */}
+                  <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                      <label className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
-                        <CreditCard className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Numero di Tessera del Volontario / Operatore *</span>
-                      </label>
-                      {isPeriodoInserimentoManualeTessere() ? (
-                        <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-950/70 px-2 py-0.5 rounded-full border border-emerald-500/30 flex items-center gap-1 w-fit">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          <span>Inserimento Manuale Libero (Attivo fino al 31/10/2026)</span>
+                      <label className="block text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                        <Building2 className="w-3.5 h-3.5 text-amber-400" />
+                        <span>
+                          {formIsDipendente
+                            ? `Sezioni Territoriali Assegnate * (${formSezioniAppartenenzaIds.length} selezionate)`
+                            : 'Sezione Territoriale di Appartenenza * (Obbligatoria)'}
                         </span>
+                      </label>
+                      {formIsDipendente ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const tutte = SEDI_TURNI_DISPONIBILI.map((s) => s.id);
+                              setFormSezioniAppartenenzaIds(tutte);
+                              setFormSezioneAppartenenzaId(tutte[0]);
+                            }}
+                            className="px-2 py-0.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[10px] font-bold cursor-pointer"
+                          >
+                            Tutte le sezioni
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormSezioniAppartenenzaIds(['sede-massa-ronchi']);
+                              setFormSezioneAppartenenzaId('sede-massa-ronchi');
+                            }}
+                            className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-bold cursor-pointer"
+                          >
+                            Solo Principale
+                          </button>
+                        </div>
                       ) : (
-                        <span className="text-[10px] font-semibold text-cyan-300 bg-cyan-950/70 px-2 py-0.5 rounded-full border border-cyan-500/30 flex items-center gap-1 w-fit">
-                          <Sparkles className="w-3 h-3 text-cyan-400" />
-                          <span>Progressivo Automatico (+1)</span>
+                        <span className="text-[10px] text-slate-400">
+                          Assegnazione account a sede dell&apos;associazione
                         </span>
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
-                      <div>
-                        <input
-                          type="text"
-                          disabled={!isPeriodoInserimentoManualeTessere() && !formForzaNumeroTessera}
-                          value={formNumeroTessera}
-                          onChange={(e) => setFormNumeroTessera(e.target.value.toUpperCase())}
-                          placeholder={formProfiloCentrale ? "Es. TO-01" : "Es. TV-101"}
-                          className={`w-full px-3 py-2 rounded-xl text-xs font-mono font-bold tracking-wider focus:outline-none focus:ring-1 focus:ring-amber-500 ${
-                            !isPeriodoInserimentoManualeTessere() && !formForzaNumeroTessera
-                              ? 'bg-slate-900 border border-slate-800 text-slate-400 cursor-not-allowed'
-                              : 'bg-slate-900 border border-slate-700 text-amber-300'
-                          }`}
-                        />
+                    {formIsDipendente ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {SEDI_TURNI_DISPONIBILI.map((s) => {
+                          const attiva = formSezioniAppartenenzaIds.includes(s.id);
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => {
+                                setFormSezioniAppartenenzaIds((prev) => {
+                                  const exists = prev.includes(s.id);
+                                  let next: string[];
+                                  if (exists) {
+                                    if (prev.length <= 1) return prev; // Almeno una sezione sempre obbligatoria
+                                    next = prev.filter((id) => id !== s.id);
+                                  } else {
+                                    next = [...prev, s.id];
+                                  }
+                                  setFormSezioneAppartenenzaId(next[0] || 'sede-massa-ronchi');
+                                  return next;
+                                });
+                              }}
+                              className={`px-2.5 py-2 rounded-xl border text-left text-[11px] font-bold flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                                attiva
+                                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-sm'
+                                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                              }`}
+                            >
+                              <span className="truncate">
+                                {s.icona} {s.nome}
+                              </span>
+                              <span className="shrink-0 text-[10px] font-mono">
+                                {attiva ? '✓' : '+'}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
+                    ) : (
+                      <select
+                        value={formSezioneAppartenenzaId}
+                        onChange={(e) => {
+                          setFormSezioneAppartenenzaId(e.target.value);
+                          setFormSezioniAppartenenzaIds([e.target.value]);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-amber-500/40 text-amber-300 font-bold text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                      >
+                        {SEDI_TURNI_DISPONIBILI.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.icona} {s.nome} [{s.codice}]
+                          </option>
+                        ))}
+                      </select>
+                    )}
 
-                      {/* Checkbox di forzatura manuale */}
-                      <div className="flex items-start gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800">
-                        <input
-                          type="checkbox"
-                          id="forceTesseraAdmin"
-                          checked={formForzaNumeroTessera}
-                          onChange={(e) => setFormForzaNumeroTessera(e.target.checked)}
-                          className="mt-0.5 w-3.5 h-3.5 rounded text-amber-500 bg-slate-950 border-slate-700 focus:ring-amber-500 cursor-pointer"
-                        />
-                        <label htmlFor="forceTesseraAdmin" className="text-[10px] text-slate-300 cursor-pointer select-none leading-tight">
-                          <span className="font-bold text-white block">Forza inserimento manuale numero</span>
-                          <span className="text-slate-400 text-[9px]">
-                            {isPeriodoInserimentoManualeTessere()
-                              ? "Abilita la personalizzazione del numero."
-                              : "Sblocca l'input per digitare forzatamente un numero di tessera manuale."}
-                          </span>
-                        </label>
-                      </div>
-                    </div>
-
-                    <p className="text-[9.5px] text-slate-400 leading-tight italic">
-                      {isPeriodoInserimentoManualeTessere()
-                        ? "Fino al 31/10/2026 i volontari inseriti a sistema sono soci già approvati: l'amministratore può digitare liberamente il loro numero di tessera."
-                        : `Dopo il 31/10/2026 il numero aumenta di 1 dall'ultimo progressivo emesso (Ultima tessera rilevata: ${calcolaProssimoNumeroTessera(volontari, formProfiloCentrale).ultimaTesseraEmessa}). Puoi forzarlo spuntando la casella.`}
+                    <p className="text-[10px] text-slate-400 leading-tight">
+                      {formIsDipendente
+                        ? 'Puoi assegnare il dipendente a una o più sezioni territoriali: visualizzerà turni, bacheche e corsi formativi di tutte le sezioni selezionate.'
+                        : "Ogni volontario appartiene a una sezione dell'associazione e visualizzerà solo ed esclusivamente i tabelloni e i corsi formativi delle sezioni autorizzate."}
                     </p>
                   </div>
+
+                  {/* TESSERA DEL SOCIO / OPERATORE (ESCLUSA PER PERSONALE DIPENDENTE) */}
+                  {formIsDipendente ? (
+                    <div className="p-3 rounded-2xl bg-emerald-950/30 border border-emerald-500/30 flex items-start gap-2.5">
+                      <Briefcase className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <div className="text-[11px] text-emerald-200 leading-relaxed">
+                        <strong className="text-emerald-300 block">Personale Dipendente — Esente da Tesseramento Associativo</strong>
+                        <span>
+                          I dipendenti non pagano la quota tessera e non compariranno in <em>Contabilità → Tesseramento &amp; Soci</em>. Possono ricevere Vestiario &amp; DPI, partecipare a Corsi di Formazione, Turni, Timbrature e Servizi operativi come i volontari; eventuali permessi sui database gestionali restano gestiti nella sottosezione <em>Accesso Database</em>.
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-2xl bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950/40 border border-amber-500/30 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                        <label className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                          <CreditCard className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Numero di Tessera del Volontario / Operatore *</span>
+                        </label>
+                        {isPeriodoInserimentoManualeTessere() ? (
+                          <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-950/70 px-2 py-0.5 rounded-full border border-emerald-500/30 flex items-center gap-1 w-fit">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                            <span>Inserimento Manuale Libero (Attivo fino al 31/10/2026)</span>
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-cyan-300 bg-cyan-950/70 px-2 py-0.5 rounded-full border border-cyan-500/30 flex items-center gap-1 w-fit">
+                            <Sparkles className="w-3 h-3 text-cyan-400" />
+                            <span>Progressivo Automatico (+1)</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                        <div>
+                          <input
+                            type="text"
+                            disabled={!isPeriodoInserimentoManualeTessere() && !formForzaNumeroTessera}
+                            value={formNumeroTessera}
+                            onChange={(e) => setFormNumeroTessera(e.target.value.toUpperCase())}
+                            placeholder={formProfiloCentrale ? "Es. TO-01" : "Es. TV-101"}
+                            className={`w-full px-3 py-2 rounded-xl text-xs font-mono font-bold tracking-wider focus:outline-none focus:ring-1 focus:ring-amber-500 ${
+                              !isPeriodoInserimentoManualeTessere() && !formForzaNumeroTessera
+                                ? 'bg-slate-900 border border-slate-800 text-slate-400 cursor-not-allowed'
+                                : 'bg-slate-900 border border-slate-700 text-amber-300'
+                            }`}
+                          />
+                        </div>
+
+                        {/* Checkbox di forzatura manuale */}
+                        <div className="flex items-start gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800">
+                          <input
+                            type="checkbox"
+                            id="forceTesseraAdmin"
+                            checked={formForzaNumeroTessera}
+                            onChange={(e) => setFormForzaNumeroTessera(e.target.checked)}
+                            className="mt-0.5 w-3.5 h-3.5 rounded text-amber-500 bg-slate-950 border-slate-700 focus:ring-amber-500 cursor-pointer"
+                          />
+                          <label htmlFor="forceTesseraAdmin" className="text-[10px] text-slate-300 cursor-pointer select-none leading-tight">
+                            <span className="font-bold text-white block">Forza inserimento manuale numero</span>
+                            <span className="text-slate-400 text-[9px]">
+                              {isPeriodoInserimentoManualeTessere()
+                                ? "Abilita la personalizzazione del numero."
+                                : "Sblocca l'input per digitare forzatamente un numero di tessera manuale."}
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <p className="text-[9.5px] text-slate-400 leading-tight italic">
+                        {isPeriodoInserimentoManualeTessere()
+                          ? "Fino al 31/10/2026 i volontari inseriti a sistema sono soci già approvati: l'amministratore può digitare liberamente il loro numero di tessera."
+                          : `Dopo il 31/10/2026 il numero aumenta di 1 dall'ultimo progressivo emesso (Ultima tessera rilevata: ${calcolaProssimoNumeroTessera(volontari, formProfiloCentrale).ultimaTesseraEmessa}). Puoi forzarlo spuntando la casella.`}
+                      </p>
+                    </div>
+                  )}
 
                   {/* Telefono ed Email Obbligatori */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

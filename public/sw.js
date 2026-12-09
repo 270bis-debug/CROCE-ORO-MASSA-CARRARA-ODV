@@ -4,7 +4,7 @@
 // 2. Strategia Network-First su navigazione per caricare SEMPRE l'ultima release pubblicata
 // 3. Notifiche Push in Background ad Alta Priorità e Risveglio Schermo Bloccato
 
-const CACHE_NAME = 'croce-oro-cache-v5.8.3';
+const CACHE_NAME = 'croce-oro-cache-v5.8.4';
 const MANDATORY_PERMS_REVISION = 'radio-bg-audio-push-v1';
 const MANDATORY_PERMS_META_CACHE = 'croce-oro-perm-revisions-v1';
 
@@ -240,6 +240,9 @@ self.addEventListener('push', (event) => {
     data.tipo === 'bacheca_post' ||
     data.tipo === 'bacheca_corso' ||
     data.tipo === 'bacheca_commento';
+  const isSondaggio =
+    data.tipo === 'sondaggio' ||
+    data.tipo === 'convocazione';
   const isTurno = data.tipo === 'turno_update';
   const isMissionDispatch = data.tipo === 'mission_dispatch';
   const isMissionRing = data.tipo === 'mission_ring';
@@ -247,10 +250,10 @@ self.addEventListener('push', (event) => {
   const isRadioChannelOn = data.tipo === 'radio_channel_on';
   const isRadioPtt = data.tipo === 'radio_ptt' || data.tipo === 'radio_message' || isRadioChannelOn;
 
-  // Schema di vibrazione distinto per Bacheca, Turni, Emergenza Radio, Attivazione Canale, PTT, Aggiornamento Permessi o Missione
+  // Schema di vibrazione distinto per Bacheca, Sondaggi/Assemblee, Turni, Emergenza Radio, Attivazione Canale, PTT, Aggiornamento Permessi o Missione
   const vibrationPattern = isRadioEmergency
     ? [900, 180, 900, 180, 1200, 250, 1200, 250, 1600]
-    : isBacheca || isTurno
+    : isBacheca || isSondaggio || isTurno
     ? [250, 100, 250]
     : isMandatoryPermsUpdate
     ? [400, 150, 400, 150, 600]
@@ -266,11 +269,13 @@ self.addEventListener('push', (event) => {
     ? '/?permessiObbligatori=radio_bg'
     : isBacheca
       ? `/?apriBacheca=1&postId=${encodeURIComponent(data.postId || '')}`
-      : isTurno
-        ? '/?apriTurni=1'
-        : isRadioEmergency || isRadioPtt
-          ? `/?radioWake=1&radioTipo=${encodeURIComponent(data.tipo || (isRadioEmergency ? 'radio_emergency' : 'radio_ptt'))}&channelId=${encodeURIComponent(data.channelId || 'general')}&transmissionId=${encodeURIComponent(data.transmissionId || '')}&source=${encodeURIComponent(data.speakerName || data.source || 'Radio')}`
-          : `/?ring=1&soundType=${data.soundType || 'telefono'}&source=${encodeURIComponent(data.source || 'Centrale')}&codice=${data.codice || ''}`;
+      : isSondaggio
+        ? '/?apriSondaggi=1'
+        : isTurno
+          ? '/?apriTurni=1'
+          : isRadioEmergency || isRadioPtt
+            ? `/?radioWake=1&radioTipo=${encodeURIComponent(data.tipo || (isRadioEmergency ? 'radio_emergency' : 'radio_ptt'))}&channelId=${encodeURIComponent(data.channelId || 'general')}&transmissionId=${encodeURIComponent(data.transmissionId || '')}&source=${encodeURIComponent(data.speakerName || data.source || 'Radio')}`
+            : `/?ring=1&soundType=${data.soundType || 'telefono'}&source=${encodeURIComponent(data.source || 'Centrale')}&codice=${data.codice || ''}`;
 
   const actions = isMandatoryPermsUpdate
     ? [
@@ -279,6 +284,10 @@ self.addEventListener('push', (event) => {
     : isBacheca
     ? [
         { action: 'open_bacheca', title: data.tipo === 'bacheca_commento' ? '💬 APRI POST E COMMENTI' : '📢 APRI AVVISO' }
+      ]
+    : isSondaggio
+    ? [
+        { action: 'open_sondaggi', title: data.tipo === 'convocazione' ? '📜 APRI CONVOCAZIONE' : '🗳️ PARTECIPA AL SONDAGGIO' }
       ]
     : isTurno
     ? [
@@ -307,6 +316,8 @@ self.addEventListener('push', (event) => {
     vibrate: vibrationPattern,
     tag: isBacheca
       ? (data.tag || `bacheca-${data.postId || Date.now()}`)
+      : isSondaggio
+      ? (data.tag || `sondaggio-${data.postId || Date.now()}`)
       : isTurno
       ? (data.tag || `turno-${data.turnoId || Date.now()}`)
       : isRadioPtt && data.channelId
@@ -317,7 +328,7 @@ self.addEventListener('push', (event) => {
     renotify: true,
     requireInteraction: isBacheca
       ? data.urgenza === 'ROSSO'
-      : isTurno
+      : isSondaggio || isTurno
       ? false
       : (isRadioEmergency || isRadioChannelOn || isMissionRing || isMissionDispatch || !isRadioPtt),
     silent: false,
@@ -390,6 +401,10 @@ self.addEventListener('notificationclick', (event) => {
     notifData.tipo === 'bacheca_post' ||
     notifData.tipo === 'bacheca_corso' ||
     notifData.tipo === 'bacheca_commento';
+  const isSondaggioNotif =
+    event.action === 'open_sondaggi' ||
+    notifData.tipo === 'sondaggio' ||
+    notifData.tipo === 'convocazione';
   const isTurnoNotif =
     event.action === 'open_turni' ||
     notifData.tipo === 'turno_update';
@@ -406,6 +421,8 @@ self.addEventListener('notificationclick', (event) => {
       ? '/?permessiObbligatori=radio_bg'
       : isBachecaNotif
       ? `/?apriBacheca=1&postId=${encodeURIComponent(notifData.postId || '')}`
+      : isSondaggioNotif
+      ? '/?apriSondaggi=1'
       : isTurnoNotif
       ? '/?apriTurni=1'
       : isRadioNotif
@@ -421,6 +438,8 @@ self.addEventListener('notificationclick', (event) => {
               ? 'OPEN_MANDATORY_PERMISSIONS_UPDATE'
               : isBachecaNotif
               ? 'OPEN_BACHECA_POST'
+              : isSondaggioNotif
+              ? 'OPEN_ASSEMBLEE_SONDAGGI'
               : isTurnoNotif
               ? 'OPEN_TURNI'
               : isRadioNotif

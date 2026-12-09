@@ -135,6 +135,10 @@ import {
   analizzaTurniScopertiProssime48h,
 } from './utils/turniScopertiNotifier';
 import {
+  getSezioniAppartenenzaVolontarioIds,
+  isVolontarioInSezione,
+} from './utils/turniSezioniHelper';
+import {
   getDelibereSociOdv,
   getVerbaliOrganiSociali,
   salvaLibriSocialiOdv,
@@ -143,6 +147,7 @@ import {
   RaspberryDisplayConfig,
   applicaAutoChiusuraNfc24hSuLista,
   isDedicatedRaspberryUrl,
+  isTimbraturaAttualmentePresente,
   loadRaspberryDisplayConfig,
   sanitizeRaspberryDisplayConfig,
   saveRaspberryDisplayConfigLocal,
@@ -320,6 +325,11 @@ import {
   salvaTipologieMezzoCatalogo,
   applicaTipologieMezzoDaSync,
 } from './utils/tipologieMezzo';
+import {
+  getTipologieSedeCatalogo,
+  salvaTipologieSedeCatalogo,
+  applicaTipologieSedeDaSync,
+} from './utils/tipologieSede';
 import {
   getTipiTurnoCatalogo,
   salvaTipiTurnoCatalogo,
@@ -924,6 +934,9 @@ interface PdfArchiveItem {
   isStrutturaVeterinariaPartenza?: boolean;
   datiDestinazione?: DatiDestinazione;
   firmaVolontario?: string;
+  appToMeConfermato?: boolean;
+  appToMeConfermatoIl?: string;
+  appToMeConfermatoDa?: string;
   firmaOperatoreCentrale?: string;
   operatoreCentraleNome?: string;
   dataFirmaCentrale?: string;
@@ -1011,8 +1024,15 @@ const FLOTTA_PC = [
   "T4615"
 ];
 
-export const CODICI_RIENTRO = [
+export const CODICI_RIENTRO: Array<{
+  codice: string;
+  label: string;
+  breve: string;
+  color: string;
+  soloAutonomo?: boolean;
+}> = [
   { codice: '0', label: '0 = Rientro in sede', breve: 'Rientro Sede (0)', color: 'bg-slate-700 hover:bg-slate-600 text-white border-slate-600' },
+  { codice: 'B', label: 'B = Codice Bianco', breve: 'Codice Bianco (B)', color: 'bg-slate-100 hover:bg-white text-slate-950 border-slate-300', soloAutonomo: true },
   { codice: '1', label: '1 = Codice Verde', breve: 'Codice Verde (1)', color: 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500' },
   { codice: '2', label: '2 = Codice Giallo', breve: 'Codice Giallo (2)', color: 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400' },
   { codice: '3', label: '3 = Codice Rosso', breve: 'Codice Rosso (3)', color: 'bg-red-600 hover:bg-red-500 text-white border-red-500' },
@@ -3046,11 +3066,13 @@ export default function App() {
     tipo: 'entrata' | 'uscita',
     coords: { lat: number; lng: number },
     distanzaMetri: number,
-    lezioneId?: string
+    lezioneId?: string,
+    luogoUscitaNome?: string
   ) => {
     const nomeCompleto = `${vol.nome} ${vol.cognome}`.trim();
     const orarioAdesso = formatOrarioConSecondi(new Date());
     const dataOggi = formatDateItaly();
+    const dataOggiISO = formatISODateItaly();
 
     setCorsiFormazione(prev => {
       const agg = prev.map(c => {
@@ -3129,9 +3151,11 @@ export default function App() {
                 // Uscita per la lezione: calcolo esatto del tempo passato (con secondi) tra timbratura in entrata e uscita
                 const timbEntrataObj = (lIdx >= 0 ? listLez[lIdx]?.timbraturaEntrata : null) || part.timbraturaEntrata;
                 let orarioEntrataStr: string | null = null;
+                let dataEntrataStr: string | undefined;
                 if (timbEntrataObj) {
                   if (typeof timbEntrataObj === 'object' && timbEntrataObj.orario) {
                     orarioEntrataStr = timbEntrataObj.orario;
+                    dataEntrataStr = timbEntrataObj.data;
                   } else if (typeof timbEntrataObj === 'string') {
                     const match = timbEntrataObj.match(/(\d{1,2}:\d{2}(?::\d{2})?)/);
                     if (match) orarioEntrataStr = match[1];
@@ -3139,7 +3163,12 @@ export default function App() {
                 }
 
                 if (orarioEntrataStr) {
-                  const calcLez = calcolaDurataTimbratura(orarioEntrataStr, orarioAdesso);
+                  const calcLez = calcolaDurataTimbratura(
+                    orarioEntrataStr,
+                    orarioAdesso,
+                    dataEntrataStr || lezioneCorrente.data,
+                    dataOggiISO
+                  );
                   minutiCalcolatiLezione = Math.max(0, Math.round(calcLez.diffSecondi / 60));
                   oreDecimaliLezione = calcLez.oreDecimali;
                   oreEMinutiLezioneStr = calcLez.durataTesto;
@@ -3193,16 +3222,18 @@ export default function App() {
               } else {
                 const timbEntrGen = part.timbraturaEntrata;
                 let orarioEntrGen: string | null = null;
+                let dataEntrGen: string | undefined;
                 if (timbEntrGen) {
                   if (typeof timbEntrGen === 'object' && timbEntrGen.orario) {
                     orarioEntrGen = timbEntrGen.orario;
+                    dataEntrGen = timbEntrGen.data;
                   } else if (typeof timbEntrGen === 'string') {
                     const match = timbEntrGen.match(/(\d{1,2}:\d{2}(?::\d{2})?)/);
                     if (match) orarioEntrGen = match[1];
                   }
                 }
                 if (orarioEntrGen) {
-                  const calcGen = calcolaDurataTimbratura(orarioEntrGen, orarioAdesso);
+                  const calcGen = calcolaDurataTimbratura(orarioEntrGen, orarioAdesso, dataEntrGen, dataOggiISO);
                   const diffMin = Math.round(calcGen.diffSecondi / 60);
                   minutiCalcolatiLezione = diffMin;
                   oreDecimaliLezione = calcGen.oreDecimali;
@@ -3276,9 +3307,9 @@ export default function App() {
     // Sincronizzazione automatica con il registro timbrature generale dei volontari
     const corsoCorrente = corsiFormazione.find(c => c.id === corsoId);
     const lezCorrente = corsoCorrente?.lezioni?.find(l => l.id === lezioneId) || corsoCorrente?.lezioni?.[0];
-    const dataOggiISO = formatISODateItaly();
     const titoloCorso = corsoCorrente?.titolo || 'Corso Formazione';
     const sedeLezione = lezCorrente?.sedeNome || corsoCorrente?.sedeCorso || 'Sede didattica';
+    const luogoUscitaEffettivo = (luogoUscitaNome || '').trim() || sedeLezione;
     const attivitaCorsoLabel = `Corso: ${titoloCorso} — Lezione #${lezCorrente?.numero || 1}`;
     const currentTimbrature = timbratureVolontariRef.current;
 
@@ -3314,13 +3345,19 @@ export default function App() {
       );
       if (idxTimbAperta >= 0) {
         const aperta = currentTimbrature[idxTimbAperta];
-        const calcTimb = calcolaDurataTimbratura(aperta.orarioIngresso, orarioAdesso);
+        const calcTimb = calcolaDurataTimbratura(aperta.orarioIngresso, orarioAdesso, aperta.data, dataOggiISO);
         const oreDec = aperta.orarioIngresso ? calcTimb.oreDecimali : 2;
         const omStr = aperta.orarioIngresso ? calcTimb.durataTesto : '2h 00m 00s';
-        const sedeUscitaCorso = `🎓 Corso: ${titoloCorso} - ${sedeLezione}`;
+        const isLuogoDiverso =
+          Boolean(luogoUscitaNome && luogoUscitaNome.trim()) &&
+          luogoUscitaEffettivo.toLowerCase() !== sedeLezione.trim().toLowerCase();
+        const sedeUscitaCorso = isLuogoDiverso
+          ? luogoUscitaEffettivo
+          : `🎓 Corso: ${titoloCorso} - ${sedeLezione}`;
 
         const timbChiusa: TimbraturaVolontario = {
           ...aperta,
+          dataUscita: dataOggiISO,
           orarioUscita: orarioAdesso,
           sedeUscita: sedeUscitaCorso,
           coordinateUscita: coords,
@@ -3328,7 +3365,7 @@ export default function App() {
           oreEMinuti: omStr,
           attivitaSvolta: aperta.attivitaSvolta || attivitaCorsoLabel,
           tipoAttivita: aperta.tipoAttivita || 'corso',
-          note: `${aperta.note || ''} • USCITA timbrata via GPS alle ore ${orarioAdesso} (±${distanzaMetri}m) presso ${sedeLezione} [Presenza convalidata: ${omStr}]`
+          note: `${aperta.note || ''} • USCITA timbrata via GPS alle ore ${orarioAdesso} (±${distanzaMetri}m) presso ${luogoUscitaEffettivo}${isLuogoDiverso ? ` (entrata: ${sedeLezione})` : ''} [Presenza convalidata: ${omStr}]`
         };
         const listNuova = [...currentTimbrature];
         listNuova[idxTimbAperta] = timbChiusa;
@@ -3338,7 +3375,7 @@ export default function App() {
 
     const testoNotif = tipo === 'entrata'
       ? `📍 TIMBRATURA CORSO GPS [ENTRATA]: ${nomeCompleto} alle ore ${orarioAdesso} presso ${sedeLezione} (Distanza: ±${distanzaMetri}m). Presenza attivata per la lezione.`
-      : `🏁 TIMBRATURA CORSO GPS [USCITA]: ${nomeCompleto} alle ore ${orarioAdesso} presso ${sedeLezione}. Presenza convalidata e registrate le ore e minuti effettivi nel registro formativo.`;
+      : `🏁 TIMBRATURA CORSO GPS [USCITA]: ${nomeCompleto} alle ore ${orarioAdesso} presso ${luogoUscitaEffettivo}. Presenza convalidata e registrate le ore e minuti effettivi nel registro formativo.`;
     aggiungiNotifica(testoNotif, 'sistema');
     notificaDatoAllaCentrale(testoNotif, 'generico');
   };
@@ -3723,10 +3760,7 @@ export default function App() {
     categoria: CategoriaNotificaAccount;
     titolo: string;
     messaggio: string;
-    linkAzione?: {
-      tipo: 'bacheca' | 'turno' | 'servizio' | 'corso' | 'radio';
-      idRiferimento?: string;
-    };
+    linkAzione?: NotificaRicevutaAccount['linkAzione'];
   } | null>(null);
 
   useEffect(() => {
@@ -3747,10 +3781,7 @@ export default function App() {
     titolo: string;
     messaggio: string;
     priorita?: 'Urgente' | 'Importante' | 'Ordinaria';
-    linkAzione?: {
-      tipo: 'bacheca' | 'turno' | 'servizio' | 'corso' | 'radio';
-      idRiferimento?: string;
-    };
+    linkAzione?: NotificaRicevutaAccount['linkAzione'];
     ignoraSuono?: boolean;
     dedupKey?: string;
   }) => {
@@ -3893,10 +3924,10 @@ export default function App() {
   const handleAzioneNotifica = (param?: {
     id?: string;
     linkAzione?: {
-      tipo: 'bacheca' | 'turno' | 'servizio' | 'corso' | 'radio';
+      tipo: 'bacheca' | 'turno' | 'servizio' | 'corso' | 'radio' | 'sondaggio';
       idRiferimento?: string;
     };
-    tipo?: 'bacheca' | 'turno' | 'servizio' | 'corso' | 'radio';
+    tipo?: 'bacheca' | 'turno' | 'servizio' | 'corso' | 'radio' | 'sondaggio';
     idRiferimento?: string;
   }) => {
     if (!param) return;
@@ -3912,6 +3943,9 @@ export default function App() {
     switch (link.tipo) {
       case 'bacheca':
         apriBachecaConPost(link.idRiferimento || null);
+        break;
+      case 'sondaggio':
+        setModalAssembleeSondaggiAperta(true);
         break;
       case 'turno':
         setModalTabelloneTurniVolontario(true);
@@ -4581,6 +4615,11 @@ export default function App() {
         modified = true;
         setModalTabelloneTurniVolontario(true);
       }
+      if (url.searchParams.get('apriSondaggi') === '1') {
+        url.searchParams.delete('apriSondaggi');
+        modified = true;
+        setModalAssembleeSondaggiAperta(true);
+      }
       if (modified) {
         window.history.replaceState({}, '', url.pathname + url.search + url.hash);
       }
@@ -4734,25 +4773,56 @@ export default function App() {
   const prevRemoteSpeakerIdRef = useRef<string | null>(null);
   const activePttChannelRef = useRef<string>('general');
 
-  // Servizi compilati e archiviati all'interno del solito turno corrente
+  // Registro locale persistente degli ID/codici servizi già confermati su AppToMe (backup anti-riapparizione)
+  const [appToMeConfermatiIds, setAppToMeConfermatiIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('CROCE_ORO_APPTOME_CONFERMATI_IDS');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map((x) => String(x || '').trim()).filter(Boolean);
+      }
+    } catch {}
+    return [];
+  });
+
+  // Servizi compilati e archiviati SOLO nel turno odierno corrente e NON ancora confermati su AppToMe
   const serviziTurnoCorrente = useMemo(() => {
     if (!sessioneTurno?.attivo) return [];
-    const volId = sessioneTurno.volontarioId;
-    const volNome = sessioneTurno.volontarioNome?.toLowerCase().trim();
-    return (archivioPDF || []).filter(s => {
-      if (volId && (s as any).volontarioId && (s as any).volontarioId === volId) return true;
-      if (volNome && s.volontarioNome?.toLowerCase().trim() === volNome) return true;
-      const oggi = formatDateItaly();
-      if (s.data && s.data.startsWith(oggi) && sessioneTurno.mezzoScelto && s.mezzo === sessioneTurno.mezzoScelto) return true;
+    const volId = (sessioneTurno.volontarioId || '').trim();
+    const volNome = (sessioneTurno.volontarioNome || '').toLowerCase().trim();
+    const oggiIt = formatDateItaly(); // DD/MM/YYYY
+    const oggiIso = formatISODateItaly(); // YYYY-MM-DD
+    const confermatiSet = new Set(appToMeConfermatiIds);
+
+    return (archivioPDF || []).filter((s) => {
+      if (!s) return false;
+      // Escludi in modo definitivo qualsiasi servizio già confermato (flag cloud o registro locale)
+      if (s.appToMeConfermato === true) return false;
+      if (s.id && confermatiSet.has(String(s.id))) return false;
+      if (s.codice && confermatiSet.has(String(s.codice))) return false;
+
+      // Considera ESCLUSIVAMENTE i servizi della giornata odierna (evita che servizi vecchi di giorni precedenti riappaiano all'infinito)
+      const dataStr = String(s.data || '').trim();
+      const isDiOggi =
+        (dataStr && (dataStr.startsWith(oggiIt) || dataStr.startsWith(oggiIso))) ||
+        (s.dataInizioServizioSpecifico &&
+          (String(s.dataInizioServizioSpecifico).startsWith(oggiIt) ||
+            String(s.dataInizioServizioSpecifico).startsWith(oggiIso)));
+      if (!isDiOggi) return false;
+
+      if (volId && s.volontarioId && String(s.volontarioId).trim() === volId) return true;
+      if (volNome && s.volontarioNome && s.volontarioNome.toLowerCase().trim() === volNome) return true;
+      if (sessioneTurno.mezzoScelto && s.mezzo === sessioneTurno.mezzoScelto) return true;
       return false;
     });
-  }, [sessioneTurno, archivioPDF]);
+  }, [sessioneTurno, archivioPDF, appToMeConfermatiIds]);
 
   // Sincronizzazione dello stato dichiarazione AppToMe al cambio volontario/turno
   useEffect(() => {
-    if (sessioneTurno?.attivo && sessioneTurno?.volontarioId) {
+    const volKey = sessioneTurno?.volontarioId || sessioneTurno?.volontarioNome || '';
+    if (sessioneTurno?.attivo && volKey) {
       try {
-        const key = `CROCE_ORO_APPTOME_DICHIARATO_${sessioneTurno.volontarioId}_${sessioneTurno.orarioInizio || 'default'}`;
+        const key = `CROCE_ORO_APPTOME_DICHIARATO_${volKey}_${sessioneTurno.orarioInizio || 'default'}`;
         const val = localStorage.getItem(key) === 'true';
         setAppToMeDichiarato(val);
       } catch {
@@ -4761,23 +4831,78 @@ export default function App() {
     } else {
       setAppToMeDichiarato(false);
     }
-  }, [sessioneTurno?.attivo, sessioneTurno?.volontarioId, sessioneTurno?.orarioInizio]);
+  }, [sessioneTurno?.attivo, sessioneTurno?.volontarioId, sessioneTurno?.volontarioNome, sessioneTurno?.orarioInizio]);
 
   const confermaDichiarazioneAppToMe = () => {
-    setAppToMeDichiarato(true);
-    if (sessioneTurno?.attivo && sessioneTurno?.volontarioId) {
+    const countConfermati = serviziTurnoCorrente.length;
+    const nowIt = formatDateTimeItaly();
+    const volId = (sessioneTurno?.volontarioId || '').trim();
+    const volNomeRaw = (sessioneTurno?.volontarioNome || operatoreAuditNome || '').trim();
+    const volNomeNorm = volNomeRaw.toLowerCase();
+
+    // Raccogli tutti gli ID/codici da marcare definitivamente confermati (sia del turno corrente sia eventuali vecchi residui dello stesso utente)
+    const keysToConfirm = new Set<string>(appToMeConfermatiIds);
+    const itemsToSyncCloud: PdfArchiveItem[] = [];
+
+    for (const s of serviziTurnoCorrente) {
+      if (s.id) keysToConfirm.add(String(s.id));
+      if (s.codice) keysToConfirm.add(String(s.codice));
+    }
+
+    setArchivioPDF((prev) => {
+      const updatedList = prev.map((s) => {
+        if (!s || s.appToMeConfermato === true) return s;
+        const matchTurno = (s.id && keysToConfirm.has(String(s.id))) || (s.codice && keysToConfirm.has(String(s.codice)));
+        const matchSameVol =
+          (volId && s.volontarioId && String(s.volontarioId).trim() === volId) ||
+          (volNomeNorm && s.volontarioNome && s.volontarioNome.toLowerCase().trim() === volNomeNorm);
+        if (matchTurno || matchSameVol) {
+          if (s.id) keysToConfirm.add(String(s.id));
+          if (s.codice) keysToConfirm.add(String(s.codice));
+          const updatedItem: PdfArchiveItem = {
+            ...s,
+            appToMeConfermato: true,
+            appToMeConfermatoIl: nowIt,
+            appToMeConfermatoDa: volNomeRaw || 'Equipaggio',
+          };
+          itemsToSyncCloud.push(updatedItem);
+          return updatedItem;
+        }
+        return s;
+      });
       try {
-        const key = `CROCE_ORO_APPTOME_DICHIARATO_${sessioneTurno.volontarioId}_${sessioneTurno.orarioInizio || 'default'}`;
+        localStorage.setItem('CROCE_ORO_ARCHIVIO_PDF', JSON.stringify(updatedList));
+        localStorage.setItem('CROCE_ORO_SERVIZI_ARCHIVIO', JSON.stringify(updatedList));
+      } catch {}
+      return updatedList;
+    });
+
+    const nextConfermatiIds = Array.from(keysToConfirm).slice(-500);
+    setAppToMeConfermatiIds(nextConfermatiIds);
+    try {
+      localStorage.setItem('CROCE_ORO_APPTOME_CONFERMATI_IDS', JSON.stringify(nextConfermatiIds));
+    } catch {}
+
+    // Sincronizza sul Cloud ogni scheda confermata così non riappare mai più su alcun dispositivo
+    itemsToSyncCloud.forEach((updatedItem) => {
+      realtime.centraleUpdateArchivedService(updatedItem);
+    });
+
+    setAppToMeDichiarato(true);
+    const volKey = sessioneTurno?.volontarioId || sessioneTurno?.volontarioNome || 'default';
+    if (sessioneTurno?.attivo) {
+      try {
+        const key = `CROCE_ORO_APPTOME_DICHIARATO_${volKey}_${sessioneTurno.orarioInizio || 'default'}`;
         localStorage.setItem(key, 'true');
       } catch {}
     }
     setModalServiziTurnoAperta(false);
     setModalConfermaAppToMeAperta(false);
     notificaDatoAllaCentrale(
-      `📲 APPTOME: L'equipaggio ${sessioneTurno.volontarioNome || ''} ha confermato l'avvenuto inserimento di tutti i ${serviziTurnoCorrente.length} servizi del turno sull'Applicazione AppToMe.`,
+      `📲 APPTOME: L'equipaggio ${volNomeRaw} ha confermato l'avvenuto inserimento di tutti i ${countConfermati} servizi del turno sull'Applicazione AppToMe.`,
       'generico'
     );
-    aggiungiNotifica(`✓ Inserimento di tutti i ${serviziTurnoCorrente.length} servizi del turno su AppToMe convalidato. Visualizzazione disattivata per privacy.`, 'sistema');
+    aggiungiNotifica(`✓ Inserimento di tutti i ${countConfermati} servizi del turno su AppToMe convalidato definitivamente.`, 'sistema');
     playRadioChime();
   };
   const [foglioInModifica, setFoglioInModifica] = useState<PdfArchiveItem | null>(null);
@@ -5042,8 +5167,24 @@ export default function App() {
   };
 
   const [codiceRientroScelto, setCodiceRientroScelto] = useState<string>('1');
+  const [destinazioneAutonomaBordo, setDestinazioneAutonomaBordo] = useState<string>('');
+  const [codiceRientroAutonomoBordo, setCodiceRientroAutonomoBordo] = useState<string>('B');
   const [modalAvvisoTelefonataAperta, setModalAvvisoTelefonataAperta] = useState<boolean>(false);
   const [destinazioneAvvisata, setDestinazioneAvvisata] = useState<boolean>(false);
+
+  // Allinea i campi destinazione/codice rientro del terminale di bordo per i servizi autonomi
+  useEffect(() => {
+    if (!missione?.autonomoVolontario) return;
+    setDestinazioneAutonomaBordo(missione.destinazione || '');
+    if (missione.codiceRientro) {
+      const match = CODICI_RIENTRO.find(
+        (c) => missione.codiceRientro === c.label || missione.codiceRientro?.startsWith(`${c.codice} `)
+      );
+      if (match) setCodiceRientroAutonomoBordo(match.codice);
+    } else {
+      setCodiceRientroAutonomoBordo('B');
+    }
+  }, [missione?.codice, missione?.autonomoVolontario, missione?.destinazione, missione?.codiceRientro]);
 
   // Sincronizza lo stato delle strutture veterinarie (partenza e destinazione) se la missione attiva le specifica
   useEffect(() => {
@@ -6586,6 +6727,8 @@ export default function App() {
         }
       } else if (msg.type === 'OPEN_BACHECA_POST') {
         apriBachecaConPostRef.current(msg.data?.postId || null, msg.data?.postPreview);
+      } else if (msg.type === 'OPEN_ASSEMBLEE_SONDAGGI') {
+        setModalAssembleeSondaggiAperta(true);
       } else if (msg.type === 'OPEN_TURNI') {
         setModalTabelloneTurniVolontario(true);
       } else if (msg.type === 'RADIO_BACKGROUND_TRIGGER') {
@@ -6942,19 +7085,17 @@ export default function App() {
     obbligoAdeguamentoCentrale,
   ]);
 
-  // Corsi e Formazione destinati alla sezione del volontario attualmente loggato
+  // Corsi e Formazione destinati alle sezioni del volontario o dipendente attualmente loggato
   const corsiPerVolontarioLoggato = useMemo(() => {
     if (!volontarioLoggatoCorrente) return [];
-    const sezId = volontarioLoggatoCorrente.sezioneAppartenenzaId;
-    const sezAbil = volontarioLoggatoCorrente.sediTurniAbilitate || [];
+    const tutteSezAccount = getSezioniAppartenenzaVolontarioIds(volontarioLoggatoCorrente, true);
 
     return corsiFormazione.filter(c => {
       if (c.stato !== 'Programmato' && c.stato !== 'In Corso') return false;
       if (!c.sezioniDestinatarieIds || c.sezioniDestinatarieIds.length === 0 || c.sezioniDestinatarieIds.includes('tutte') || c.sezioniDestinatarieIds.includes('TUTTE')) {
         return true;
       }
-      if (sezId && c.sezioniDestinatarieIds.includes(sezId)) return true;
-      if (sezAbil.some(sid => c.sezioniDestinatarieIds?.includes(sid))) return true;
+      if (tutteSezAccount.some(sid => c.sezioniDestinatarieIds?.includes(sid))) return true;
       return false;
     });
   }, [volontarioLoggatoCorrente, corsiFormazione]);
@@ -6980,6 +7121,9 @@ export default function App() {
         qualifica: accountSimulato.qualifica,
         sezioneAppartenenzaId: accountSimulato.sezioneAppartenenzaId,
         sezioneAppartenenzaNome: accountSimulato.sezioneAppartenenzaNome,
+        sezioniAppartenenzaIds: accountSimulato.sezioniAppartenenzaIds,
+        sezioniAppartenenzaNomi: accountSimulato.sezioniAppartenenzaNomi,
+        sediTurniAbilitate: accountSimulato.sediTurniAbilitate,
       };
     }
     if (!utenteCentrale) return null;
@@ -6993,6 +7137,9 @@ export default function App() {
         ...utenteCentrale,
         sezioneAppartenenzaId: undefined as string | undefined,
         sezioneAppartenenzaNome: undefined as string | undefined,
+        sezioniAppartenenzaIds: undefined as string[] | undefined,
+        sezioniAppartenenzaNomi: undefined as string[] | undefined,
+        sediTurniAbilitate: undefined as string[] | undefined,
       };
     }
     return {
@@ -7006,6 +7153,9 @@ export default function App() {
       qualifica: currentVol.qualifica,
       sezioneAppartenenzaId: currentVol.sezioneAppartenenzaId,
       sezioneAppartenenzaNome: currentVol.sezioneAppartenenzaNome,
+      sezioniAppartenenzaIds: currentVol.sezioniAppartenenzaIds,
+      sezioniAppartenenzaNomi: currentVol.sezioniAppartenenzaNomi,
+      sediTurniAbilitate: currentVol.sediTurniAbilitate,
     };
   }, [accountSimulato, utenteCentrale, volontari, isCentraleAdmin]);
 
@@ -7598,6 +7748,7 @@ export default function App() {
         sedi: {
           sediAssociative,
           luoghiTimbratura,
+          tipologieSede: getTipologieSedeCatalogo(),
         },
         turni: {
           turniSedi,
@@ -7818,6 +7969,11 @@ export default function App() {
         } else if (macroId === 'sedi') {
           if (Array.isArray(rawData.sediAssociative)) {
             handleAggiornaSedi(rawData.sediAssociative);
+            restoredKeysCount++;
+          }
+          if (Array.isArray(rawData.tipologieSede) && rawData.tipologieSede.length > 0) {
+            const savedTipiSede = salvaTipologieSedeCatalogo(rawData.tipologieSede);
+            realtime.syncTipologieSede(savedTipiSede);
             restoredKeysCount++;
           }
           if (Array.isArray(rawData.luoghiTimbratura)) {
@@ -8352,24 +8508,37 @@ export default function App() {
     const quattordiciGiorniMs = 14 * 24 * 60 * 60 * 1000;
     const oggiIso = formatISODateItaly(new Date());
 
-    const isAdminOrCentrale = ruolo === 'admin' || Boolean(utenteCentrale?.id);
-    const volCorrente = !isAdminOrCentrale && sessioneTurno.volontarioId
-      ? volontariRef.current.find((v) => v.id === sessioneTurno.volontarioId)
+    const isRootAdmin = ruolo === 'admin' && !utenteCentrale?.id && !sessioneTurno.volontarioId;
+    const activeVolId = sessioneTurno.volontarioId || utenteCentrale?.id || '';
+    const volCorrente = activeVolId
+      ? volontariRef.current.find((v) => v.id === activeVolId)
       : undefined;
-    const volSezioneId = String(volCorrente?.sezioneAppartenenzaId || '').trim();
 
     // Processa dal meno recente al più recente così la più nuova resta in cima al Centro Notifiche
     const ordinati = [...notificheBachecaRecenti].sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
 
     for (const notif of ordinati) {
       if (!notif || !notif.postTitolo) continue;
-      if (notif.tipo !== 'nuovo_post' && notif.tipo !== 'nuovo_corso') continue;
+      if (
+        notif.tipo !== 'nuovo_post' &&
+        notif.tipo !== 'nuovo_corso' &&
+        notif.tipo !== 'nuovo_sondaggio' &&
+        notif.tipo !== 'nuova_convocazione'
+      ) {
+        continue;
+      }
       if (notif.createdAt && nowMs - Number(notif.createdAt) > quattordiciGiorniMs) continue;
 
-      // Filtra per sezione se il post è indirizzato a una sezione specifica e il volontario ha una sezione assegnata
+      // Filtra rigorosamente per sezione territoriale se è stata selezionata una sezione specifica
       const targetSecId = String(notif.sezioneTargetId || '').trim();
-      if (!isAdminOrCentrale && targetSecId && targetSecId !== 'tutte' && volSezioneId && volSezioneId !== targetSecId) {
-        continue;
+      const isSezioneSpecifica = Boolean(targetSecId && targetSecId !== 'tutte');
+      if (isSezioneSpecifica && !isRootAdmin) {
+        const destIds = Array.isArray(notif.destinatariVolontariIds) ? notif.destinatariVolontariIds : [];
+        const matchById = activeVolId && destIds.length > 0 ? destIds.includes(activeVolId) : false;
+        const matchBySezione = volCorrente ? isVolontarioInSezione(volCorrente, targetSecId, true) : false;
+        if (!matchById && !matchBySezione) {
+          continue;
+        }
       }
 
       // Se è un corso già iniziato nei giorni scorsi (rimosso dalla bacheca), non notificare
@@ -8381,6 +8550,10 @@ export default function App() {
       const dedupKey =
         notif.tipo === 'nuovo_corso'
           ? `bacheca-corso-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`
+          : notif.tipo === 'nuovo_sondaggio'
+          ? `sondaggio-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`
+          : notif.tipo === 'nuova_convocazione'
+          ? `convocazione-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`
           : `bacheca-post-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`;
 
       const alreadyProcessed =
@@ -8396,6 +8569,24 @@ export default function App() {
             notif.messaggio ||
             `Nuovo corso/formazione in bacheca: "${notif.postTitolo}"${notif.dataInizio ? ` (inizio il ${formatDataItalianaCorso(notif.dataInizio)})` : ''}`,
           linkAzione: { tipo: 'bacheca', idRiferimento: notif.postId },
+          dedupKey
+        });
+      } else if (notif.tipo === 'nuovo_sondaggio') {
+        riceviERegistraNotifica({
+          categoria: 'bacheca',
+          titolo: `🗳️ Nuovo Sondaggio: "${notif.postTitolo}"`,
+          messaggio: notif.messaggio || `Nuovo sondaggio disponibile in Assemblee & Sondaggi: "${notif.postTitolo}"`,
+          priorita: 'Importante',
+          linkAzione: { tipo: 'sondaggio', idRiferimento: notif.postId },
+          dedupKey
+        });
+      } else if (notif.tipo === 'nuova_convocazione') {
+        riceviERegistraNotifica({
+          categoria: 'bacheca',
+          titolo: `📜 Convocazione Assemblea: "${notif.postTitolo}"`,
+          messaggio: notif.messaggio || `Nuova convocazione ufficiale: "${notif.postTitolo}"`,
+          priorita: 'Importante',
+          linkAzione: { tipo: 'sondaggio', idRiferimento: notif.postId },
           dedupKey
         });
       } else {
@@ -9104,11 +9295,27 @@ export default function App() {
         (nomeNormUscita && t.volontarioNome?.trim().toLowerCase() === nomeNormUscita);
 
       const timbServiceAperta = timbratureVolontariRef.current.find(
-        t => matchesVolLogout(t) && !t.orarioUscita && !t.corsoId
+        t => matchesVolLogout(t) && isTimbraturaAttualmentePresente(t) && !t.corsoId
       );
 
       if (timbServiceAperta) {
-        const luoghiAttivi = getLuoghiTimbraturaServizioAttivi(luoghiTimbratura, sediAssociative);
+        const luoghiAttivi = [...getLuoghiTimbraturaServizioAttivi(luoghiTimbratura, sediAssociative)];
+        getAuleFormazioneCatalogo().forEach((aula) => {
+          if (aula.attiva === false || !aula.coordinate) return;
+          const aid = `aula-${aula.id}`;
+          if (!luoghiAttivi.some((p) => p.id === aid || p.nome.toLowerCase() === aula.nome.toLowerCase())) {
+            luoghiAttivi.push({
+              id: aid,
+              nome: `🎓 ${aula.nome}`,
+              codice: aula.codice,
+              indirizzo: aula.indirizzo,
+              coordinate: aula.coordinate,
+              raggioMetri: aula.raggioMetri || 150,
+              tipo: 'corso_formazione',
+              attivo: true,
+            });
+          }
+        });
         const { luogoValido: luogoValidoLogout } = trovaLuogoAutorizzatoPerPosizione(
           posizioneVolontario,
           luoghiAttivi
@@ -9120,21 +9327,29 @@ export default function App() {
             volontarioId: sessioneCorrente.volontarioId,
             volontarioNome: nomeUscita,
             turni: turniSedi,
+            corsiFormazione,
             timbraturaAperta: timbServiceAperta
           });
 
           if (!esitoFinestraLogout.consentita) {
             notificaDatoAllaCentrale(
-              `⚠️ FINE TURNO: ${nomeUscita} ha terminato la sessione alle ${orarioFineTurno}; timbratura di uscita da verificare in Centrale.`,
+              `⚠️ FINE TURNO: ${nomeUscita} ha terminato la sessione alle ${orarioFineTurno}; timbratura di uscita oltre le 24 ore da verificare in Centrale.`,
               'generico'
             );
           } else {
-            const durata = calcolaDurataTimbratura(timbServiceAperta.orarioIngresso, orarioFineTurno);
+            const dataUscitaIso = formatISODateItaly();
+            const durata = calcolaDurataTimbratura(
+              timbServiceAperta.orarioIngresso,
+              orarioFineTurno,
+              timbServiceAperta.data,
+              dataUscitaIso
+            );
             const sedeDifferente = (timbServiceAperta.sede || '').trim().toLowerCase() !== luogoValidoLogout.nome.trim().toLowerCase();
             const updated = timbratureVolontariRef.current.map(t => {
               if (t.id === timbServiceAperta.id) {
                 return {
                   ...t,
+                  dataUscita: dataUscitaIso,
                   orarioUscita: orarioFineTurno,
                   sedeUscita: luogoValidoLogout.nome,
                   coordinateUscita: { lat: posizioneVolontario.lat, lng: posizioneVolontario.lng },
@@ -14046,7 +14261,9 @@ export default function App() {
         chiamante: `Volontario a Bordo (${volNome})`,
         telefono: sessioneTurno.attivo ? (volontari.find(v => v.id === sessioneTurno.volontarioId)?.telefono || '333 1234567') : '333 1234567',
         indirizzo: dati.luogo || 'Sede Croce Oro Massa Carrara',
-        destinazione: undefined, // Segue le consuete regole di istituto / protezione civile
+        destinazione: dati.destinazione?.trim() || undefined,
+        codiceRientro: dati.codiceRientro?.trim() || 'B = Codice Bianco',
+        inAttesaDestinazione: false,
         ambito: dati.ambito,
         sottoAmbitoVet: dati.tipologiaServizio,
         tipologiaServizio: dati.tipologiaServizio,
@@ -14333,8 +14550,9 @@ export default function App() {
       }
 
       // Quando il mezzo arriva sull'obiettivo e non c'è ancora destinazione:
-      // Allerta la Centrale facendo suonare la sirena e pone il mezzo in attesa con invito a chiamare
-      if (!missione.destinazione || missione.destinazione.trim() === '') {
+      // Per i servizi gestiti dalla Centrale allerta con sirena e mette in attesa destinazione.
+      // Per i servizi autonomi avviati dal volontario la destinazione dalla Centrale NON è obbligatoria!
+      if (!missione.autonomoVolontario && (!missione.destinazione || missione.destinazione.trim() === '')) {
         const missioneAggiornata: MissionData = {
           ...missione,
           inAttesaDestinazione: true
@@ -14350,7 +14568,7 @@ export default function App() {
         );
       } else {
         notificaDatoAllaCentrale(
-          `⏱️ Registrato orario: [${etichetta}] alle ore ${timeStr} (${missione.codice})`,
+          `⏱️ Registrato orario: [${etichetta}] alle ore ${timeStr} (${missione.codice})${missione.autonomoVolontario ? ' [Servizio Autonomo]' : ''}`,
           'orario'
         );
       }
@@ -14618,6 +14836,41 @@ export default function App() {
       );
 
       setModalAvvisoTelefonataAperta(true);
+    };
+
+    const handleSalvaDestinazioneAutonomaBordo = (nuovaDest?: string, nuovoCod?: string) => {
+      if (!missione || !missione.autonomoVolontario) return;
+      const destPulita = (nuovaDest !== undefined ? nuovaDest : destinazioneAutonomaBordo).trim();
+      const codKey = nuovoCod !== undefined ? nuovoCod : codiceRientroAutonomoBordo;
+      const codObj = CODICI_RIENTRO.find((c) => c.codice === codKey);
+      const codLabel = codObj ? codObj.label : 'B = Codice Bianco';
+
+      const missioneAggiornata: MissionData = {
+        ...missione,
+        destinazione: destPulita || missione.destinazione || undefined,
+        codiceRientro: codLabel,
+        inAttesaDestinazione: false,
+      };
+      missioneRef.current = missioneAggiornata;
+      setMissione(missioneAggiornata);
+      try {
+        localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(missioneAggiornata));
+      } catch {}
+
+      realtime.updateDestinationAndReturnCode(
+        missioneAggiornata.destinazione || '',
+        codLabel,
+        missione.codice,
+        missione.datiProprietarioCentrale,
+        missione.isStrutturaVeterinaria
+      );
+      if (destPulita) {
+        salvaIndirizzoInCollezione(destPulita, 'destinazione');
+      }
+      aggiungiNotifica(
+        `✅ Servizio Autonomo aggiornato: ${missioneAggiornata.destinazione ? `Destinazione "${missioneAggiornata.destinazione}" • ` : ''}Codice Rientro [${codLabel}]`,
+        'mezzo'
+      );
     };
 
     const handleAggiornaObiettivoPartenza = () => {
@@ -15108,6 +15361,9 @@ KM TOTALI: ${kmTot} KM`;
         if (Array.isArray(s.tipologieMezzo) && s.tipologieMezzo.length > 0) {
           applicaTipologieMezzoDaSync(s.tipologieMezzo, s.tipologieMezzoUpdatedAt);
         }
+        if (Array.isArray(s.tipologieSede) && s.tipologieSede.length > 0) {
+          applicaTipologieSedeDaSync(s.tipologieSede, s.tipologieSedeUpdatedAt);
+        }
         if (Array.isArray(s.tipiTurno)) {
           applicaTipiTurnoDaSync(s.tipiTurno, s.tipiTurnoUpdatedAt);
         }
@@ -15392,6 +15648,9 @@ KM TOTALI: ${kmTot} KM`;
         }
         if (Array.isArray(s.tipologieMezzo) && s.tipologieMezzo.length > 0) {
           applicaTipologieMezzoDaSync(s.tipologieMezzo, s.tipologieMezzoUpdatedAt);
+        }
+        if (Array.isArray(s.tipologieSede) && s.tipologieSede.length > 0) {
+          applicaTipologieSedeDaSync(s.tipologieSede, s.tipologieSedeUpdatedAt);
         }
         if (Array.isArray(s.tipiTurno)) {
           applicaTipiTurnoDaSync(s.tipiTurno, s.tipiTurnoUpdatedAt);
@@ -17601,26 +17860,37 @@ KM TOTALI: ${kmTot} KM`;
               dedupKey: `bacheca-comm-${notif.id || `${notif.postId}-${notif.autoreCommento || ''}-${notif.messaggio || ''}`}`
             });
           }
-        } else if (notif.tipo === 'nuovo_post' || notif.tipo === 'nuovo_corso') {
+        } else if (
+          notif.tipo === 'nuovo_post' ||
+          notif.tipo === 'nuovo_corso' ||
+          notif.tipo === 'nuovo_sondaggio' ||
+          notif.tipo === 'nuova_convocazione'
+        ) {
           applicaNotificheBachecaRecenti([
             {
               ...notif,
               id: notif.id || `bacheca-${notif.tipo}-${notif.postId || Date.now()}`,
               createdAt: Number(notif.createdAt) || Date.now(),
-              soloInApp: true,
+              soloInApp: notif.soloInApp === true,
             }
           ]);
 
           if (!accountKey) return;
 
-          const isAdminOrCentrale = ruoloRef.current === 'admin' || Boolean(utenteCentraleRef.current?.id);
-          const volCorrente = !isAdminOrCentrale && volIdCorrente
-            ? volontariRef.current.find((v) => v.id === volIdCorrente)
+          const isRootAdmin = ruoloRef.current === 'admin' && !utenteCentraleRef.current?.id && !volIdCorrente;
+          const activeVolId = volIdCorrente || utenteCentraleRef.current?.id || '';
+          const volCorrente = activeVolId
+            ? volontariRef.current.find((v) => v.id === activeVolId)
             : undefined;
-          const volSezioneId = String(volCorrente?.sezioneAppartenenzaId || '').trim();
           const targetSecId = String(notif.sezioneTargetId || '').trim();
-          if (!isAdminOrCentrale && targetSecId && targetSecId !== 'tutte' && volSezioneId && volSezioneId !== targetSecId) {
-            return;
+          const isSezioneSpecifica = Boolean(targetSecId && targetSecId !== 'tutte');
+          if (isSezioneSpecifica && !isRootAdmin) {
+            const destIds = Array.isArray(notif.destinatariVolontariIds) ? notif.destinatariVolontariIds : [];
+            const matchById = activeVolId && destIds.length > 0 ? destIds.includes(activeVolId) : false;
+            const matchBySezione = volCorrente ? isVolontarioInSezione(volCorrente, targetSecId, true) : false;
+            if (!matchById && !matchBySezione) {
+              return;
+            }
           }
 
           if (notif.tipo === 'nuovo_corso') {
@@ -17632,6 +17902,24 @@ KM TOTALI: ${kmTot} KM`;
                 `Nuovo corso/formazione in bacheca: "${notif.postTitolo}"${notif.dataInizio ? ` (inizio il ${formatDataItalianaCorso(notif.dataInizio)})` : ''}`,
               linkAzione: { tipo: 'bacheca', idRiferimento: notif.postId },
               dedupKey: `bacheca-corso-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`
+            });
+          } else if (notif.tipo === 'nuovo_sondaggio') {
+            riceviERegistraNotifica({
+              categoria: 'bacheca',
+              titolo: `🗳️ Nuovo Sondaggio: "${notif.postTitolo}"`,
+              messaggio: notif.messaggio || `Nuovo sondaggio disponibile in Assemblee & Sondaggi: "${notif.postTitolo}"`,
+              priorita: 'Importante',
+              linkAzione: { tipo: 'sondaggio', idRiferimento: notif.postId },
+              dedupKey: `sondaggio-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`
+            });
+          } else if (notif.tipo === 'nuova_convocazione') {
+            riceviERegistraNotifica({
+              categoria: 'bacheca',
+              titolo: `📜 Convocazione Assemblea: "${notif.postTitolo}"`,
+              messaggio: notif.messaggio || `Nuova convocazione ufficiale: "${notif.postTitolo}"`,
+              priorita: 'Importante',
+              linkAzione: { tipo: 'sondaggio', idRiferimento: notif.postId },
+              dedupKey: `convocazione-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`
             });
           } else {
             riceviERegistraNotifica({
@@ -17876,6 +18164,11 @@ KM TOTALI: ${kmTot} KM`;
           applicaTipologieMezzoDaSync(payload.tipologieMezzo, payload.updatedAt);
         }
       }),
+      realtime.on('TIPOLOGIE_SEDE_UPDATED', (payload: any) => {
+        if (Array.isArray(payload?.tipologieSede) && payload.tipologieSede.length > 0) {
+          applicaTipologieSedeDaSync(payload.tipologieSede, payload.updatedAt);
+        }
+      }),
       realtime.on('TIPI_TURNO_UPDATED', (payload: any) => {
         if (Array.isArray(payload?.tipiTurno)) {
           applicaTipiTurnoDaSync(payload.tipiTurno, payload.updatedAt);
@@ -17957,6 +18250,7 @@ KM TOTALI: ${kmTot} KM`;
           categorieMansioni: getCategorieMansioni(),
           customEmojiIcons: getCustomEmojiIcons(),
           tipologieMezzo: getTipologieMezzoCatalogo(),
+          tipologieSede: getTipologieSedeCatalogo(),
           tipiTurno: getTipiTurnoCatalogo(),
           nomiDatabase: getNomiDatabaseSyncPayload(),
           rubricaNumeriUtili: getRubricaNumeriUtili(),
@@ -18036,6 +18330,7 @@ KM TOTALI: ${kmTot} KM`;
             categorieMansioni: getCategorieMansioni(),
             customEmojiIcons: getCustomEmojiIcons(),
             tipologieMezzo: getTipologieMezzoCatalogo(),
+            tipologieSede: getTipologieSedeCatalogo(),
             tipiTurno: getTipiTurnoCatalogo(),
             nomiDatabase: getNomiDatabaseSyncPayload(),
             rubricaNumeriUtili: getRubricaNumeriUtili(),
@@ -18848,6 +19143,7 @@ KM TOTALI: ${kmTot} KM`;
           onAggiornaMagazzinoVestiario={handleAggiornaMagazzinoVestiario}
           movimentiMagazzino={movimentiMagazzino}
           onAggiornaMovimentiMagazzino={handleAggiornaMovimenti}
+          contatti={contatti}
         />
         <ModalStatoConnessione
           isOpen={modalConnessioneAperta}
@@ -18879,6 +19175,7 @@ KM TOTALI: ${kmTot} KM`;
               categorieMansioni: getCategorieMansioni(),
               customEmojiIcons: getCustomEmojiIcons(),
               tipologieMezzo: getTipologieMezzoCatalogo(),
+              tipologieSede: getTipologieSedeCatalogo(),
               tipiTurno: getTipiTurnoCatalogo(),
               mezziFlotta,
               nomiDatabase: getNomiDatabaseSyncPayload(),
@@ -19319,12 +19616,34 @@ KM TOTALI: ${kmTot} KM`;
                     <button
                       type="button"
                       onClick={() => setModalCentroNotificheAperta(true)}
-                      className={`px-2 py-1 rounded-lg font-bold text-[10.5px] sm:text-[11px] flex items-center gap-1 transition-all shadow-sm border whitespace-nowrap shrink-0 cursor-pointer ${
-                        isWeb ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300' : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      className={`relative px-2 py-1 rounded-lg font-bold text-[10.5px] sm:text-[11px] flex items-center gap-1 transition-all shadow-sm border whitespace-nowrap shrink-0 cursor-pointer ${
+                        conteggioNotificheNonLette > 0
+                          ? isWeb
+                            ? 'bg-red-50 hover:bg-red-100 text-slate-900 border-red-400'
+                            : 'bg-slate-800 hover:bg-slate-700 text-white border-red-500/70'
+                          : isWeb
+                          ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                       }`}
-                      style={isWeb ? { backgroundColor: '#f1f5f9', color: '#0f172a', borderColor: '#cbd5e1' } : undefined}
-                      title="Centro Notifiche account"
+                      style={
+                        isWeb
+                          ? conteggioNotificheNonLette > 0
+                            ? { backgroundColor: '#fef2f2', color: '#0f172a', borderColor: '#f87171' }
+                            : { backgroundColor: '#f1f5f9', color: '#0f172a', borderColor: '#cbd5e1' }
+                          : undefined
+                      }
+                      title={
+                        conteggioNotificheNonLette > 0
+                          ? `Centro Notifiche (${conteggioNotificheNonLette} non lette)`
+                          : 'Centro Notifiche account'
+                      }
                     >
+                      {conteggioNotificheNonLette > 0 && (
+                        <span
+                          className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-slate-950 animate-pulse"
+                          aria-hidden="true"
+                        />
+                      )}
                       <Bell className={`w-3.5 h-3.5 shrink-0 ${conteggioNotificheNonLette > 0 ? 'text-amber-500' : 'text-slate-400'}`} />
                       <span className="hidden md:inline">Notifiche</span>
                       {conteggioNotificheNonLette > 0 ? (
@@ -20377,6 +20696,7 @@ KM TOTALI: ${kmTot} KM`;
             onAggiornaMagazzinoVestiario={handleAggiornaMagazzinoVestiario}
             movimentiMagazzino={movimentiMagazzino}
             onAggiornaMovimentiMagazzino={handleAggiornaMovimenti}
+            contatti={contatti}
           />
         )}
 
@@ -21126,7 +21446,7 @@ KM TOTALI: ${kmTot} KM`;
                               onClick={() => setModalConfermaAppToMeAperta(true)}
                               className="py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] uppercase flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
                             >
-                              <span>✅ Dichiara AppToMe</span>
+                              <span>✅ Conferma Inserimento Concluso</span>
                             </button>
                           </div>
                         </div>
@@ -21587,30 +21907,130 @@ KM TOTALI: ${kmTot} KM`;
 
                         {/* Destinazione / Ospedale / Struttura - Cliccabile direttamente per navigatore Turn-by-Turn */}
                         {missioneVisualizzata.destinazione ? (
-                          <div
-                            onClick={() => avviaNavigatorePercorsoVeloce(missioneVisualizzata.destinazione!, 'bordo')}
-                            className="bg-gradient-to-r from-emerald-50 to-emerald-100 hover:from-emerald-100 hover:to-emerald-200 p-2.5 rounded-xl border-2 border-emerald-400 hover:border-emerald-600 transition-all shadow-sm active:scale-[0.98] group cursor-pointer"
-                            title="Clicca per avviare subito il navigatore con il percorso più veloce verso l'ospedale o la destinazione"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-[10px] uppercase font-black text-emerald-950 flex items-center gap-1">
-                                <Building2 className="w-3.5 h-3.5 text-emerald-600 animate-pulse" /> Destinazione / Clinica
+                          <div className="space-y-1.5">
+                            <div
+                              onClick={() => avviaNavigatorePercorsoVeloce(missioneVisualizzata.destinazione!, 'bordo')}
+                              className="bg-gradient-to-r from-emerald-50 to-emerald-100 hover:from-emerald-100 hover:to-emerald-200 p-2.5 rounded-xl border-2 border-emerald-400 hover:border-emerald-600 transition-all shadow-sm active:scale-[0.98] group cursor-pointer"
+                              title="Clicca per avviare subito il navigatore con il percorso più veloce verso l'ospedale o la destinazione"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] uppercase font-black text-emerald-950 flex items-center gap-1">
+                                  <Building2 className="w-3.5 h-3.5 text-emerald-600 animate-pulse" /> Destinazione / Clinica
+                                </span>
+                                <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-600 text-white flex items-center gap-1 group-hover:bg-emerald-700 shadow-sm">
+                                  <Navigation className="w-2.5 h-2.5" /> ⚡ Naviga a Destinazione
+                                </span>
+                              </div>
+                              <span className="font-black text-slate-900 text-xs mt-1 block group-hover:text-emerald-950 leading-snug">
+                                {missioneVisualizzata.destinazione}
                               </span>
-                              <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-600 text-white flex items-center gap-1 group-hover:bg-emerald-700 shadow-sm">
-                                <Navigation className="w-2.5 h-2.5" /> ⚡ Naviga a Destinazione
+                              {missioneVisualizzata.codiceRientro && (
+                                <div className={`mt-1 px-2 py-0.5 rounded-md text-[10px] font-black inline-flex items-center gap-1 ${
+                                  missioneVisualizzata.codiceRientro.toLowerCase().includes('bianco')
+                                    ? 'bg-white text-slate-900 border border-slate-400'
+                                    : 'bg-emerald-700 text-white'
+                                }`}>
+                                  <span>🚑 Codice Rientro: {missioneVisualizzata.codiceRientro}</span>
+                                </div>
+                              )}
+                              <span className="text-[10px] text-emerald-700 font-bold mt-1 flex items-center gap-1">
+                                <span>🧭 Tocca qui per avviare il navigatore verso la struttura</span>
                               </span>
                             </div>
-                            <span className="font-black text-slate-900 text-xs mt-1 block group-hover:text-emerald-950 leading-snug">
-                              {missioneVisualizzata.destinazione}
-                            </span>
-                            {missioneVisualizzata.codiceRientro && (
-                              <div className="mt-1 px-2 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1">
-                                <span>🚑 Codice Rientro: {missioneVisualizzata.codiceRientro}</span>
+                            {Boolean(missioneVisualizzata.autonomoVolontario) && !isSchedaBloccata && (
+                              <div className="bg-slate-100 border border-slate-300 rounded-xl p-2 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                                <span className="font-black text-slate-700 uppercase">Codice rientro:</span>
+                                <select
+                                  value={codiceRientroAutonomoBordo}
+                                  onChange={(e) => {
+                                    const nextCod = e.target.value;
+                                    setCodiceRientroAutonomoBordo(nextCod);
+                                    handleSalvaDestinazioneAutonomaBordo(missioneVisualizzata.destinazione, nextCod);
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-900 font-bold text-[10.5px] cursor-pointer"
+                                >
+                                  {CODICI_RIENTRO.filter((c) => c.codice !== '4').map((c) => (
+                                    <option key={c.codice} value={c.codice}>
+                                      {c.label}
+                                    </option>
+                                  ))}
+                                </select>
                               </div>
                             )}
-                            <span className="text-[10px] text-emerald-700 font-bold mt-1 flex items-center gap-1">
-                              <span>🧭 Tocca qui per avviare il navigatore verso la struttura</span>
-                            </span>
+                          </div>
+                        ) : Boolean(missioneVisualizzata.autonomoVolontario) ? (
+                          /* SERVIZIO AUTONOMO: DESTINAZIONE GESTITA IN AUTONOMIA (NON OBBLIGATORIA DALLA CENTRALE) */
+                          <div className="bg-gradient-to-br from-emerald-50 to-slate-100 border-2 border-emerald-500/70 rounded-xl p-3 text-slate-900 shadow-sm space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-[10.5px] font-black uppercase text-emerald-950 flex items-center gap-1.5">
+                                <Building2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>Servizio Autonomo — Destinazione & Codice Rientro</span>
+                              </span>
+                              <span className="text-[9.5px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                Centrale non obbligatoria
+                              </span>
+                            </div>
+                            <p className="text-[10.5px] text-slate-700 leading-snug">
+                              Puoi proseguire subito con i tasti orari in autonomia (anche senza attendere la Centrale) oppure inserire qui la tua destinazione e scegliere il codice di rientro (anche <strong>Codice Bianco</strong>):
+                            </p>
+                            {!isSchedaBloccata && (
+                              <div className="space-y-1.5">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={destinazioneAutonomaBordo}
+                                    onChange={(e) => setDestinazioneAutonomaBordo(e.target.value)}
+                                    placeholder="Destinazione (opzionale)..."
+                                    className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                  />
+                                  <select
+                                    value={codiceRientroAutonomoBordo}
+                                    onChange={(e) => {
+                                      const nextCod = e.target.value;
+                                      setCodiceRientroAutonomoBordo(nextCod);
+                                      handleSalvaDestinazioneAutonomaBordo(destinazioneAutonomaBordo, nextCod);
+                                    }}
+                                    className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 text-[11px] font-bold cursor-pointer focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                  >
+                                    {CODICI_RIENTRO.filter((c) => c.codice !== '4').map((c) => (
+                                      <option key={c.codice} value={c.codice}>
+                                        {c.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    {SEDI_CROCE_ORO.slice(0, 2).map((sede) => (
+                                      <button
+                                        key={`aut-sede-${sede.id}`}
+                                        type="button"
+                                        onClick={() => {
+                                          const destVal = `${sede.nome}, ${sede.indirizzoCompleto}`;
+                                          setDestinazioneAutonomaBordo(destVal);
+                                          handleSalvaDestinazioneAutonomaBordo(destVal, codiceRientroAutonomoBordo);
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-white hover:bg-emerald-100 border border-slate-300 text-[9.5px] font-bold text-slate-700 cursor-pointer"
+                                      >
+                                        {sede.nome.split(' ')[0]} {sede.nome.split(' ')[1] || ''}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSalvaDestinazioneAutonomaBordo()}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[10px] uppercase cursor-pointer"
+                                  >
+                                    Salva Destinazione / Codice
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                            {missioneVisualizzata.codiceRientro && (
+                              <div className="px-2 py-0.5 rounded-md bg-white text-slate-900 border border-slate-300 text-[10px] font-black inline-flex items-center gap-1">
+                                <span>🚑 Codice Rientro Attuale: {missioneVisualizzata.codiceRientro}</span>
+                              </div>
+                            )}
                           </div>
                         ) : (
                           /* STATO ATTESA DESTINAZIONE DA CENTRALE (FINCHÉ NON TRASMESSA) */
@@ -22281,7 +22701,7 @@ KM TOTALI: ${kmTot} KM`;
                                           );
                                           return;
                                         }
-                                        if (!missioneVisualizzata.destinazione && tempiVisualizzati.sulPosto) {
+                                        if (!missioneVisualizzata.autonomoVolontario && !missioneVisualizzata.destinazione && tempiVisualizzati.sulPosto) {
                                           aggiungiNotifica("⚠️ In attesa che la Centrale Operativa indichi il luogo di destinazione (attendi sul posto)!", "sistema");
                                           return;
                                         }
@@ -22295,7 +22715,7 @@ KM TOTALI: ${kmTot} KM`;
                                           ? 'bg-emerald-700 text-white cursor-not-allowed shadow-sm opacity-95'
                                           : (missioneVisualizzata?.annullata || saltaOrariObiettivoEDestinazione)
                                           ? 'bg-slate-800 text-slate-500 border border-slate-700/60 cursor-not-allowed opacity-60'
-                                          : !missioneVisualizzata.destinazione && tempiVisualizzati.sulPosto
+                                          : !missioneVisualizzata.autonomoVolontario && !missioneVisualizzata.destinazione && tempiVisualizzati.sulPosto
                                           ? 'bg-amber-600/70 text-amber-100 border border-amber-500 cursor-pointer'
                                           : 'bg-slate-600 hover:bg-slate-700 text-white cursor-pointer active:scale-95'
                                       }`}
@@ -22317,7 +22737,7 @@ KM TOTALI: ${kmTot} KM`;
                                           ? `❌ Non Richiesto`
                                           : tempiVisualizzati.partenzaObiettivo
                                           ? `🔒 ${tempiVisualizzati.partenzaObiettivo}`
-                                          : (!missioneVisualizzata.destinazione && tempiVisualizzati.sulPosto ? '⏳ Attesa Dest.' : missioneVisualizzata.destinazione ? '▶ Avvia Navigatore' : '-')}
+                                          : (!missioneVisualizzata.autonomoVolontario && !missioneVisualizzata.destinazione && tempiVisualizzati.sulPosto ? '⏳ Attesa Dest.' : missioneVisualizzata.destinazione ? '▶ Avvia Navigatore' : '-')}
                                       </span>
                                     </button>
                                     {!isSchedaBloccata && !missioneVisualizzata?.annullata && !saltaOrariObiettivoEDestinazione && tempiVisualizzati.partenzaObiettivo && missioneVisualizzata?.destinazione && (
@@ -24000,7 +24420,7 @@ KM TOTALI: ${kmTot} KM`;
                           if (el) el.scrollIntoView({ behavior: 'smooth' });
                         }}
                         className={`px-3 py-1.5 rounded-lg text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer ${
-                          (missione.inAttesaDestinazione || tempi.sulPosto) && !missione.destinazione
+                          !missione.autonomoVolontario && (missione.inAttesaDestinazione || tempi.sulPosto) && !missione.destinazione
                             ? 'bg-gradient-to-r from-red-600 to-amber-600 animate-pulse ring-2 ring-white'
                             : 'bg-emerald-600 hover:bg-emerald-500'
                         }`}
@@ -24508,18 +24928,20 @@ KM TOTALI: ${kmTot} KM`;
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
                     <div className="flex items-center gap-2.5">
                       <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-lg font-black shrink-0 shadow-md ${
-                        missione.inAttesaDestinazione || tempi.sulPosto
+                        !missione.autonomoVolontario && (missione.inAttesaDestinazione || tempi.sulPosto)
                           ? 'bg-red-600 text-white animate-bounce'
                           : 'bg-amber-500 text-slate-950'
                       }`}>
-                        {missione.inAttesaDestinazione || tempi.sulPosto ? '🚨' : '🏥'}
+                        {!missione.autonomoVolontario && (missione.inAttesaDestinazione || tempi.sulPosto) ? '🚨' : '🏥'}
                       </div>
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="text-xs sm:text-sm font-black text-amber-300 uppercase tracking-wide">
-                            {missione.inAttesaDestinazione || tempi.sulPosto
+                            {!missione.autonomoVolontario && (missione.inAttesaDestinazione || tempi.sulPosto)
                               ? 'MEZZO SUL POSTO: IN ATTESA DI DESTINAZIONE E CODICE RIENTRO!'
-                              : `Assegnazione Destinazione e Codice di Rientro (${missione.codice})`}
+                              : missione.autonomoVolontario
+                                ? `Servizio Autonomo — Destinazione e Codice di Rientro Opzionali (${missione.codice})`
+                                : `Assegnazione Destinazione e Codice di Rientro (${missione.codice})`}
                           </h3>
                           {missione.destinazione && (
                             <span className="text-[10px] bg-emerald-950 text-emerald-300 border border-emerald-500/50 px-2 py-0.5 rounded-full font-bold">
@@ -24528,11 +24950,13 @@ KM TOTALI: ${kmTot} KM`;
                           )}
                         </div>
                         <p className="text-[11px] text-slate-300 mt-0.5">
-                          {tempi.sulPosto
-                            ? `L'equipaggio ${missione.mezzoAssegnato} è arrivato sul posto alle ore ${tempi.sulPosto}. Assegna la destinazione e il codice, poi trasmetti.`
-                            : missione.destinazione
-                              ? `Destinazione attuale a bordo mezzo: "${missione.destinazione}" (${missione.codiceRientro || 'Codice non indicato'}). Puoi aggiornare o ri-trasmettere in qualunque momento.`
-                              : `Seleziona o digita la destinazione e indica il codice di rientro prima di trasmettere al mezzo.`}
+                          {missione.autonomoVolontario
+                            ? `Servizio avviato in autonomia dall'equipaggio ${missione.mezzoAssegnato}: non è obbligatorio inviare una destinazione (l'equipaggio può procedere anche con Codice Bianco). Puoi comunque aggiornarla da qui se serve.`
+                            : tempi.sulPosto
+                              ? `L'equipaggio ${missione.mezzoAssegnato} è arrivato sul posto alle ore ${tempi.sulPosto}. Assegna la destinazione e il codice, poi trasmetti.`
+                              : missione.destinazione
+                                ? `Destinazione attuale a bordo mezzo: "${missione.destinazione}" (${missione.codiceRientro || 'Codice non indicato'}). Puoi aggiornare o ri-trasmettere in qualunque momento.`
+                                : `Seleziona o digita la destinazione e indica il codice di rientro prima di trasmettere al mezzo.`}
                         </p>
                       </div>
                     </div>
@@ -24549,14 +24973,18 @@ KM TOTALI: ${kmTot} KM`;
                     )}
                   </div>
 
-                  {/* 1. SELEZIONE CODICE DI RIENTRO (OBBLIGATORIO) */}
+                  {/* 1. SELEZIONE CODICE DI RIENTRO */}
                   <div>
-                    <label className="block text-slate-200 font-bold mb-1.5 uppercase text-[11px] flex items-center justify-between">
-                      <span>1. Codice di Rientro Mezzo (Obbligatorio)</span>
-                      <span className="text-[10px] text-amber-400 font-normal">0=Sede | 1=Verde | 2=Giallo | 3=Rosso | 4=Deceduto</span>
+                    <label className="block text-slate-200 font-bold mb-1.5 uppercase text-[11px] flex items-center justify-between flex-wrap gap-1">
+                      <span>1. Codice di Rientro Mezzo ({missione.autonomoVolontario ? 'Opzionale — anche Bianco' : 'Obbligatorio'})</span>
+                      <span className="text-[10px] text-amber-400 font-normal">
+                        {missione.autonomoVolontario
+                          ? '0=Sede | B=Bianco | 1=Verde | 2=Giallo | 3=Rosso | 4=Deceduto'
+                          : '0=Sede | 1=Verde | 2=Giallo | 3=Rosso | 4=Deceduto'}
+                      </span>
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
-                      {CODICI_RIENTRO.map((c) => (
+                      {CODICI_RIENTRO.filter((c) => !c.soloAutonomo || Boolean(missione.autonomoVolontario)).map((c) => (
                         <button
                           key={c.codice}
                           type="button"
@@ -24568,7 +24996,9 @@ KM TOTALI: ${kmTot} KM`;
                           }`}
                         >
                           <span className="line-clamp-1">{c.label}</span>
-                          {codiceRientroScelto === c.codice && <Check className="w-4 h-4 shrink-0 ml-1 text-white" />}
+                          {codiceRientroScelto === c.codice && (
+                            <Check className={`w-4 h-4 shrink-0 ml-1 ${c.codice === 'B' ? 'text-slate-950' : 'text-white'}`} />
+                          )}
                         </button>
                       ))}
                     </div>
@@ -28567,6 +28997,7 @@ KM TOTALI: ${kmTot} KM`;
         onAggiornaMagazzinoVestiario={handleAggiornaMagazzinoVestiario}
         movimentiMagazzino={movimentiMagazzino}
         onAggiornaMovimentiMagazzino={handleAggiornaMovimenti}
+        contatti={contatti}
       />
 
       {/* MODALE ACCESSO WEB PC DA QUALSIASI BROWSER */}
@@ -28899,6 +29330,7 @@ KM TOTALI: ${kmTot} KM`;
             categorieMansioni: getCategorieMansioni(),
             customEmojiIcons: getCustomEmojiIcons(),
             tipologieMezzo: getTipologieMezzoCatalogo(),
+            tipologieSede: getTipologieSedeCatalogo(),
             tipiTurno: getTipiTurnoCatalogo(),
             mezziFlotta,
             nomiDatabase: getNomiDatabaseSyncPayload(),
@@ -30645,7 +31077,7 @@ KM TOTALI: ${kmTot} KM`;
             ) : (
               <>
                 <div className="p-3 bg-amber-500/15 border border-amber-500/40 rounded-xl text-xs text-amber-200 mt-3 shrink-0 leading-relaxed">
-                  💡 <strong>Istruzioni:</strong> Copia o consulta gli orari e i KM di ciascun servizio per inserirli nella tua app <strong>AppToMe</strong>. Una volta completato l'inserimento, clicca su <strong>"Dichiara Inserimento su AppToMe"</strong> per confermare alla Centrale.
+                  💡 <strong>Istruzioni:</strong> Copia o consulta gli orari e i KM di ciascun servizio per inserirli nella tua app <strong>AppToMe</strong>. Una volta completato l'inserimento, clicca su <strong>"Conferma Inserimento Concluso"</strong> per confermare alla Centrale.
                 </div>
 
                 {/* Lista dei Servizi del Turno */}
@@ -30789,7 +31221,7 @@ KM TOTALI: ${kmTot} KM`;
                     className="w-full sm:w-auto px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all cursor-pointer border border-emerald-400/50"
                   >
                     <CheckCircle2 className="w-4 h-4 text-white" />
-                    <span>Dichiara Inserimento su AppToMe ({serviziTurnoCorrente.length} Servizi)</span>
+                    <span>Conferma Inserimento Concluso ({serviziTurnoCorrente.length} Servizi)</span>
                   </button>
                 </div>
               </>
@@ -31023,6 +31455,10 @@ KM TOTALI: ${kmTot} KM`;
         isAdmin={isCentraleAdmin}
         isPresidente={Boolean(volontarioLoggatoCorrente?.caricaConsiglioDirettivo?.toLowerCase().includes('presidente') || utenteCentraleLive?.caricaConsiglioDirettivo?.toLowerCase().includes('presidente'))}
         sezioneVolontarioNome={(() => {
+          const accountRef = volontarioLoggatoCorrente || utenteCentraleLive;
+          if (Array.isArray(accountRef?.sezioniAppartenenzaNomi) && accountRef.sezioniAppartenenzaNomi.length > 1) {
+            return accountRef.sezioniAppartenenzaNomi.join(' • ');
+          }
           const nomeEsplicito =
             volontarioLoggatoCorrente?.sezioneAppartenenzaNome ||
             utenteCentraleLive?.sezioneAppartenenzaNome;
@@ -31033,6 +31469,7 @@ KM TOTALI: ${kmTot} KM`;
           return sezId ? sediAssociative.find((s) => s.id === sezId)?.nome : undefined;
         })()}
         sezioneVolontarioId={volontarioLoggatoCorrente?.sezioneAppartenenzaId || utenteCentraleLive?.sezioneAppartenenzaId || undefined}
+        sezioniVolontarioIds={getSezioniAppartenenzaVolontarioIds(volontarioLoggatoCorrente || utenteCentraleLive, true)}
         sedi={sediAssociative}
         highlightPostId={bachecaHighlightPostId}
         onClearHighlight={() => setBachecaHighlightPostId(null)}
@@ -31261,6 +31698,8 @@ KM TOTALI: ${kmTot} KM`;
           onClose={() => setCorsoSelezionatoVolontario(null)}
           onIscriviti={handleIscrivitiAlCorso}
           onTimbraPresenzaGPS={handleTimbraPresenzaGPSCorso}
+          luoghiTimbratura={luoghiTimbratura}
+          sedi={sediAssociative}
         />
       )}
 

@@ -577,6 +577,8 @@ export interface ServerState {
   mezziFlottaUpdatedAt?: number;
   tipologieMezzo?: any[];
   tipologieMezzoUpdatedAt?: number;
+  tipologieSede?: any[];
+  tipologieSedeUpdatedAt?: number;
   tipiTurno?: any[];
   tipiTurnoUpdatedAt?: number;
   metodiPagamentoCustom?: any[];
@@ -1116,6 +1118,8 @@ function loadPersistedState(): ServerState {
           mezziFlottaUpdatedAt: typeof parsed.mezziFlottaUpdatedAt === 'number' ? parsed.mezziFlottaUpdatedAt : undefined,
           tipologieMezzo: Array.isArray(parsed.tipologieMezzo) ? parsed.tipologieMezzo : undefined,
           tipologieMezzoUpdatedAt: typeof parsed.tipologieMezzoUpdatedAt === 'number' ? parsed.tipologieMezzoUpdatedAt : undefined,
+          tipologieSede: Array.isArray(parsed.tipologieSede) ? parsed.tipologieSede : undefined,
+          tipologieSedeUpdatedAt: typeof parsed.tipologieSedeUpdatedAt === 'number' ? parsed.tipologieSedeUpdatedAt : undefined,
           tipiTurno: Array.isArray(parsed.tipiTurno) ? parsed.tipiTurno : undefined,
           tipiTurnoUpdatedAt: typeof parsed.tipiTurnoUpdatedAt === 'number' ? parsed.tipiTurnoUpdatedAt : undefined,
           metodiPagamentoCustom: Array.isArray(parsed.metodiPagamentoCustom) ? parsed.metodiPagamentoCustom : undefined,
@@ -5990,6 +5994,22 @@ async function startServer() {
             break;
           }
 
+          case 'UPDATE_TIPOLOGIE_SEDE': {
+            const incomingTs = typeof data?.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : Date.now();
+            const currTs = typeof state.tipologieSedeUpdatedAt === 'number' ? state.tipologieSedeUpdatedAt : 0;
+            if (Array.isArray(data?.tipologieSede) && (currTs === 0 || incomingTs >= currTs)) {
+              state.tipologieSede = data.tipologieSede;
+              state.tipologieSedeUpdatedAt = incomingTs;
+              persistState();
+              broadcast({
+                type: 'TIPOLOGIE_SEDE_UPDATED',
+                tipologieSede: state.tipologieSede,
+                updatedAt: state.tipologieSedeUpdatedAt
+              });
+            }
+            break;
+          }
+
           case 'UPDATE_TIPI_TURNO': {
             const incomingTs = typeof data?.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : Date.now();
             const currTs = typeof state.tipiTurnoUpdatedAt === 'number' ? state.tipiTurnoUpdatedAt : 0;
@@ -8746,15 +8766,58 @@ async function startServer() {
     if (!auth.authorized) {
       return res.status(401).json({ success: false, error: auth.reason || 'Autenticazione richiesta' });
     }
-    const rawSubs = Array.isArray(req.body?.subscriptions) ? req.body.subscriptions.slice(0, 250) : [];
+    const rawSubsInput = Array.isArray(req.body?.subscriptions) ? req.body.subscriptions.slice(0, 300) : [];
     const notifPayload = req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : null;
-    if (rawSubs.length === 0 || !notifPayload) {
+    if (!notifPayload) {
       return res.json({ success: true, sent: 0, expiredEndpoints: [] });
     }
+    const useServerSubs = Boolean(req.body?.useServerSubscriptions) || rawSubsInput.length === 0;
+    const excludeEndpoint = typeof req.body?.excludeEndpoint === 'string' ? req.body.excludeEndpoint.trim() : '';
+    const targetAll = Boolean(req.body?.targetAll);
+    const targetVolSet =
+      Array.isArray(req.body?.targetVolontariIds) && req.body.targetVolontariIds.length > 0
+        ? new Set<string>(req.body.targetVolontariIds.map((x: any) => String(x || '').trim()).filter(Boolean))
+        : null;
+
+    const mergedByEndpoint = new Map<string, { endpoint: string; p256dh: string; auth: string }>();
+    for (const entry of rawSubsInput) {
+      const endpoint = typeof entry?.endpoint === 'string' ? entry.endpoint.trim() : '';
+      const p256dh = typeof entry?.p256dh === 'string' ? entry.p256dh.trim() : '';
+      const auth = typeof entry?.auth === 'string' ? entry.auth.trim() : '';
+      if (!endpoint.startsWith('https://') || !p256dh || !auth) continue;
+      if (excludeEndpoint && endpoint === excludeEndpoint) continue;
+      mergedByEndpoint.set(endpoint, { endpoint, p256dh, auth });
+    }
+
+    if (useServerSubs && (targetAll || targetVolSet)) {
+      const serverStored = Array.isArray((state as any).pushSubscriptions) ? (state as any).pushSubscriptions : [];
+      for (const s of serverStored) {
+        const subObj = s?.subscription || s;
+        const endpoint = typeof subObj?.endpoint === 'string' ? subObj.endpoint.trim() : '';
+        const p256dh = typeof subObj?.keys?.p256dh === 'string' ? subObj.keys.p256dh.trim() : typeof subObj?.p256dh === 'string' ? subObj.p256dh.trim() : '';
+        const auth = typeof subObj?.keys?.auth === 'string' ? subObj.keys.auth.trim() : typeof subObj?.auth === 'string' ? subObj.auth.trim() : '';
+        if (!endpoint.startsWith('https://') || !p256dh || !auth) continue;
+        if (excludeEndpoint && endpoint === excludeEndpoint) continue;
+        const volId = String(s?.volontarioId || '').trim();
+        if (targetVolSet && (!volId || !targetVolSet.has(volId))) continue;
+        if (!mergedByEndpoint.has(endpoint)) {
+          mergedByEndpoint.set(endpoint, { endpoint, p256dh, auth });
+        }
+      }
+    }
+
+    const rawSubs = Array.from(mergedByEndpoint.values()).slice(0, 350);
+    if (rawSubs.length === 0) {
+      return res.json({ success: true, sent: 0, expiredEndpoints: [] });
+    }
+
     const isBachecaNotif =
       notifPayload.tipo === 'bacheca_post' ||
       notifPayload.tipo === 'bacheca_corso' ||
       notifPayload.tipo === 'bacheca_commento';
+    const isAssembleaSondaggioNotif =
+      notifPayload.tipo === 'sondaggio' ||
+      notifPayload.tipo === 'convocazione';
     const rawPreview = isBachecaNotif && notifPayload.postPreview && typeof notifPayload.postPreview === 'object'
       ? notifPayload.postPreview
       : null;
@@ -8795,25 +8858,21 @@ async function startServer() {
     let sent = 0;
     const expiredEndpoints: string[] = [];
     await Promise.all(
-      rawSubs.map(async (entry: any) => {
-        const endpoint = typeof entry?.endpoint === 'string' ? entry.endpoint.trim() : '';
-        const p256dh = typeof entry?.p256dh === 'string' ? entry.p256dh.trim() : '';
-        const auth = typeof entry?.auth === 'string' ? entry.auth.trim() : '';
-        if (!endpoint.startsWith('https://') || !p256dh || !auth) return;
+      rawSubs.map(async (entry) => {
         try {
           await webpush.sendNotification(
-            { endpoint, keys: { p256dh, auth } },
+            { endpoint: entry.endpoint, keys: { p256dh: entry.p256dh, auth: entry.auth } },
             serializedPayload,
             {
               urgency: 'high',
-              TTL: isBachecaNotif ? 86400 : notifPayload.isEmergency ? 120 : 60,
+              TTL: isBachecaNotif || isAssembleaSondaggioNotif ? 86400 : notifPayload.isEmergency ? 120 : 60,
               headers: { Urgency: 'high' },
             }
           );
           sent++;
         } catch (err: any) {
           if (err?.statusCode === 410 || err?.statusCode === 404) {
-            expiredEndpoints.push(endpoint);
+            expiredEndpoints.push(entry.endpoint);
           }
         }
       })
@@ -9364,6 +9423,63 @@ async function startServer() {
       return res.json({ success: true, speditoViaSmtp, destinatariCount: uniqueEmails.length });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Errore invio notifica convocazione/sondaggio' });
+    }
+  });
+
+  // ENDPOINT: Notifica email nuova comunicazione in Bacheca (destinatari della sezione selezionata o tutti)
+  app.post('/api/notifica-bacheca', async (req, res) => {
+    try {
+      const {
+        titolo,
+        contenuto = '',
+        categoria = 'Comunicazione Generale',
+        priorita = 'Ordinaria',
+        sezioneTargetNome = 'Tutte le Sezioni Territoriali',
+        autore = 'Direzione',
+        richiedePresaVisione = false,
+        destinatariEmails = [],
+      } = req.body || {};
+      if (!titolo) return res.status(400).json({ success: false, error: 'Titolo mancante' });
+      const uniqueEmails = Array.from(
+        new Set<string>(
+          (Array.isArray(destinatariEmails) ? destinatariEmails : [])
+            .map((e: any) => String(e || '').trim().toLowerCase())
+            .filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+        )
+      );
+      let speditoViaSmtp = false;
+      const transporter = await createCroceOroMailTransporter();
+      if (transporter && uniqueEmails.length > 0) {
+        const isUrgente = String(priorita).toLowerCase() === 'urgente';
+        for (let i = 0; i < uniqueEmails.length; i += 70) {
+          const batch = uniqueEmails.slice(i, i + 70);
+          try {
+            await transporter.sendMail({
+              from: { name: 'CROCE ORO MASSA CARRARA OdV - Bacheca', address: 'sistemiautomatizzati@croceoro.org' },
+              sender: 'sistemiautomatizzati@croceoro.org',
+              replyTo: 'sistemiautomatizzati@croceoro.org',
+              bcc: batch,
+              to: 'sistemiautomatizzati@croceoro.org',
+              subject: `${isUrgente ? '[BACHECA URGENTE] ' : '[BACHECA CROCE ORO] '}${titolo}`,
+              text:
+                `Gentile Volontario/Dipendente,\n\n` +
+                `È stata pubblicata una nuova comunicazione in Bacheca:\n\n` +
+                `• Titolo: ${titolo}\n` +
+                `• Categoria: ${categoria} | Priorità: ${priorita}\n` +
+                `• Destinatari: ${sezioneTargetNome} | Autore: ${autore}\n\n` +
+                `${contenuto}\n\n` +
+                `${richiedePresaVisione ? 'PRESA VISIONE RICHIESTA: accedi all\'App Croce Oro -> Bacheca per confermare la lettura.\n' : 'Accedi all\'App Croce Oro -> Bacheca per i dettagli completi.\n'}` +
+                `\nCroce Oro Massa Carrara OdV`,
+            });
+            speditoViaSmtp = true;
+          } catch (mailErr) {
+            console.error('[Bacheca] Errore SMTP:', mailErr);
+          }
+        }
+      }
+      return res.json({ success: true, speditoViaSmtp, destinatariCount: uniqueEmails.length });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore invio notifica bacheca' });
     }
   });
 

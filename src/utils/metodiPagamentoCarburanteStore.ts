@@ -197,6 +197,76 @@ export function getMetodoPagamentoCarburantePerMezzo(
   return getMetodoPagamentoCarburantePredefinito(lista);
 }
 
+/**
+ * Restituisce i soli metodi di pagamento consentiti ai volontari durante il rifornimento di un mezzo:
+ * 1. Eventuale/i tessera/e carburante collegata/e ESCLUSIVAMENTE al mezzo selezionato
+ * 2. Bancomat
+ * 3. Contanti
+ * Non mostra mai tessere assegnate ad altri mezzi né altre carte generiche non collegate al mezzo.
+ */
+export function getMetodiPagamentoCarburantePerVolontario(
+  mezzoSigla?: string,
+  lista?: MetodoPagamentoCarburante[]
+): MetodoPagamentoCarburante[] {
+  const attivi = getMetodiPagamentoCarburanteAttivi(lista);
+  const siglaNorm = String(mezzoSigla || '').trim().toLowerCase();
+
+  const tessereDelMezzo = siglaNorm
+    ? attivi.filter(
+        (m) =>
+          Boolean(m.mezzoSiglaAssegnato) &&
+          m.mezzoSiglaAssegnato!.trim().toLowerCase() === siglaNorm
+      )
+    : [];
+
+  const bancomatEsistente = attivi.find(
+    (m) =>
+      !m.mezzoSiglaAssegnato &&
+      (m.id === 'mpc-bancomat' || /\bbancomat\b/i.test(m.nome))
+  );
+  const contantiEsistente = attivi.find(
+    (m) =>
+      !m.mezzoSiglaAssegnato &&
+      (m.id === 'mpc-contanti' || /\bcontant[ie]\b/i.test(m.nome))
+  );
+
+  const bancomatEntry: MetodoPagamentoCarburante = bancomatEsistente || {
+    id: 'mpc-bancomat',
+    nome: 'Bancomat',
+    descrizione: 'Carta di debito / Bancomat conto associativo',
+    attivo: true,
+    predefinito: false,
+    ordine: 998,
+  };
+
+  const contantiEntry: MetodoPagamentoCarburante = contantiEsistente || {
+    id: 'mpc-contanti',
+    nome: 'Contanti',
+    descrizione: 'Pagamento in contanti con scontrino / ricevuta',
+    attivo: true,
+    predefinito: false,
+    ordine: 999,
+  };
+
+  const seen = new Set<string>();
+  const risultato: MetodoPagamentoCarburante[] = [];
+  for (const item of [...tessereDelMezzo, bancomatEntry, contantiEntry]) {
+    const key = item.nome.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    risultato.push(item);
+  }
+  return risultato;
+}
+
+export function getMetodoPagamentoPredefinitoPerVolontario(
+  mezzoSigla?: string,
+  lista?: MetodoPagamentoCarburante[]
+): string {
+  const consentiti = getMetodiPagamentoCarburantePerVolontario(mezzoSigla, lista);
+  return consentiti[0]?.nome || 'Bancomat';
+}
+
 export function salvaMetodiPagamentoCarburante(
   lista: MetodoPagamentoCarburante[],
   updatedAt?: number

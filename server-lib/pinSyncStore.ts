@@ -1269,3 +1269,180 @@ export async function handlePinSyncHttpRequest(
     });
   }
 }
+
+// ============================================================================
+// Server-Side Web Push Subscriptions Store (PostgreSQL + Local File Fallback)
+// Consente l'invio sicuro di Push da Bacheca, Sondaggi e Convocazioni anche
+// quando chi pubblica è autenticato tramite PIN senza login Google/Firebase.
+// ============================================================================
+export interface ServerPushSubscriptionRecord {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  role: string;
+  volontarioId: string;
+  volontarioNome: string;
+  updatedAt: string;
+}
+
+let pgPushSchemaReady: Promise<void> | null = null;
+const LOCAL_PUSH_SUBS_FILE = path.resolve(DATA_DIR, 'push_subscriptions_server.json');
+
+async function ensurePgPushSchema(pool: Pool): Promise<void> {
+  if (!pgPushSchemaReady) {
+    pgPushSchemaReady = pool
+      .query(
+        `CREATE TABLE IF NOT EXISTS croce_oro_push_subscriptions (
+          endpoint TEXT PRIMARY KEY,
+          p256dh TEXT NOT NULL,
+          auth TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'volontario',
+          volontario_id TEXT NOT NULL DEFAULT '',
+          volontario_nome TEXT NOT NULL DEFAULT '',
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`
+      )
+      .then(() => undefined)
+      .catch((err) => {
+        pgPushSchemaReady = null;
+        throw err;
+      });
+  }
+  return pgPushSchemaReady;
+}
+
+function readLocalPushSubsFile(): Record<string, ServerPushSubscriptionRecord> {
+  try {
+    if (!LOCAL_PUSH_SUBS_FILE.startsWith(DATA_DIR + path.sep)) return {};
+    if (!fs.existsSync(LOCAL_PUSH_SUBS_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(LOCAL_PUSH_SUBS_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalPushSubsFile(map: Record<string, ServerPushSubscriptionRecord>): void {
+  try {
+    if (!LOCAL_PUSH_SUBS_FILE.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpPath = `${LOCAL_PUSH_SUBS_FILE}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(map), 'utf8');
+    fs.renameSync(tmpPath, LOCAL_PUSH_SUBS_FILE);
+  } catch {}
+}
+
+export async function saveServerPushSubscription(input: {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  role?: string;
+  volontarioId?: string;
+  volontarioNome?: string;
+}): Promise<boolean> {
+  const endpoint = String(input?.endpoint || '').trim();
+  const p256dh = String(input?.p256dh || '').trim();
+  const auth = String(input?.auth || '').trim();
+  if (!endpoint.startsWith('https://') || endpoint.length > 2048 || !p256dh || !auth) {
+    return false;
+  }
+  const role = String(input?.role || 'volontario').trim().slice(0, 32);
+  const volontarioId = String(input?.volontarioId || '').trim().slice(0, 128);
+  const volontarioNome = String(input?.volontarioNome || '').trim().slice(0, 120);
+  const mode = getPinSyncStorageMode();
+
+  try {
+    if (mode === 'postgres') {
+      const pool = getPgPool();
+      if (!pool) return false;
+      await ensurePgPushSchema(pool);
+      await pool.query(
+        `INSERT INTO croce_oro_push_subscriptions (endpoint, p256dh, auth, role, volontario_id, volontario_nome, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())
+         ON CONFLICT (endpoint) DO UPDATE SET
+           p256dh = EXCLUDED.p256dh,
+           auth = EXCLUDED.auth,
+           role = EXCLUDED.role,
+           volontario_id = CASE WHEN EXCLUDED.volontario_id <> '' THEN EXCLUDED.volontario_id ELSE croce_oro_push_subscriptions.volontario_id END,
+           volontario_nome = CASE WHEN EXCLUDED.volontario_nome <> '' THEN EXCLUDED.volontario_nome ELSE croce_oro_push_subscriptions.volontario_nome END,
+           updated_at = NOW()`,
+        [endpoint, p256dh, auth, role, volontarioId, volontarioNome]
+      );
+      return true;
+    }
+    if (mode === 'file') {
+      const all = readLocalPushSubsFile();
+      const prev = all[endpoint];
+      all[endpoint] = {
+        endpoint,
+        p256dh,
+        auth,
+        role,
+        volontarioId: volontarioId || prev?.volontarioId || '',
+        volontarioNome: volontarioNome || prev?.volontarioNome || '',
+        updatedAt: new Date().toISOString(),
+      };
+      writeLocalPushSubsFile(all);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export async function listServerPushSubscriptions(): Promise<ServerPushSubscriptionRecord[]> {
+  const mode = getPinSyncStorageMode();
+  try {
+    if (mode === 'postgres') {
+      const pool = getPgPool();
+      if (!pool) return [];
+      await ensurePgPushSchema(pool);
+      const res = await pool.query(
+        'SELECT endpoint, p256dh, auth, role, volontario_id, volontario_nome, updated_at FROM croce_oro_push_subscriptions ORDER BY updated_at DESC LIMIT 400'
+      );
+      return res.rows.map((r: any) => ({
+        endpoint: String(r.endpoint || ''),
+        p256dh: String(r.p256dh || ''),
+        auth: String(r.auth || ''),
+        role: String(r.role || 'volontario'),
+        volontarioId: String(r.volontario_id || ''),
+        volontarioNome: String(r.volontario_nome || ''),
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString(),
+      }));
+    }
+    if (mode === 'file') {
+      return Object.values(readLocalPushSubsFile());
+    }
+  } catch {}
+  return [];
+}
+
+export async function removeExpiredServerPushSubscriptions(endpoints: string[]): Promise<void> {
+  if (!Array.isArray(endpoints) || endpoints.length === 0) return;
+  const clean = endpoints.map((e) => String(e || '').trim()).filter((e) => e.startsWith('https://'));
+  if (clean.length === 0) return;
+  const mode = getPinSyncStorageMode();
+  try {
+    if (mode === 'postgres') {
+      const pool = getPgPool();
+      if (!pool) return;
+      await ensurePgPushSchema(pool);
+      await pool.query(
+        'DELETE FROM croce_oro_push_subscriptions WHERE endpoint = ANY($1::text[])',
+        [clean]
+      );
+    } else if (mode === 'file') {
+      const all = readLocalPushSubsFile();
+      let changed = false;
+      for (const ep of clean) {
+        if (all[ep]) {
+          delete all[ep];
+          changed = true;
+        }
+      }
+      if (changed) writeLocalPushSubsFile(all);
+    }
+  } catch {}
+}
+

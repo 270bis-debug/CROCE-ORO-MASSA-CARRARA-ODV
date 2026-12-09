@@ -10,6 +10,7 @@ import {
   MapPin,
   Trash2,
   Droplet,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { MezzoFlotta } from '../types/adminTypes';
 import { RifornimentoCarburante } from '../types/consumiTypes';
@@ -23,10 +24,11 @@ import {
 import { realtime } from '../services/realtime';
 import {
   useMetodiPagamentoCarburante,
-  getMetodiPagamentoCarburanteAttivi,
-  getMetodoPagamentoCarburantePerMezzo,
+  getMetodiPagamentoCarburantePerVolontario,
+  getMetodoPagamentoPredefinitoPerVolontario,
   getMetodoOggettoPerMezzo,
 } from '../utils/metodiPagamentoCarburanteStore';
+import { ModalScattaFotoFotocamera } from './common/ModalScattaFotoFotocamera';
 
 interface ModalRifornimentoRapidoTurnoProps {
   aperta: boolean;
@@ -65,12 +67,13 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
   }, [mezzoPreselezionato, mezziFlotta]);
 
   const tuttiMetodiPagamento = useMetodiPagamentoCarburante();
-  const metodiPagamentoAttivi = useMemo(
-    () => getMetodiPagamentoCarburanteAttivi(tuttiMetodiPagamento),
-    [tuttiMetodiPagamento]
-  );
 
   const [mezzoSigla, setMezzoSigla] = useState(siglaIniziale);
+  const metodiPagamentoConsentiti = useMemo(
+    () => getMetodiPagamentoCarburantePerVolontario(mezzoSigla, tuttiMetodiPagamento),
+    [mezzoSigla, tuttiMetodiPagamento]
+  );
+
   const [data, setData] = useState(() => formatISODateItaly());
   const [orario, setOrario] = useState(() => formatTimeItaly(undefined, false));
   const [chilometraggio, setChilometraggio] = useState('');
@@ -78,23 +81,36 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
   const [costoTotale, setCostoTotale] = useState('');
   const [tipoCarburante, setTipoCarburante] = useState<RifornimentoCarburante['tipoCarburante']>('Gasolio / Diesel');
   const [metodoPagamento, setMetodoPagamento] = useState<string>(() =>
-    getMetodoPagamentoCarburantePerMezzo(siglaIniziale)
+    getMetodoPagamentoPredefinitoPerVolontario(siglaIniziale, tuttiMetodiPagamento)
   );
   const [distributore, setDistributore] = useState('');
   const [note, setNote] = useState('');
   const [fotoScontrino, setFotoScontrino] = useState<string | undefined>(undefined);
   const [caricamentoFoto, setCaricamentoFoto] = useState(false);
+  const [cameraAperta, setCameraAperta] = useState(false);
   const [errore, setErrore] = useState<string | null>(null);
   const [esitoSuccesso, setEsitoSuccesso] = useState<{ msg: string; anomalia?: string } | null>(null);
+  const galleriaInputRef = useRef<HTMLInputElement | null>(null);
 
   const metodoSelezionatoObj = useMemo(
-    () => metodiPagamentoAttivi.find((m) => m.nome === metodoPagamento),
-    [metodiPagamentoAttivi, metodoPagamento]
+    () => metodiPagamentoConsentiti.find((m) => m.nome === metodoPagamento),
+    [metodiPagamentoConsentiti, metodoPagamento]
   );
   const metodoAssegnatoAlMezzoCorrente = useMemo(
     () => getMetodoOggettoPerMezzo(mezzoSigla, tuttiMetodiPagamento),
     [mezzoSigla, tuttiMetodiPagamento]
   );
+
+  // Garantisce che il metodo selezionato sia sempre tra quelli consentiti per questo mezzo (tessera del mezzo, Bancomat o Contanti)
+  useEffect(() => {
+    if (!aperta) return;
+    if (
+      metodiPagamentoConsentiti.length > 0 &&
+      !metodiPagamentoConsentiti.some((m) => m.nome === metodoPagamento)
+    ) {
+      setMetodoPagamento(metodiPagamentoConsentiti[0].nome);
+    }
+  }, [aperta, metodiPagamentoConsentiti, metodoPagamento]);
 
   const wasOpenRef = useRef(false);
   useEffect(() => {
@@ -112,10 +128,11 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     setLitri('');
     setCostoTotale('');
     setTipoCarburante('Gasolio / Diesel');
-    setMetodoPagamento(getMetodoPagamentoCarburantePerMezzo(siglaIniziale, tuttiMetodiPagamento));
+    setMetodoPagamento(getMetodoPagamentoPredefinitoPerVolontario(siglaIniziale, tuttiMetodiPagamento));
     setDistributore('');
     setNote('');
     setFotoScontrino(undefined);
+    setCameraAperta(false);
     setErrore(null);
     setEsitoSuccesso(null);
   }, [aperta, siglaIniziale, mezziFlotta, tuttiMetodiPagamento]);
@@ -132,10 +149,7 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     return null;
   }, [litri, costoTotale]);
 
-  const handleCaricaFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const elaboraFileFoto = async (file: File) => {
     setErrore(null);
     setCaricamentoFoto(true);
     try {
@@ -146,6 +160,13 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     } finally {
       setCaricamentoFoto(false);
     }
+  };
+
+  const handleCaricaFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await elaboraFileFoto(file);
   };
 
   const handleSalva = (e: React.FormEvent) => {
@@ -306,7 +327,7 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
                       setMezzoSigla(s);
                       const m = mezziFlotta.find((x) => x.sigla === s);
                       if (m?.chilometraggioAttuale) setChilometraggio(String(m.chilometraggioAttuale));
-                      setMetodoPagamento(getMetodoPagamentoCarburantePerMezzo(s, tuttiMetodiPagamento));
+                      setMetodoPagamento(getMetodoPagamentoPredefinitoPerVolontario(s, tuttiMetodiPagamento));
                     }}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold focus:outline-none focus:ring-1 focus:ring-amber-400"
                   >
@@ -404,17 +425,11 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
                     onChange={(e) => setMetodoPagamento(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none"
                   >
-                    {metodiPagamentoAttivi.length === 0 && (
-                      <option value="">Nessun metodo configurato</option>
-                    )}
-                    {metodiPagamentoAttivi.map((m) => (
+                    {metodiPagamentoConsentiti.map((m) => (
                       <option key={m.id} value={m.nome}>
                         {m.nome}{m.codiceCarta ? ` (${m.codiceCarta})` : ''}{m.mezzoSiglaAssegnato ? ` — ${m.mezzoSiglaAssegnato}` : ''}
                       </option>
                     ))}
-                    {metodoPagamento && !metodiPagamentoAttivi.some((m) => m.nome === metodoPagamento) && (
-                      <option value={metodoPagamento}>{metodoPagamento}</option>
-                    )}
                   </select>
                   {metodoAssegnatoAlMezzoCorrente && metodoAssegnatoAlMezzoCorrente.nome === metodoPagamento && (
                     <p className="text-[10px] text-emerald-400 font-semibold mt-1 leading-tight">
@@ -469,17 +484,28 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
                     className="w-full max-h-40 object-contain rounded-xl border border-slate-700 bg-black"
                   />
                 ) : (
-                  <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-amber-500/50 bg-amber-950/20 hover:bg-amber-950/35 text-amber-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors">
-                    <Camera className="w-4 h-4 text-amber-400" />
-                    <span>{caricamentoFoto ? 'Compressione foto...' : 'Scatta o Allega Foto Scontrino'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      onChange={handleCaricaFoto}
-                      className="hidden"
-                    />
-                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={caricamentoFoto}
+                      onClick={() => setCameraAperta(true)}
+                      className="w-full py-2.5 px-3 rounded-xl border border-amber-500/70 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      <Camera className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span>{caricamentoFoto ? 'Compressione...' : 'Scatta Foto (Fotocamera)'}</span>
+                    </button>
+                    <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-slate-600 bg-slate-900/80 hover:bg-slate-800 text-slate-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors">
+                      <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span>{caricamentoFoto ? 'Compressione...' : 'Carica da Galleria'}</span>
+                      <input
+                        ref={galleriaInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleCaricaFoto}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 )}
               </div>
 
@@ -517,6 +543,16 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
           )}
         </div>
       </div>
+
+      <ModalScattaFotoFotocamera
+        aperta={cameraAperta}
+        titolo="Scatta Foto Scontrino Carburante"
+        onChiudi={() => setCameraAperta(false)}
+        onFotoScattata={(file) => {
+          void elaboraFileFoto(file);
+        }}
+        onFallbackGalleria={() => galleriaInputRef.current?.click()}
+      />
     </div>
   );
 };

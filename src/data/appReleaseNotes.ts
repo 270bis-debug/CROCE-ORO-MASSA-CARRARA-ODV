@@ -52,6 +52,36 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.8.4',
+    dataPubblicazione: '2026-12-07',
+    oraPubblicazione: '16:00',
+    updatedAt: 1796659200000,
+    titolo: 'Novità Aggiornamento App v5.8.4 — Personale Dipendente, Notifiche Push & Email Bacheca/Sondaggi, Timbratura Uscita 24h & Fix Conferma AppToMe',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Personale Dipendente & Multi-Sezioni Territoriali',
+        testo: 'Creata la nuova sottosezione "Personale Dipendente" in Gestione Volontari con gestione anagrafica completa, assegnazione a una o più sezioni territoriali, inclusione in Vestiario & DPI e Corsi di Formazione, ed esclusione automatica da Tesseramento & Soci.',
+        scopes: ['admin', 'direttivo', 'soci', 'formazione', 'magazzino', 'tesoreria'],
+      },
+      {
+        gruppoLabel: 'Notifiche Push, Email e Pallino Rosso Non Lette',
+        testo: 'Ogni nuova comunicazione in Bacheca e ogni nuovo Sondaggio/Convocazione invia ora sia notifica Push sia Email ai destinatari della sezione territoriale selezionata (o a tutti gli account attivi se non filtrato) e accende il pallino rosso sulle Notifiche non lette.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo', 'bacheca'],
+      },
+      {
+        gruppoLabel: 'Timbratura in Uscita entro 24 ore & Esportazione Pulita',
+        testo: 'Qualsiasi timbratura in uscita (turni o corsi) può ora essere effettuata fino a 24 ore dopo l’ingresso anche da un luogo autorizzato alla timbratura diverso; i report Excel e CSV non espongono mai indicazioni di timbrature modificate.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo', 'turni', 'formazione'],
+      },
+      {
+        gruppoLabel: 'Risoluzione Definitiva Conferma Inserimento AppToMe',
+        testo: 'Il riquadro "Servizi Compilati del Turno" considera solo i servizi odierni non ancora confermati e salva la conferma definitivamente sul cloud e sul dispositivo, impedendo qualsiasi riapparizione dopo la conferma.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo'],
+      },
+    ],
+  },
+  {
     version: '5.8.3',
     dataPubblicazione: '2026-12-07',
     oraPubblicazione: '14:30',

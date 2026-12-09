@@ -10,7 +10,9 @@ import {
   ShieldAlert,
   MapPin,
   Gauge,
+  Image as ImageIcon,
 } from 'lucide-react';
+import { ModalScattaFotoFotocamera } from './common/ModalScattaFotoFotocamera';
 import { MezzoFlotta } from '../types/adminTypes';
 import { Volontario } from './DatabaseVolontariModal';
 import { formatDateTimeItaly } from '../utils/italianTime';
@@ -87,8 +89,10 @@ export const ModalSegnalazioneGuastoMezzo: React.FC<ModalSegnalazioneGuastoMezzo
   const [mettiFuoriServizio, setMettiFuoriServizio] = useState(false);
   const [foto, setFoto] = useState<string[]>([]);
   const [loadingFoto, setLoadingFoto] = useState(false);
+  const [cameraAperta, setCameraAperta] = useState(false);
   const [errore, setErrore] = useState<string | null>(null);
   const [salvata, setSalvata] = useState<SegnalazioneGuastoMezzo | null>(null);
+  const galleriaInputRef = useRef<HTMLInputElement | null>(null);
 
   const wasOpenRef = useRef(false);
   useEffect(() => {
@@ -118,9 +122,7 @@ export const ModalSegnalazioneGuastoMezzo: React.FC<ModalSegnalazioneGuastoMezzo
     [mezziFlotta, mezzoSigla]
   );
 
-  const handleAggiungiFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
+  const aggiungiFilesFoto = async (files: File[]) => {
     if (files.length === 0) return;
     setErrore(null);
     setLoadingFoto(true);
@@ -137,6 +139,12 @@ export const ModalSegnalazioneGuastoMezzo: React.FC<ModalSegnalazioneGuastoMezzo
     } finally {
       setLoadingFoto(false);
     }
+  };
+
+  const handleAggiungiFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    await aggiungiFilesFoto(files);
   };
 
   const handleInvia = (e: React.FormEvent) => {
@@ -449,18 +457,29 @@ export const ModalSegnalazioneGuastoMezzo: React.FC<ModalSegnalazioneGuastoMezzo
                 )}
 
                 {foto.length < 3 && (
-                  <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-red-500/50 bg-red-950/20 hover:bg-red-950/35 text-red-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer">
-                    <Camera className="w-4 h-4 text-red-400" />
-                    <span>{loadingFoto ? 'Compressione foto...' : 'Scatta o Allega Foto (max 3)'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      multiple
-                      onChange={handleAggiungiFoto}
-                      className="hidden"
-                    />
-                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={loadingFoto}
+                      onClick={() => setCameraAperta(true)}
+                      className="w-full py-2.5 px-3 rounded-xl border border-red-500/70 bg-red-500/20 hover:bg-red-500/30 text-red-100 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Camera className="w-4 h-4 text-red-400 shrink-0" />
+                      <span>{loadingFoto ? 'Compressione...' : 'Scatta Foto (Fotocamera)'}</span>
+                    </button>
+                    <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-slate-600 bg-slate-900/80 hover:bg-slate-800 text-slate-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer">
+                      <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span>{loadingFoto ? 'Compressione...' : 'Carica da Galleria'}</span>
+                      <input
+                        ref={galleriaInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={handleAggiungiFoto}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 )}
               </div>
 
@@ -497,6 +516,16 @@ export const ModalSegnalazioneGuastoMezzo: React.FC<ModalSegnalazioneGuastoMezzo
           )}
         </div>
       </div>
+
+      <ModalScattaFotoFotocamera
+        aperta={cameraAperta}
+        titolo="Scatta Foto Danno / Guasto Mezzo"
+        onChiudi={() => setCameraAperta(false)}
+        onFotoScattata={(file) => {
+          void aggiungiFilesFoto([file]);
+        }}
+        onFallbackGalleria={() => galleriaInputRef.current?.click()}
+      />
     </div>
   );
 };

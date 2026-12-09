@@ -1,6 +1,6 @@
 import { TimbraturaVolontario } from '../types/adminTypes';
 import { Volontario } from '../components/DatabaseVolontariModal';
-import { addDaysISODate, formatDateItaly, formatISODateItaly, formatTimeItaly } from './italianTime';
+import { addDaysISODate, formatDateItaly, formatISODateItaly, formatTimeItaly, parseItalianDateTimeMs } from './italianTime';
 import { isTimbraturaConUscitaValida, isTimbraturaNfc, isTimbraturaNfcScaduta24h } from './raspberryDisplayConfig';
 
 export type ModalitaPeriodoTimbrature = 'tutto' | 'giornaliero' | 'settimanale' | 'personalizzato';
@@ -105,13 +105,35 @@ export function formatSecondiInDurata(diffSecondi: number): string {
 }
 
 /**
- * Calcola durata esatta in secondi, ore decimali e testo formattato tra due orari (supporta HH:mm e HH:mm:ss)
+ * Calcola durata esatta in secondi, ore decimali e testo formattato tra due orari (supporta HH:mm e HH:mm:ss).
+ * Se vengono fornite anche dataIngresso e dataUscita, calcola la differenza esatta anche oltre le 24 ore / cambio giorno.
  */
-export function calcolaDurataTimbratura(ingresso?: string, uscita?: string): {
+export function calcolaDurataTimbratura(
+  ingresso?: string,
+  uscita?: string,
+  dataIngresso?: string,
+  dataUscita?: string
+): {
   diffSecondi: number;
   oreDecimali: number;
   durataTesto: string;
 } {
+  const dIn = normalizzaDataISO(dataIngresso);
+  const dOut = normalizzaDataISO(dataUscita);
+  if (dIn && dOut && ingresso && uscita) {
+    const startMs = parseItalianDateTimeMs(dIn, ingresso);
+    const endMs = parseItalianDateTimeMs(dOut, uscita);
+    if (startMs !== null && endMs !== null && endMs >= startMs) {
+      const diffSecondi = Math.round((endMs - startMs) / 1000);
+      const oreDecimali = Math.round((diffSecondi / 3600) * 100) / 100;
+      return {
+        diffSecondi,
+        oreDecimali,
+        durataTesto: formatSecondiInDurata(diffSecondi),
+      };
+    }
+  }
+
   const inSec = parseOrarioInSecondi(ingresso);
   const outSec = parseOrarioInSecondi(uscita);
   if (inSec === null || outSec === null) {
@@ -135,7 +157,7 @@ export function formatDurataTimbratura(t: TimbraturaVolontario): string {
     return '—';
   }
   if (t.orarioIngresso && t.orarioUscita) {
-    const calc = calcolaDurataTimbratura(t.orarioIngresso, t.orarioUscita);
+    const calc = calcolaDurataTimbratura(t.orarioIngresso, t.orarioUscita, t.data, t.dataUscita);
     if (calc.durataTesto !== '—') return calc.durataTesto;
   }
   if (t.oreEMinuti && t.oreEMinuti.trim()) return t.oreEMinuti;
@@ -240,6 +262,33 @@ function escapeHTML(val: unknown): string {
 }
 
 /**
+ * Rimuove eventuali diciture automatiche relative a modifiche/inserimenti da amministrazione
+ * dalle note esportate in Excel/CSV, preservando le normali note operative.
+ */
+function pulisciNotePerExport(note?: string): string {
+  const raw = String(note || '').trim();
+  if (!raw) return '';
+  const parti = raw
+    .split(/\s*•\s*/)
+    .map((p) => p.trim())
+    .filter((p) => {
+      if (!p) return false;
+      const lower = p.toLowerCase();
+      if (lower.includes('modificat') && (lower.includes('admin') || lower.includes('amministr') || lower.includes('manual'))) {
+        return false;
+      }
+      if (lower.includes('inserimento manuale registrato da amministrazione')) {
+        return false;
+      }
+      if (lower.includes('rettifica') && (lower.includes('admin') || lower.includes('amministr'))) {
+        return false;
+      }
+      return true;
+    });
+  return parti.join(' • ');
+}
+
+/**
  * Scarica il report completo delle timbrature filtrate in formato CSV (UTF-8 con BOM, delimitatore ";")
  */
 export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams): string {
@@ -286,8 +335,6 @@ export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams)
     'Ore Totali',
     'Durata',
     'Origine / Stato',
-    'Ultima Modifica Admin',
-    'Operatore Modifica',
     'Note',
   ];
 
@@ -301,8 +348,6 @@ export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams)
       ? isTimbraturaNfc(t)
         ? 'Turno in Corso (NFC)'
         : 'Turno in Corso (Aperto)'
-      : t.modificataDaAdmin
-      ? 'Modificata da Admin'
       : isTimbraturaNfc(t)
       ? 'Originale NFC'
       : 'Originale GPS/App';
@@ -329,9 +374,7 @@ export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams)
       oreVal,
       formatDurataTimbratura(t),
       stato,
-      t.modificataDaAdmin ? t.dataUltimaModifica || '' : '',
-      t.modificataDaAdmin ? t.operatoreModifica || '' : '',
-      t.note || '',
+      pulisciNotePerExport(t.note),
     ];
   });
 
@@ -350,8 +393,6 @@ export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams)
     '',
     totaleOre.toFixed(2).replace('.', ','),
     formatSecondiInDurata(Math.round(totaleOre * 3600)),
-    '',
-    '',
     '',
     '',
   ];
@@ -431,8 +472,6 @@ export function esportaReportTimbratureExcel(params: ExportReportTimbratureParam
         ? isTimbraturaNfc(t)
           ? 'In Corso (NFC)'
           : 'In Corso (Aperto)'
-        : t.modificataDaAdmin
-        ? `Modificata Admin (${t.operatoreModifica || 'Admin'})`
         : isTimbraturaNfc(t)
         ? 'Originale NFC'
         : 'Originale GPS/App';
@@ -460,7 +499,7 @@ export function esportaReportTimbratureExcel(params: ExportReportTimbratureParam
           <td style="border:1px solid #cbd5e1;padding:5px;text-align:right;font-weight:bold;mso-number-format:'0\\.00';">${oreVal}</td>
           <td style="border:1px solid #cbd5e1;padding:5px;text-align:center;">${escapeHTML(formatDurataTimbratura(t))}</td>
           <td style="border:1px solid #cbd5e1;padding:5px;">${escapeHTML(stato)}</td>
-          <td style="border:1px solid #cbd5e1;padding:5px;">${escapeHTML(t.note || '')}</td>
+          <td style="border:1px solid #cbd5e1;padding:5px;">${escapeHTML(pulisciNotePerExport(t.note))}</td>
         </tr>`;
     })
     .join('');

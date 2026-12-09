@@ -3,6 +3,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import webpush from 'web-push';
 import { applyStrictCors, readJsonBody, verifyApiCaller } from '../server-lib/apiAuth.js';
+import { listServerPushSubscriptions, removeExpiredServerPushSubscriptions } from '../server-lib/pinSyncStore.js';
 
 function configureWebPush(): { ok: boolean; error?: string } {
   const pub = (
@@ -65,9 +66,50 @@ export default async function handler(
     }
 
     const body = await readJsonBody(req, 512_000);
-    const rawSubs = Array.isArray(body?.subscriptions) ? body.subscriptions.slice(0, 250) : [];
     const notifPayload = body?.payload && typeof body.payload === 'object' ? body.payload : null;
-    if (rawSubs.length === 0 || !notifPayload) {
+    if (!notifPayload) {
+      return sendJson(200, { success: true, sent: 0, expiredEndpoints: [] });
+    }
+
+    const rawSubsInput = Array.isArray(body?.subscriptions) ? body.subscriptions.slice(0, 300) : [];
+    const useServerSubs = Boolean(body?.useServerSubscriptions) || rawSubsInput.length === 0;
+    const excludeEndpoint = typeof body?.excludeEndpoint === 'string' ? body.excludeEndpoint.trim() : '';
+    const targetAll = Boolean(body?.targetAll);
+    const targetVolSet =
+      Array.isArray(body?.targetVolontariIds) && body.targetVolontariIds.length > 0
+        ? new Set<string>(body.targetVolontariIds.map((x: any) => String(x || '').trim()).filter(Boolean))
+        : null;
+
+    const mergedByEndpoint = new Map<string, { endpoint: string; p256dh: string; auth: string }>();
+    for (const entry of rawSubsInput) {
+      const endpoint = typeof entry?.endpoint === 'string' ? entry.endpoint.trim() : '';
+      const p256dh = typeof entry?.p256dh === 'string' ? entry.p256dh.trim() : '';
+      const auth = typeof entry?.auth === 'string' ? entry.auth.trim() : '';
+      if (!endpoint.startsWith('https://') || !p256dh || !auth) continue;
+      if (excludeEndpoint && endpoint === excludeEndpoint) continue;
+      mergedByEndpoint.set(endpoint, { endpoint, p256dh, auth });
+    }
+
+    if (useServerSubs && (targetAll || targetVolSet)) {
+      const serverSubs = await listServerPushSubscriptions().catch(() => []);
+      for (const s of serverSubs) {
+        if (!s.endpoint.startsWith('https://') || !s.p256dh || !s.auth) continue;
+        if (excludeEndpoint && s.endpoint === excludeEndpoint) continue;
+        if (targetVolSet) {
+          if (!s.volontarioId || !targetVolSet.has(s.volontarioId)) continue;
+        }
+        if (!mergedByEndpoint.has(s.endpoint)) {
+          mergedByEndpoint.set(s.endpoint, {
+            endpoint: s.endpoint,
+            p256dh: s.p256dh,
+            auth: s.auth,
+          });
+        }
+      }
+    }
+
+    const rawSubs = Array.from(mergedByEndpoint.values()).slice(0, 350);
+    if (rawSubs.length === 0) {
       return sendJson(200, { success: true, sent: 0, expiredEndpoints: [] });
     }
 
@@ -75,6 +117,9 @@ export default async function handler(
     notifPayload.tipo === 'bacheca_post' ||
     notifPayload.tipo === 'bacheca_corso' ||
     notifPayload.tipo === 'bacheca_commento';
+  const isAssembleaSondaggioNotif =
+    notifPayload.tipo === 'sondaggio' ||
+    notifPayload.tipo === 'convocazione';
   const isMissionNotif =
     notifPayload.tipo === 'mission_dispatch' ||
     notifPayload.tipo === 'mission_ring';
@@ -127,29 +172,29 @@ export default async function handler(
   const expiredEndpoints: string[] = [];
 
   await Promise.all(
-    rawSubs.map(async (entry: any) => {
-      const endpoint = typeof entry?.endpoint === 'string' ? entry.endpoint.trim() : '';
-      const p256dh = typeof entry?.p256dh === 'string' ? entry.p256dh.trim() : '';
-      const auth = typeof entry?.auth === 'string' ? entry.auth.trim() : '';
-      if (!endpoint.startsWith('https://') || !p256dh || !auth) return;
+    rawSubs.map(async (entry) => {
       try {
         await webpush.sendNotification(
-          { endpoint, keys: { p256dh, auth } },
+          { endpoint: entry.endpoint, keys: { p256dh: entry.p256dh, auth: entry.auth } },
           serializedPayload,
           {
             urgency: 'high',
-            TTL: isBachecaNotif || isTurnoNotif ? 86400 : isMissionNotif ? 600 : notifPayload.isEmergency ? 120 : 60,
+            TTL: isBachecaNotif || isAssembleaSondaggioNotif || isTurnoNotif ? 86400 : isMissionNotif ? 600 : notifPayload.isEmergency ? 120 : 60,
             headers: { Urgency: 'high' },
           }
         );
         sent++;
       } catch (err: any) {
         if (err?.statusCode === 410 || err?.statusCode === 404) {
-          expiredEndpoints.push(endpoint);
+          expiredEndpoints.push(entry.endpoint);
         }
       }
     })
   );
+
+  if (expiredEndpoints.length > 0) {
+    removeExpiredServerPushSubscriptions(expiredEndpoints).catch(() => {});
+  }
 
     return sendJson(200, { success: true, sent, expiredEndpoints });
   } catch (err: any) {

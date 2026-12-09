@@ -17,11 +17,13 @@ import {
   Info,
   CalendarDays
 } from 'lucide-react';
-import { CorsoFormazione, PartecipanteCorso, LezioneCorso } from '../types/adminTypes';
+import { CorsoFormazione, PartecipanteCorso, LezioneCorso, LuogoTimbratura, SedeAssociativaCompleta } from '../types/adminTypes';
 import { Volontario } from './DatabaseVolontariModal';
-import { formatISODateItaly } from '../utils/italianTime';
+import { formatISODateItaly, parseItalianDateTimeMs } from '../utils/italianTime';
 import { ottieniPosizioneGpsAffidabile } from '../utils/smartGps';
 import { useAuleFormazione, risolviTargetAulaDidattica } from '../utils/auleFormazione';
+import { getLuoghiTimbraturaServizioAttivi, trovaLuogoAutorizzatoPerPosizione } from './PannelloTimbraturaVolontario';
+import { verificaRitardoMassimoUscita24h } from '../utils/turnoVerifica';
 
 interface ModalCorsoVolontarioProps {
   corso: CorsoFormazione;
@@ -35,8 +37,11 @@ interface ModalCorsoVolontarioProps {
     tipo: 'entrata' | 'uscita',
     coords: { lat: number; lng: number },
     distanzaMetri: number,
-    lezioneId?: string
+    lezioneId?: string,
+    luogoUscitaNome?: string
   ) => void;
+  luoghiTimbratura?: LuogoTimbratura[];
+  sedi?: SedeAssociativaCompleta[];
 }
 
 // Calcolo distanza Haversine in metri tra due coordinate geografiche
@@ -61,7 +66,9 @@ export const ModalCorsoVolontario: React.FC<ModalCorsoVolontarioProps> = ({
   isOpen,
   onClose,
   onIscriviti,
-  onTimbraPresenzaGPS
+  onTimbraPresenzaGPS,
+  luoghiTimbratura,
+  sedi = []
 }) => {
   const auleFormazione = useAuleFormazione();
   const [gpsLoading, setGpsLoading] = useState(false);
@@ -121,9 +128,49 @@ export const ModalCorsoVolontario: React.FC<ModalCorsoVolontarioProps> = ({
     ? (typeof timbraturaLezione.timbraturaUscita === 'object' ? timbraturaLezione.timbraturaUscita : null)
     : (typeof partecipante?.timbraturaUscita === 'object' ? partecipante.timbraturaUscita : null);
 
+  const normalizzaDataIsoCorso = (raw?: string): string => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    return '';
+  };
+
   const eseguiTimbratura = async (tipoForzato?: 'entrata' | 'uscita') => {
     setGpsLoading(true);
     setGpsFeedback(null);
+
+    const tipo = tipoForzato || (!haTimbratoEntrata ? 'entrata' : 'uscita');
+
+    // Regola uscita: ritardo massimo 24 ore
+    if (tipo === 'uscita') {
+      const candidatiRif: number[] = [];
+      if (lezioneCorrente?.orarioFine) {
+        const dLez = normalizzaDataIsoCorso(lezioneCorrente.data) || oggiStr;
+        const lStart = lezioneCorrente.orarioInizio ? parseItalianDateTimeMs(dLez, lezioneCorrente.orarioInizio) : null;
+        let lEnd = parseItalianDateTimeMs(dLez, lezioneCorrente.orarioFine);
+        if (lEnd !== null && lStart !== null && lEnd <= lStart) {
+          lEnd += 24 * 60 * 60 * 1000;
+        }
+        if (lEnd !== null) candidatiRif.push(lEnd);
+      }
+      if (entrataInfo?.orario) {
+        const dEnt = normalizzaDataIsoCorso(entrataInfo.data) || normalizzaDataIsoCorso(lezioneCorrente?.data) || oggiStr;
+        const eMs = parseItalianDateTimeMs(dEnt, entrataInfo.orario);
+        if (eMs !== null) candidatiRif.push(eMs);
+      }
+      const refMs = candidatiRif.length > 0 ? Math.max(...candidatiRif) : null;
+      const check24h = verificaRitardoMassimoUscita24h(refMs, Date.now(), 'dal termine della lezione');
+      if (!check24h.consentita) {
+        setGpsLoading(false);
+        setGpsFeedback({
+          tipo: 'warning',
+          messaggio: check24h.motivo || '⛔ Timbratura di uscita non più disponibile: è stato superato il ritardo massimo di 24 ore.'
+        });
+        return;
+      }
+    }
 
     const esito = await ottieniPosizioneGpsAffidabile({
       timeoutMs: 14000,
@@ -144,25 +191,66 @@ export const ModalCorsoVolontario: React.FC<ModalCorsoVolontarioProps> = ({
     const dist = calcolaDistanzaMetri(lat, lng, coordTarget.lat, coordTarget.lng);
     setDistanzaRilevata(dist);
 
-    const tipo = tipoForzato || (!haTimbratoEntrata ? 'entrata' : 'uscita');
     const accComp = typeof accuratezza === 'number' && Number.isFinite(accuratezza) && accuratezza <= 100 ? Math.min(Math.round(accuratezza), 35) : 0;
     const RAGGIO_MAX = raggioAulaMetri + accComp;
 
     if (dist <= RAGGIO_MAX) {
-      onTimbraPresenzaGPS(corso.id, volontario, tipo, { lat, lng }, dist, selectedLezioneId || undefined);
+      onTimbraPresenzaGPS(corso.id, volontario, tipo, { lat, lng }, dist, selectedLezioneId || undefined, sedeTargetNome);
       setGpsFeedback({
         tipo: 'success',
         messaggio: `✅ TIMBRATURA ${tipo.toUpperCase()} CONFERMATA CON SUCCESSO! Rilevato a ${dist}m (±${Math.round(accuratezza || 0)}m) dall'Aula Didattica (${sedeTargetNome}). Presenza certificata nel registro presenze.`
       });
-    } else {
-      const hintIos = esito.isCoarseIos
-        ? ' Su iPhone verifica che "Posizione esatta" sia attiva in Impostazioni → Privacy e sicurezza → Localizzazione → Safari.'
-        : '';
-      setGpsFeedback({
-        tipo: 'warning',
-        messaggio: `⚠️ ATTENZIONE: Ti trovi a ${dist} metri dall'Aula Didattica (raggio consentito entro ${raggioAulaMetri}m). La timbratura per il corso deve essere effettuata esclusivamente presso "${sedeTargetNome}" (${indirizzoTarget}).${hintIos}`
-      });
+      setGpsLoading(false);
+      return;
     }
+
+    // In USCITA: consenti la timbratura anche presso qualsiasi altro luogo autorizzato alla timbratura
+    if (tipo === 'uscita') {
+      const puntiAlternativi: LuogoTimbratura[] = [...getLuoghiTimbraturaServizioAttivi(luoghiTimbratura, sedi)];
+      (auleFormazione || []).forEach((aula) => {
+        if (aula.attiva === false || !aula.coordinate) return;
+        const pid = `aula-${aula.id}`;
+        if (!puntiAlternativi.some((p) => p.id === pid || p.nome.toLowerCase() === aula.nome.toLowerCase())) {
+          puntiAlternativi.push({
+            id: pid,
+            nome: aula.nome,
+            codice: aula.codice,
+            indirizzo: aula.indirizzo,
+            coordinate: aula.coordinate,
+            raggioMetri: aula.raggioMetri || 150,
+            tipo: 'corso_formazione',
+            attivo: true
+          });
+        }
+      });
+
+      const { luogoValido } = trovaLuogoAutorizzatoPerPosizione(
+        { lat, lng },
+        puntiAlternativi
+      );
+
+      if (luogoValido) {
+        const distAlt = Math.round(luogoValido.distanza);
+        onTimbraPresenzaGPS(corso.id, volontario, 'uscita', { lat, lng }, distAlt, selectedLezioneId || undefined, luogoValido.nome);
+        setGpsFeedback({
+          tipo: 'success',
+          messaggio: `✅ TIMBRATURA USCITA CONFERMATA CON SUCCESSO! Rilevato a ${distAlt}m presso luogo autorizzato "${luogoValido.nome}". Presenza certificata nel registro presenze.`
+        });
+        setGpsLoading(false);
+        return;
+      }
+    }
+
+    const hintIos = esito.isCoarseIos
+      ? ' Su iPhone verifica che "Posizione esatta" sia attiva in Impostazioni → Privacy e sicurezza → Localizzazione → Safari.'
+      : '';
+    setGpsFeedback({
+      tipo: 'warning',
+      messaggio:
+        tipo === 'uscita'
+          ? `⚠️ ATTENZIONE: Ti trovi fuori dai luoghi autorizzati alla timbratura (${dist}m da "${sedeTargetNome}"). L'uscita può essere timbrata entro 24 ore presso l'Aula Didattica oppure presso qualsiasi altro luogo autorizzato alla timbratura.${hintIos}`
+          : `⚠️ ATTENZIONE: Ti trovi a ${dist} metri dall'Aula Didattica (raggio consentito entro ${raggioAulaMetri}m). La timbratura di entrata per il corso deve essere effettuata presso "${sedeTargetNome}" (${indirizzoTarget}).${hintIos}`
+    });
     setGpsLoading(false);
   };
 
@@ -290,7 +378,7 @@ export const ModalCorsoVolontario: React.FC<ModalCorsoVolontarioProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-300 leading-tight">
-              💡 <strong>Regola di presenza:</strong> La timbratura GPS deve essere effettuata sul posto presso la sede specifica della singola lezione che stai frequentando oggi.
+              💡 <strong>Regola di presenza:</strong> Timbra l'entrata presso l'aula della lezione; l'uscita può essere timbrata entro un ritardo massimo di 24 ore anche presso qualsiasi altro luogo autorizzato alla timbratura.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1 max-h-56 overflow-y-auto pr-1">
@@ -591,7 +679,7 @@ export const ModalCorsoVolontario: React.FC<ModalCorsoVolontarioProps> = ({
           </div>
 
           <p className="text-[10px] text-slate-400 text-center">
-            💡 <strong>Regola di presenza:</strong> Timbra l'entrata e l'uscita presso la sede della singola lezione. La presenza e le ore vengono verificate e conteggiate automaticamente nel registro formativo.
+            💡 <strong>Regola di presenza:</strong> Timbra l'entrata presso la sede della lezione; l'uscita può essere effettuata entro 24 ore anche presso un altro luogo autorizzato alla timbratura.
           </p>
         </div>
 

@@ -22,9 +22,11 @@ import {
   FileBadge,
   Camera,
   Trash2,
-  Eye
+  Eye,
+  Image as ImageIcon
 } from 'lucide-react';
 import { SignaturePad } from './SignaturePad';
+import { ModalScattaFotoFotocamera } from './common/ModalScattaFotoFotocamera';
 import { PROVINCE_ITALIANE } from '../data/provinceItaliane';
 import { LISTA_ANIMALI_VOLONTARIO, DatiProprietarioCentrale, FotoDocumentoIdentita } from '../data/animali';
 import { formatDateTimeItaly, formatTimeItaly } from '../utils/italianTime';
@@ -251,6 +253,9 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
     initialDati?.fotoDocumento?.dataAcquisizione || fotoDocumento?.dataAcquisizione || datiProprietarioCentrale?.fotoDocumento?.dataAcquisizione
   );
   const [fotoDocPreviewModal, setFotoDocPreviewModal] = useState<{ url: string; titolo: string } | null>(null);
+  const [cameraDocLato, setCameraDocLato] = useState<'fronte' | 'retro' | null>(null);
+  const galleriaFronteInputRef = useRef<HTMLInputElement | null>(null);
+  const galleriaRetroInputRef = useRef<HTMLInputElement | null>(null);
 
   const metodiPagamentoCustom = useMetodiPagamentoCustom();
   const metodiDonazioneCustom = useMemo(
@@ -1604,12 +1609,20 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
-                        <label className="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10.5px] font-bold text-center cursor-pointer border border-slate-700 transition-colors">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setCameraDocLato('fronte')}
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-[10.5px] font-bold flex items-center justify-center gap-1 cursor-pointer border border-amber-500/50 transition-colors"
+                        >
+                          <Camera className="w-3 h-3 text-amber-400" />
+                          <span>Fotocamera</span>
+                        </button>
+                        <label className="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10.5px] font-bold flex items-center justify-center gap-1 cursor-pointer border border-slate-700 transition-colors">
                           <input
+                            ref={galleriaFronteInputRef}
                             type="file"
                             accept="image/*"
-                            capture="environment"
                             className="hidden"
                             onChange={(e) => {
                               const file = e.target.files?.[0];
@@ -1617,7 +1630,8 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                               e.target.value = '';
                             }}
                           />
-                          <span>Sostituisci</span>
+                          <ImageIcon className="w-3 h-3 text-sky-400" />
+                          <span>Galleria</span>
                         </label>
                         <button
                           type="button"
@@ -1631,12 +1645,20 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div>
-                      <label className="w-full py-3 px-3 rounded-xl border-2 border-dashed border-amber-500/40 hover:border-amber-400 bg-amber-500/5 hover:bg-amber-500/10 text-amber-300 font-bold text-xs flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-[0.99]">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCameraDocLato('fronte')}
+                        className="w-full py-2.5 px-2 rounded-xl border border-amber-500/60 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 font-bold text-[11px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-[0.99]"
+                      >
+                        <Camera className="w-4 h-4 text-amber-400" />
+                        <span>Scatta Foto</span>
+                      </button>
+                      <label className="w-full py-2.5 px-2 rounded-xl border border-dashed border-slate-600 hover:border-sky-400 bg-slate-900 hover:bg-slate-800 text-slate-200 font-bold text-[11px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-[0.99]">
                         <input
+                          ref={galleriaFronteInputRef}
                           type="file"
                           accept="image/*"
-                          capture="environment"
                           className="hidden"
                           onChange={(e) => {
                             const file = e.target.files?.[0];
@@ -1644,9 +1666,8 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                             e.target.value = '';
                           }}
                         />
-                        <Camera className="w-5 h-5 text-amber-400" />
-                        <span>Scatta / Carica Davanti</span>
-                        <span className="text-[9.5px] text-slate-400 font-normal">Fronte documento esibito</span>
+                        <ImageIcon className="w-4 h-4 text-sky-400" />
+                        <span>Da Galleria</span>
                       </label>
                     </div>
                   )}
@@ -1684,12 +1705,20 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
-                        <label className="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10.5px] font-bold text-center cursor-pointer border border-slate-700 transition-colors">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setCameraDocLato('retro')}
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-[10.5px] font-bold flex items-center justify-center gap-1 cursor-pointer border border-amber-500/50 transition-colors"
+                        >
+                          <Camera className="w-3 h-3 text-amber-400" />
+                          <span>Fotocamera</span>
+                        </button>
+                        <label className="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10.5px] font-bold flex items-center justify-center gap-1 cursor-pointer border border-slate-700 transition-colors">
                           <input
+                            ref={galleriaRetroInputRef}
                             type="file"
                             accept="image/*"
-                            capture="environment"
                             className="hidden"
                             onChange={(e) => {
                               const file = e.target.files?.[0];
@@ -1697,7 +1726,8 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                               e.target.value = '';
                             }}
                           />
-                          <span>Sostituisci</span>
+                          <ImageIcon className="w-3 h-3 text-sky-400" />
+                          <span>Galleria</span>
                         </label>
                         <button
                           type="button"
@@ -1711,12 +1741,20 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div>
-                      <label className="w-full py-3 px-3 rounded-xl border-2 border-dashed border-amber-500/40 hover:border-amber-400 bg-amber-500/5 hover:bg-amber-500/10 text-amber-300 font-bold text-xs flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-[0.99]">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCameraDocLato('retro')}
+                        className="w-full py-2.5 px-2 rounded-xl border border-amber-500/60 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 font-bold text-[11px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-[0.99]"
+                      >
+                        <Camera className="w-4 h-4 text-amber-400" />
+                        <span>Scatta Foto</span>
+                      </button>
+                      <label className="w-full py-2.5 px-2 rounded-xl border border-dashed border-slate-600 hover:border-sky-400 bg-slate-900 hover:bg-slate-800 text-slate-200 font-bold text-[11px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-[0.99]">
                         <input
+                          ref={galleriaRetroInputRef}
                           type="file"
                           accept="image/*"
-                          capture="environment"
                           className="hidden"
                           onChange={(e) => {
                             const file = e.target.files?.[0];
@@ -1724,9 +1762,8 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
                             e.target.value = '';
                           }}
                         />
-                        <Camera className="w-5 h-5 text-amber-400" />
-                        <span>Scatta / Carica Retro</span>
-                        <span className="text-[9.5px] text-slate-400 font-normal">Dietro documento esibito</span>
+                        <ImageIcon className="w-4 h-4 text-sky-400" />
+                        <span>Da Galleria</span>
                       </label>
                     </div>
                   )}
@@ -2464,6 +2501,24 @@ export const ModalDestinazioneFirme: React.FC<ModalDestinazioneFirmeProps> = ({
           </div>
         </div>
       )}
+
+      <ModalScattaFotoFotocamera
+        aperta={cameraDocLato !== null}
+        titolo={cameraDocLato === 'retro' ? 'Scatta Foto Retro Documento' : 'Scatta Foto Davanti Documento'}
+        onChiudi={() => setCameraDocLato(null)}
+        onFotoScattata={(file) => {
+          if (cameraDocLato) {
+            handleCaricaFotoDocModal(cameraDocLato, file);
+          }
+        }}
+        onFallbackGalleria={() => {
+          if (cameraDocLato === 'retro') {
+            galleriaRetroInputRef.current?.click();
+          } else {
+            galleriaFronteInputRef.current?.click();
+          }
+        }}
+      />
     </div>
   );
 };

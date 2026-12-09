@@ -15,8 +15,11 @@ import {
 import { realtime } from '../services/realtime';
 import { PublicCourseDoc } from '../services/firebase';
 import { ottieniPosizioneGpsAffidabile } from '../utils/smartGps';
-import { calcolaDistanzaMetri } from './PannelloTimbraturaVolontario';
-import { formatDateTimeItaly, formatISODateItaly } from '../utils/italianTime';
+import { calcolaDistanzaMetri, getLuoghiTimbraturaServizioAttivi, trovaLuogoAutorizzatoPerPosizione } from './PannelloTimbraturaVolontario';
+import { formatDateTimeItaly, formatISODateItaly, parseItalianDateTimeMs } from '../utils/italianTime';
+import { getAuleFormazioneCatalogo } from '../utils/auleFormazione';
+import { verificaRitardoMassimoUscita24h } from '../utils/turnoVerifica';
+import { LuogoTimbratura } from '../types/adminTypes';
 
 interface VistaTimbraturaCorsoEsternoProps {
   token: string;
@@ -119,10 +122,11 @@ export const VistaTimbraturaCorsoEsterno: React.FC<VistaTimbraturaCorsoEsternoPr
     };
   }, [course, selectedLezioneId]);
 
-  const verificaPosizioneGps = async (): Promise<{
+  const verificaPosizioneGps = async (tipo?: 'entrata' | 'uscita'): Promise<{
     ok: boolean;
     distanzaMetri: number;
     dentroRaggio: boolean;
+    luogoNome?: string;
   }> => {
     if (!targetAula) return { ok: false, distanzaMetri: 99999, dentroRaggio: false };
     setGpsLoading(true);
@@ -143,20 +147,71 @@ export const VistaTimbraturaCorsoEsterno: React.FC<VistaTimbraturaCorsoEsternoPr
       )
     );
     const margineTolleranza = Math.min(80, Math.round((res.posizione.accuratezza || 0) * 0.5));
-    const dentro = dist <= targetAula.raggioMetri + margineTolleranza;
+    let dentro = dist <= targetAula.raggioMetri + margineTolleranza;
+    let distEffettiva = dist;
+    let luogoEffettivo = targetAula.nome;
+
+    // In USCITA: consenti la timbratura anche presso qualsiasi altro luogo autorizzato alla timbratura
+    if (!dentro && tipo === 'uscita') {
+      const puntiAutorizzati: LuogoTimbratura[] = [...getLuoghiTimbraturaServizioAttivi(undefined, [])];
+      getAuleFormazioneCatalogo().forEach((aula) => {
+        if (aula.attiva === false || !aula.coordinate) return;
+        const pid = `aula-${aula.id}`;
+        if (!puntiAutorizzati.some((p) => p.id === pid || p.nome.toLowerCase() === aula.nome.toLowerCase())) {
+          puntiAutorizzati.push({
+            id: pid,
+            nome: aula.nome,
+            codice: aula.codice,
+            indirizzo: aula.indirizzo,
+            coordinate: aula.coordinate,
+            raggioMetri: aula.raggioMetri || 150,
+            tipo: 'corso_formazione',
+            attivo: true,
+          });
+        }
+      });
+      (course?.lezioni || []).forEach((lez) => {
+        if (!lez.coordinate) return;
+        const pid = `lez-${lez.id}`;
+        if (!puntiAutorizzati.some((p) => p.id === pid)) {
+          puntiAutorizzati.push({
+            id: pid,
+            nome: lez.aulaNome || course?.aulaNome || 'Aula Didattica',
+            indirizzo: lez.aulaIndirizzo || course?.aulaIndirizzo || '',
+            coordinate: lez.coordinate,
+            raggioMetri: lez.raggioMetri || course?.raggioMetri || 150,
+            tipo: 'corso_formazione',
+            attivo: true,
+          });
+        }
+      });
+
+      const matchAlt = trovaLuogoAutorizzatoPerPosizione(
+        { lat: res.posizione.lat, lng: res.posizione.lng },
+        puntiAutorizzati
+      );
+      if (matchAlt.luogoValido) {
+        dentro = true;
+        distEffettiva = Math.round(matchAlt.luogoValido.distanza);
+        luogoEffettivo = matchAlt.luogoValido.nome;
+      }
+    }
+
     setGpsStatus({
       lat: res.posizione.lat,
       lng: res.posizione.lng,
       accuratezza: Math.round(res.posizione.accuratezza || 0),
-      distanzaMetri: dist,
+      distanzaMetri: distEffettiva,
       dentroRaggio: dentro,
     });
     if (!dentro) {
       setGpsError(
-        `Sei a ${dist}m dall'Aula Didattica "${targetAula.nome}" (raggio consentito: ${targetAula.raggioMetri}m). Avvicinati all'aula per timbrare.`
+        tipo === 'uscita'
+          ? `Sei a ${dist}m dall'Aula Didattica "${targetAula.nome}" e fuori dagli altri luoghi autorizzati alla timbratura. Avvicinati a un luogo autorizzato per timbrare l'uscita.`
+          : `Sei a ${dist}m dall'Aula Didattica "${targetAula.nome}" (raggio consentito: ${targetAula.raggioMetri}m). Avvicinati all'aula per timbrare.`
       );
     }
-    return { ok: true, distanzaMetri: dist, dentroRaggio: dentro };
+    return { ok: true, distanzaMetri: distEffettiva, dentroRaggio: dentro, luogoNome: luogoEffettivo };
   };
 
   const handleTimbra = async (tipo: 'entrata' | 'uscita') => {
@@ -175,6 +230,45 @@ export const VistaTimbraturaCorsoEsterno: React.FC<VistaTimbraturaCorsoEsternoPr
       return;
     }
 
+    // Regola uscita: ritardo massimo 24 ore
+    if (tipo === 'uscita') {
+      const candidatiRif: number[] = [];
+      const lez = (course.lezioni || []).find((l) => l.id === selectedLezioneId);
+      if (lez && lez.data && lez.orarioFine) {
+        const dIso = /^\d{4}-\d{2}-\d{2}/.test(lez.data)
+          ? lez.data.slice(0, 10)
+          : (() => {
+              const m = lez.data.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+              return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : '';
+            })();
+        if (dIso) {
+          const lStart = lez.orarioInizio ? parseItalianDateTimeMs(dIso, lez.orarioInizio) : null;
+          let lEnd = parseItalianDateTimeMs(dIso, lez.orarioFine);
+          if (lEnd !== null && lStart !== null && lEnd <= lStart) {
+            lEnd += 24 * 60 * 60 * 1000;
+          }
+          if (lEnd !== null) candidatiRif.push(lEnd);
+        }
+      }
+      const ultimaEntrata = storicoLocale.find((h) => h.tipo === 'entrata');
+      if (ultimaEntrata?.dataOra) {
+        const m = ultimaEntrata.dataOra.match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}:\d{2}(?::\d{2})?)/);
+        if (m) {
+          const eMs = parseItalianDateTimeMs(`${m[3]}-${m[2]}-${m[1]}`, m[4]);
+          if (eMs !== null) candidatiRif.push(eMs);
+        }
+      }
+      const refMs = candidatiRif.length > 0 ? Math.max(...candidatiRif) : null;
+      const check24h = verificaRitardoMassimoUscita24h(refMs, Date.now(), 'dal termine della lezione');
+      if (!check24h.consentita) {
+        setEsitoMsg({
+          ok: false,
+          testo: check24h.motivo || 'Timbratura di uscita non più disponibile: è stato superato il ritardo massimo di 24 ore.',
+        });
+        return;
+      }
+    }
+
     try {
       localStorage.setItem(
         GUEST_STORAGE_KEY,
@@ -183,18 +277,19 @@ export const VistaTimbraturaCorsoEsterno: React.FC<VistaTimbraturaCorsoEsternoPr
     } catch {}
 
     setSubmitting(tipo);
-    const gps = await verificaPosizioneGps();
+    const gps = await verificaPosizioneGps(tipo);
     if (!gps.ok || !gps.dentroRaggio) {
       setSubmitting(null);
       if (!gps.ok) {
         setEsitoMsg({
           ok: false,
-          testo: 'Posizione GPS obbligatoria per timbrare nell\'Aula Didattica. Attiva la geolocalizzazione e riprova.',
+          testo: 'Posizione GPS obbligatoria per timbrare. Attiva la geolocalizzazione e riprova.',
         });
       }
       return;
     }
 
+    const luogoRegistrato = gps.luogoNome || targetAula.nome;
     const nowStr = formatDateTimeItaly();
     const result = await realtime.submitCourseGuestCheckin({
       tokenId: course.tokenId,
@@ -205,13 +300,13 @@ export const VistaTimbraturaCorsoEsterno: React.FC<VistaTimbraturaCorsoEsternoPr
       telefono: cleanTel,
       tipo,
       dataOra: nowStr,
-      aulaNome: targetAula.nome,
+      aulaNome: luogoRegistrato,
       distanzaMetri: gps.distanzaMetri,
     });
     setSubmitting(null);
 
     if (result.ok) {
-      const nextHist = [{ tipo, dataOra: nowStr, aula: targetAula.nome }, ...storicoLocale].slice(0, 10);
+      const nextHist = [{ tipo, dataOra: nowStr, aula: luogoRegistrato }, ...storicoLocale].slice(0, 10);
       setStoricoLocale(nextHist);
       try {
         localStorage.setItem(`${GUEST_STORAGE_KEY}_HIST_${token}`, JSON.stringify(nextHist));
@@ -220,8 +315,8 @@ export const VistaTimbraturaCorsoEsterno: React.FC<VistaTimbraturaCorsoEsternoPr
         ok: true,
         testo:
           tipo === 'entrata'
-            ? `Timbratura di ENTRATA registrata alle ${nowStr} presso "${targetAula.nome}". Le tue ore saranno conteggiate nel registro presenze del corso.`
-            : `Timbratura di USCITA registrata alle ${nowStr} presso "${targetAula.nome}". Presenza aggiornata nel registro del corso.`,
+            ? `Timbratura di ENTRATA registrata alle ${nowStr} presso "${luogoRegistrato}". Le tue ore saranno conteggiate nel registro presenze del corso.`
+            : `Timbratura di USCITA registrata alle ${nowStr} presso "${luogoRegistrato}". Presenza aggiornata nel registro del corso.`,
       });
     } else {
       setEsitoMsg({

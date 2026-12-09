@@ -44,7 +44,9 @@ import {
   FileSpreadsheet,
   ChevronLeft,
   ChevronRight,
-  Upload
+  Upload,
+  Briefcase,
+  HeartHandshake
 } from 'lucide-react';
 import { DatabaseVolontariModal, DatabaseVolontariModalInitialAction, Volontario, SEDI_TURNI_DISPONIBILI } from '../DatabaseVolontariModal';
 import { isFirmaMancante, isPinEmergenza } from '../ModalObbligoFirmaEPin';
@@ -53,7 +55,8 @@ import {
   LuogoTimbratura,
   TipoLuogoTimbratura,
   ArticoloVestiarioMagazzino,
-  MovimentoMagazzino
+  MovimentoMagazzino,
+  ContattoEsterno
 } from '../../types/adminTypes';
 import { SEDI_ASSOCIATIVE_INIZIALI, LUOGHI_TIMBRATURA_DEFAULT } from '../../data/adminMockData';
 import {
@@ -114,7 +117,8 @@ import {
   CategoriaMansione,
   CategoriaMansioneItem
 } from '../../utils/mansioniVolontari';
-import { aggiornaTipiTurnoDopoModificaMansione } from '../../utils/tipiTurno';
+import { aggiornaTipiTurnoDopoModificaMansione, isVolontarioDipendente } from '../../utils/tipiTurno';
+import { getSezioniAppartenenzaVolontarioIds, isVolontarioInSezione } from '../../utils/turniSezioniHelper';
 import { formatIconaPerTesto } from '../../utils/emojiIconsArchive';
 import { IconaEmoji } from '../IconaEmoji';
 import { EmojiIconPicker } from '../EmojiIconPicker';
@@ -138,6 +142,7 @@ interface SezioneVolontariProps {
   onAggiornaMagazzinoVestiario?: (nuovi: ArticoloVestiarioMagazzino[]) => void;
   movimentiMagazzino?: MovimentoMagazzino[];
   onAggiornaMovimentiMagazzino?: (nuovi: MovimentoMagazzino[]) => void;
+  contatti?: ContattoEsterno[];
 }
 
 export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
@@ -156,13 +161,22 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
   magazzinoVestiario = [],
   onAggiornaMagazzinoVestiario,
   movimentiMagazzino = [],
-  onAggiornaMovimentiMagazzino
+  onAggiornaMovimentiMagazzino,
+  contatti = []
 }) => {
   // Privilegi effettivi amministrativi (condivisi tra Amministratore e Presidente)
   const isEffettivoAdmin = Boolean(isAdmin || isPresidente);
 
+  // Enti di Collaborazione dalla macrocategoria Contatti Fornitori / Clienti / Ecc.
+  const entiCollaborazioneDisponibili = React.useMemo(
+    () => (contatti || []).filter((c) => c.tipo === 'ente_collaborazione'),
+    [contatti]
+  );
+  const [draftDatoreById, setDraftDatoreById] = useState<Record<string, string>>({});
+  const [openDropdownDatoreId, setOpenDropdownDatoreId] = useState<string | null>(null);
+
   // Sotto-schede della macro-categoria 2
-  const [sottoTab, setSottoTab] = useState<'anagrafiche' | 'mansioni' | 'vestiario' | 'pin' | 'domande' | 'timbrature' | 'gruppi' | 'permessi_database'>('anagrafiche');
+  const [sottoTab, setSottoTab] = useState<'anagrafiche' | 'dipendenti' | 'mansioni' | 'vestiario' | 'pin' | 'domande' | 'timbrature' | 'gruppi' | 'permessi_database'>('anagrafiche');
 
   // Stato per Gestione Mansioni, Categorie, Genitorialità e Assegnazione Multipla
   const [catalogoMansioni, setCatalogoMansioni] = useState<MansioneOperativa[]>(() => getMansioniCatalogo());
@@ -312,7 +326,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
   // Protezione di sicurezza: impedisci l'accesso alle sottosezioni non autorizzate
   useEffect(() => {
     if (!canShowSubtab(sottoTab)) {
-      const ordine = ['anagrafiche', 'vestiario', 'pin', 'domande', 'timbrature', 'gruppi', 'mansioni', 'permessi_database'] as const;
+      const ordine = ['anagrafiche', 'dipendenti', 'vestiario', 'pin', 'domande', 'timbrature', 'gruppi', 'mansioni', 'permessi_database'] as const;
       const prima = ordine.find((t) => canShowSubtab(t));
       if (prima) setSottoTab(prima);
     }
@@ -329,6 +343,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
   const [ricerca, setRicerca] = useState('');
   const [filtroQualifica, setFiltroQualifica] = useState('tutti');
   const [filtroStato, setFiltroStato] = useState<'tutti' | 'attivi' | 'attesa' | 'bloccati'>('tutti');
+  const [filtroSezioneDipendenti, setFiltroSezioneDipendenti] = useState<string>('tutte');
 
   // Stato modale DatabaseVolontari completa
   const [modalDatabaseCompletoAperta, setModalDatabaseCompletoAperta] = useState(false);
@@ -340,7 +355,12 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
   };
 
   const apriNuovoVolontarioDiretto = () => {
-    setModalDatabaseInitialAction({ mode: 'nuovo', directOnly: true });
+    setModalDatabaseInitialAction({ mode: 'nuovo', isDipendente: false, directOnly: true });
+    setModalDatabaseCompletoAperta(true);
+  };
+
+  const apriNuovoDipendenteDiretto = () => {
+    setModalDatabaseInitialAction({ mode: 'nuovo', isDipendente: true, directOnly: true });
     setModalDatabaseCompletoAperta(true);
   };
 
@@ -684,31 +704,67 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
     };
   };
 
-  // Statistiche globali delle timbrature dell'anno per la Centrale
-  const statisticheOreAnno = React.useMemo(() => {
-    const anno = '2026';
-    const timbAnno = (timbrature || []).filter(
-      (t) =>
-        !isTimbraturaNfcScaduta24h(t) &&
-        isTimbraturaConUscitaValida(t) &&
-        t.data &&
-        t.data.startsWith(anno) &&
-        typeof t.oreTotali === 'number'
-    );
-    const totaleOre = Math.round(timbAnno.reduce((acc, curr) => acc + (curr.oreTotali || 0), 0) * 10) / 10;
-    const totaleTurni = timbAnno.length;
-    
-    // Volontari unici con almeno una timbratura valida
-    const volontariUnici = new Set(timbAnno.map((t) => t.volontarioId || t.volontarioNome).filter(Boolean));
-    const mediaOre = volontariUnici.size > 0 ? Math.round((totaleOre / volontariUnici.size) * 10) / 10 : 0;
+  // Suddivisione tra Volontari e Personale Dipendente dell'associazione
+  const soloVolontari = React.useMemo(
+    () => volontari.filter((v) => !isVolontarioDipendente(v)),
+    [volontari]
+  );
+  const personaleDipendente = React.useMemo(
+    () => volontari.filter((v) => isVolontarioDipendente(v)),
+    [volontari]
+  );
 
-    return {
-      totaleOre,
-      totaleTurni,
-      volontariAttivi: volontariUnici.size,
-      mediaOre
-    };
-  }, [timbrature]);
+  // Calcola statistiche timbrature dell'anno per un sottoinsieme (volontari o dipendenti)
+  const calcolaStatisticheOreGruppo = React.useCallback(
+    (listaAccount: Volontario[]) => {
+      const anno = '2026';
+      const idsSet = new Set(listaAccount.map((v) => v.id));
+      const nomiSet = new Set(
+        listaAccount.flatMap((v) => [
+          `${v.nome} ${v.cognome}`.trim().toLowerCase(),
+          `${v.cognome} ${v.nome}`.trim().toLowerCase(),
+        ])
+      );
+      const timbAnno = (timbrature || []).filter((t) => {
+        if (
+          isTimbraturaNfcScaduta24h(t) ||
+          !isTimbraturaConUscitaValida(t) ||
+          !t.data ||
+          !t.data.startsWith(anno) ||
+          typeof t.oreTotali !== 'number'
+        ) {
+          return false;
+        }
+        const matchId = Boolean(t.volontarioId && idsSet.has(t.volontarioId));
+        const matchNome = Boolean(
+          t.volontarioNome && nomiSet.has(t.volontarioNome.trim().toLowerCase())
+        );
+        return matchId || matchNome;
+      });
+      const totaleOre = Math.round(timbAnno.reduce((acc, curr) => acc + (curr.oreTotali || 0), 0) * 10) / 10;
+      const totaleTurni = timbAnno.length;
+      const accountUnici = new Set(timbAnno.map((t) => t.volontarioId || t.volontarioNome).filter(Boolean));
+      const mediaOre = accountUnici.size > 0 ? Math.round((totaleOre / accountUnici.size) * 10) / 10 : 0;
+
+      return {
+        totaleOre,
+        totaleTurni,
+        volontariAttivi: accountUnici.size,
+        mediaOre
+      };
+    },
+    [timbrature]
+  );
+
+  // Statistiche timbrature dell'anno per i Volontari e per il Personale Dipendente
+  const statisticheOreAnno = React.useMemo(
+    () => calcolaStatisticheOreGruppo(soloVolontari),
+    [calcolaStatisticheOreGruppo, soloVolontari]
+  );
+  const statisticheOreDipendenti = React.useMemo(
+    () => calcolaStatisticheOreGruppo(personaleDipendente),
+    [calcolaStatisticheOreGruppo, personaleDipendente]
+  );
 
   // Salvataggio Modifica Timbratura da Amministratore
   const handleSalvaModificaTimbratura = (e: React.FormEvent) => {
@@ -809,30 +865,44 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
     });
   };
 
-  // Volontari filtrati per testo, mansione e stato
-  const volontariFiltrati = volontari.filter((v) => {
-    const mansioniVol = getMansioniVolontario(v);
-    const matchTesto =
-      !ricerca.trim() ||
-      `${v.nome} ${v.cognome}`.toLowerCase().includes(ricerca.toLowerCase()) ||
-      (v.codiceFiscale && v.codiceFiscale.toLowerCase().includes(ricerca.toLowerCase())) ||
-      (v.matricola && v.matricola.toLowerCase().includes(ricerca.toLowerCase())) ||
-      mansioniVol.some((m) => m.toLowerCase().includes(ricerca.toLowerCase())) ||
-      (v.telefono && v.telefono.includes(ricerca)) ||
-      (isEffettivoAdmin && v.pin && v.pin.includes(ricerca));
+  // Helper filtro comune per Anagrafiche Volontari e Personale Dipendente
+  const filtraListaAnagrafiche = (lista: Volontario[], sezFiltro = 'tutte') =>
+    lista.filter((v) => {
+      const mansioniVol = getMansioniVolontario(v);
+      const q = ricerca.toLowerCase();
+      const matchTesto =
+        !ricerca.trim() ||
+        `${v.nome} ${v.cognome}`.toLowerCase().includes(q) ||
+        (v.codiceFiscale && v.codiceFiscale.toLowerCase().includes(q)) ||
+        (v.matricola && v.matricola.toLowerCase().includes(q)) ||
+        mansioniVol.some((m) => m.toLowerCase().includes(q)) ||
+        (v.sezioneAppartenenzaNome && v.sezioneAppartenenzaNome.toLowerCase().includes(q)) ||
+        (Array.isArray(v.sezioniAppartenenzaNomi) &&
+          v.sezioniAppartenenzaNomi.some((n) => n.toLowerCase().includes(q))) ||
+        (v.datoreLavoroEnteNome && v.datoreLavoroEnteNome.toLowerCase().includes(q)) ||
+        (v.telefono && v.telefono.includes(ricerca)) ||
+        (isEffettivoAdmin && v.pin && v.pin.includes(ricerca));
 
-    const matchQualifica =
-      filtroQualifica === 'tutti' ||
-      mansioniVol.some((m) => m.toLowerCase() === filtroQualifica.toLowerCase()) ||
-      v.qualifica === filtroQualifica;
+      const matchQualifica =
+        filtroQualifica === 'tutti' ||
+        mansioniVol.some((m) => m.toLowerCase() === filtroQualifica.toLowerCase()) ||
+        v.qualifica === filtroQualifica;
 
-    let matchStato = true;
-    if (filtroStato === 'attivi') matchStato = Boolean(v.approvato && !v.bloccatoPerTentativi);
-    if (filtroStato === 'attesa') matchStato = !v.approvato;
-    if (filtroStato === 'bloccati') matchStato = Boolean(v.bloccatoPerTentativi);
+      let matchStato = true;
+      if (filtroStato === 'attivi') matchStato = Boolean(v.approvato && !v.bloccatoPerTentativi);
+      if (filtroStato === 'attesa') matchStato = !v.approvato;
+      if (filtroStato === 'bloccati') matchStato = Boolean(v.bloccatoPerTentativi);
 
-    return matchTesto && matchQualifica && matchStato;
-  });
+      const matchSezione =
+        sezFiltro === 'tutte' || isVolontarioInSezione(v, sezFiltro, true);
+
+      return matchTesto && matchQualifica && matchStato && matchSezione;
+    });
+
+  // Volontari filtrati (esclude personale dipendente che ha la propria sottosezione dedicata)
+  const volontariFiltrati = filtraListaAnagrafiche(soloVolontari);
+  // Personale Dipendente filtrato
+  const dipendentiFiltrati = filtraListaAnagrafiche(personaleDipendente, filtroSezioneDipendenti);
 
   // Aspiranti volontari (domande di ammissione in attesa)
   const aspirantiInAttesa = volontari.filter((v) => !v.approvato);
@@ -1351,10 +1421,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               title="Vai subito alla sottosezione Mansioni & Competenze"
             >
               <Award className="w-4 h-4 text-amber-400" />
-              <span>7. {getTitoloSottosezione('volontari', 'mansioni', 'Mansioni & Competenze', nomiSubCustom)} ({catalogoMansioni.length})</span>
+              <span>8. {getTitoloSottosezione('volontari', 'mansioni', 'Mansioni & Competenze', nomiSubCustom)} ({catalogoMansioni.length})</span>
             </button>
           )}
-          {canShowSubtab('anagrafiche') && (
+          {(canShowSubtab('anagrafiche') || canShowSubtab('dipendenti')) && (
             <button
               type="button"
               onClick={apriListaCompletaVolontari}
@@ -1376,7 +1446,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
       )}
 
       {/* Barra Navigazione Sotto-Categorie: Griglia Responsiva Completa Visibile Senza Scorrimento */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
         {canShowSubtab('anagrafiche') && (
           <button
             type="button"
@@ -1388,7 +1458,22 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             }`}
           >
             <Users className="w-4 h-4 shrink-0" />
-            <span className="break-words">1. {getTitoloSottosezione('volontari', 'anagrafiche', 'Anagrafiche', nomiSubCustom)} ({volontari.length})</span>
+            <span className="break-words">1. {getTitoloSottosezione('volontari', 'anagrafiche', 'Anagrafiche', nomiSubCustom)} ({soloVolontari.length})</span>
+          </button>
+        )}
+
+        {canShowSubtab('dipendenti') && (
+          <button
+            type="button"
+            onClick={() => setSottoTab('dipendenti')}
+            className={`w-full min-w-0 px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-left leading-tight transition-all cursor-pointer ${
+              sottoTab === 'dipendenti'
+                ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/30 border border-cyan-300'
+                : 'bg-cyan-950/40 text-cyan-300 hover:bg-cyan-900/50 border border-cyan-500/40'
+            }`}
+          >
+            <Briefcase className="w-4 h-4 shrink-0" />
+            <span className="break-words">2. {getTitoloSottosezione('volontari', 'dipendenti', 'Personale Dipendente', nomiSubCustom)} ({personaleDipendente.length})</span>
           </button>
         )}
 
@@ -1403,7 +1488,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             }`}
           >
             <Shirt className="w-4 h-4 shrink-0" />
-            <span className="break-words">2. {getTitoloSottosezione('volontari', 'vestiario', 'Vestiario & DPI', nomiSubCustom)}</span>
+            <span className="break-words">3. {getTitoloSottosezione('volontari', 'vestiario', 'Vestiario & DPI', nomiSubCustom)}</span>
           </button>
         )}
 
@@ -1418,7 +1503,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             }`}
           >
             <KeyRound className="w-4 h-4 shrink-0" />
-            <span className="break-words">3. {getTitoloSottosezione('volontari', 'pin', 'Gestione PIN', nomiSubCustom)}</span>
+            <span className="break-words">4. {getTitoloSottosezione('volontari', 'pin', 'Gestione PIN', nomiSubCustom)}</span>
           </button>
         )}
 
@@ -1433,7 +1518,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             }`}
           >
             <FileText className="w-4 h-4 shrink-0" />
-            <span className="break-words">4. {getTitoloSottosezione('volontari', 'domande', 'Domande Ammissione', nomiSubCustom)}</span>
+            <span className="break-words">5. {getTitoloSottosezione('volontari', 'domande', 'Domande Ammissione', nomiSubCustom)}</span>
             {aspirantiInAttesa.length > 0 && (
               <span className="w-5 h-5 rounded-full bg-amber-500 text-slate-950 font-black text-[10px] flex items-center justify-center animate-pulse shrink-0">
                 {aspirantiInAttesa.length}
@@ -1453,7 +1538,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             }`}
           >
             <Clock className="w-4 h-4 shrink-0" />
-            <span className="break-words">5. {getTitoloSottosezione('volontari', 'timbrature', 'Timbrature', nomiSubCustom)}</span>
+            <span className="break-words">6. {getTitoloSottosezione('volontari', 'timbrature', 'Timbrature', nomiSubCustom)}</span>
           </button>
         )}
 
@@ -1468,7 +1553,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             }`}
           >
             <Building2 className="w-4 h-4 shrink-0" />
-            <span className="break-words">6. {getTitoloSottosezione('volontari', 'gruppi', 'Gruppi', nomiSubCustom)}</span>
+            <span className="break-words">7. {getTitoloSottosezione('volontari', 'gruppi', 'Gruppi', nomiSubCustom)}</span>
             {selectedVolontariGruppoIds.length > 0 && (
               <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] flex items-center justify-center shrink-0">
                 {selectedVolontariGruppoIds.length}
@@ -1486,10 +1571,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                 ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-300 shadow-amber-500/30'
                 : 'bg-amber-950/50 hover:bg-amber-900/60 text-amber-300 border-2 border-amber-500/70'
             }`}
-            title="7. Mansioni & Competenze Volontari"
+            title="8. Mansioni & Competenze Volontari e Dipendenti"
           >
             <Award className={`w-4 h-4 shrink-0 ${sottoTab === 'mansioni' ? 'text-slate-950' : 'text-amber-400'}`} />
-            <span className="break-words">7. {getTitoloSottosezione('volontari', 'mansioni', 'Mansioni & Competenze', nomiSubCustom)} ({catalogoMansioni.length})</span>
+            <span className="break-words">8. {getTitoloSottosezione('volontari', 'mansioni', 'Mansioni & Competenze', nomiSubCustom)} ({catalogoMansioni.length})</span>
             {selectedVolontariMansioniIds.length > 0 && (
               <span className="w-5 h-5 rounded-full bg-slate-950 text-amber-300 font-black text-[10px] flex items-center justify-center shrink-0">
                 {selectedVolontariMansioniIds.length}
@@ -1507,10 +1592,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                 ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30 ring-2 ring-indigo-300 border border-indigo-300'
                 : 'bg-indigo-950/50 hover:bg-indigo-900/60 text-indigo-200 border-2 border-indigo-500/60'
             }`}
-            title="8. Assegnazione Autorizzazioni Accesso ai Database & Sottosezioni"
+            title="9. Assegnazione Autorizzazioni Accesso ai Database & Sottosezioni"
           >
             <Shield className={`w-4 h-4 shrink-0 ${sottoTab === 'permessi_database' ? 'text-white' : 'text-indigo-400'}`} />
-            <span className="break-words">8. {getTitoloSottosezione('volontari', 'permessi_database', 'Accesso Database', nomiSubCustom)}</span>
+            <span className="break-words">9. {getTitoloSottosezione('volontari', 'permessi_database', 'Accesso Database', nomiSubCustom)}</span>
             {selectedVolontariPermessiIds.length > 0 && (
               <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] flex items-center justify-center shrink-0">
                 {selectedVolontariPermessiIds.length}
@@ -1521,17 +1606,41 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
       </div>
 
       {/* ===================================================================== */}
-      {/* 1. SOTTO-TAB: ANAGRAFICHE VOLONTARI                                   */}
+      {/* 1. SOTTO-TAB: ANAGRAFICHE VOLONTARI / 2. PERSONALE DIPENDENTE         */}
       {/* ===================================================================== */}
-      {sottoTab === 'anagrafiche' && (
+      {(sottoTab === 'anagrafiche' || sottoTab === 'dipendenti') && (() => {
+        const isVistaDipendenti = sottoTab === 'dipendenti';
+        const listaAttiva = isVistaDipendenti ? dipendentiFiltrati : volontariFiltrati;
+        const statsAttive = isVistaDipendenti ? statisticheOreDipendenti : statisticheOreAnno;
+
+        return (
         <div className="space-y-4">
-          {/* KPI Riepilogo Monte Ore Anno 2026 Flotta Volontari */}
+          {isVistaDipendenti && (
+            <div className="bg-cyan-950/35 border border-cyan-500/40 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <Briefcase className="w-5 h-5 text-cyan-400 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="text-xs sm:text-sm font-black text-cyan-200 uppercase">
+                    Personale Dipendente (Associazione &amp; Enti di Collaborazione)
+                  </h3>
+                  <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
+                    Anagrafica completa con dotazione Vestiario &amp; DPI, Corsi di Formazione, Turni, Timbrature e assegnazione a <strong>una o più sezioni territoriali</strong>. Per ogni persona puoi indicare se è dipendente dell&apos;associazione oppure di un <strong>altro soggetto giuridico</strong> pescando da <em>Contatti → Enti di Collaborazione</em>. I permessi sui database restano gestiti nella sottosezione <em>Accesso Database</em>.
+                  </p>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[10px] font-black uppercase shrink-0 w-fit">
+                {personaleDipendente.length} Dipendenti
+              </span>
+            </div>
+          )}
+
+          {/* KPI Riepilogo Monte Ore Anno 2026 */}
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between">
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-400">Totale Ore Timbrate 2026</span>
                 <div className="text-xl font-black text-emerald-400 font-mono mt-0.5">
-                  {statisticheOreAnno.totaleOre.toLocaleString('it-IT')} h
+                  {statsAttive.totaleOre.toLocaleString('it-IT')} h
                 </div>
               </div>
               <div className="w-9 h-9 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-400 flex items-center justify-center">
@@ -1543,7 +1652,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-400">Turni Vidimati 2026</span>
                 <div className="text-xl font-black text-blue-400 font-mono mt-0.5">
-                  {statisticheOreAnno.totaleTurni} turni
+                  {statsAttive.totaleTurni} turni
                 </div>
               </div>
               <div className="w-9 h-9 rounded-xl bg-blue-950/80 border border-blue-500/40 text-blue-400 flex items-center justify-center">
@@ -1553,21 +1662,25 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
 
             <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between">
               <div>
-                <span className="text-[10px] uppercase font-bold text-slate-400">Volontari Attivi in Turno</span>
+                <span className="text-[10px] uppercase font-bold text-slate-400">
+                  {isVistaDipendenti ? 'Dipendenti Attivi in Turno' : 'Volontari Attivi in Turno'}
+                </span>
                 <div className="text-xl font-black text-amber-400 font-mono mt-0.5">
-                  {statisticheOreAnno.volontariAttivi} soci
+                  {statsAttive.volontariAttivi} {isVistaDipendenti ? 'dipendenti' : 'soci'}
                 </div>
               </div>
               <div className="w-9 h-9 rounded-xl bg-amber-950/80 border border-amber-500/40 text-amber-400 flex items-center justify-center">
-                <Users className="w-5 h-5" />
+                {isVistaDipendenti ? <Briefcase className="w-5 h-5" /> : <Users className="w-5 h-5" />}
               </div>
             </div>
 
             <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between">
               <div>
-                <span className="text-[10px] uppercase font-bold text-slate-400">Media Ore / Volontario</span>
+                <span className="text-[10px] uppercase font-bold text-slate-400">
+                  {isVistaDipendenti ? 'Media Ore / Dipendente' : 'Media Ore / Volontario'}
+                </span>
                 <div className="text-xl font-black text-purple-400 font-mono mt-0.5">
-                  {statisticheOreAnno.mediaOre} h
+                  {statsAttive.mediaOre} h
                 </div>
               </div>
               <div className="w-9 h-9 rounded-xl bg-purple-950/80 border border-purple-500/40 text-purple-400 flex items-center justify-center">
@@ -1582,7 +1695,11 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
               <input
                 type="text"
-                placeholder="Cerca per nome, cognome, CF, matricola..."
+                placeholder={
+                  isVistaDipendenti
+                    ? 'Cerca dipendente per nome, cognome, CF, sezione...'
+                    : 'Cerca per nome, cognome, CF, matricola...'
+                }
                 value={ricerca}
                 onChange={(e) => setRicerca(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
@@ -1590,6 +1707,21 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             </div>
 
             <div className="flex items-center gap-2 w-full md:w-auto flex-wrap justify-end">
+              {isVistaDipendenti && (
+                <select
+                  value={filtroSezioneDipendenti}
+                  onChange={(e) => setFiltroSezioneDipendenti(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-cyan-500/40 text-xs text-cyan-200 focus:outline-none"
+                >
+                  <option value="tutte">Tutte le Sezioni Territoriali</option>
+                  {SEDI_TURNI_DISPONIBILI.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.icona} {s.nome}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <select
                 value={filtroQualifica}
                 onChange={(e) => setFiltroQualifica(e.target.value)}
@@ -1618,7 +1750,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                 type="button"
                 onClick={handleEsportaBackupVolontariJSON}
                 className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                title="Esporta tutto l'elenco volontari in file JSON di backup"
+                title="Esporta tutto l'elenco anagrafiche in file JSON di backup"
               >
                 <Download className="w-3.5 h-3.5 text-blue-400" />
                 <span>Esporta Backup</span>
@@ -1659,11 +1791,15 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
 
               <button
                 type="button"
-                onClick={apriNuovoVolontarioDiretto}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                onClick={isVistaDipendenti ? apriNuovoDipendenteDiretto : apriNuovoVolontarioDiretto}
+                className={`px-3.5 py-2 rounded-xl text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer ${
+                  isVistaDipendenti
+                    ? 'bg-cyan-600 hover:bg-cyan-500'
+                    : 'bg-blue-600 hover:bg-blue-500'
+                }`}
               >
                 <UserPlus className="w-4 h-4" />
-                <span>Nuovo Volontario</span>
+                <span>{isVistaDipendenti ? 'Nuovo Dipendente' : 'Nuovo Volontario'}</span>
               </button>
             </div>
           </div>
@@ -1692,13 +1828,14 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             </div>
           )}
 
-          {/* Tabella Elenco Volontari */}
+          {/* Tabella Elenco Anagrafiche */}
           <div className="bg-slate-950 rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-900/90 text-slate-400 uppercase text-[10px] font-black border-b border-slate-800">
                     <th className="py-3 px-4">Nominativo & Matricola</th>
+                    {isVistaDipendenti && <th className="py-3 px-4">Soggetto Giuridico / Datore di Lavoro</th>}
                     <th className="py-3 px-4">Mansione & Competenze</th>
                     <th className="py-3 px-4 font-mono">Ore Timbrate 2026</th>
                     <th className="py-3 px-4">Recapiti</th>
@@ -1708,24 +1845,272 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {volontariFiltrati.length === 0 ? (
+                  {listaAttiva.length === 0 ? (
                     <tr>
-                      <td colSpan={isEffettivoAdmin ? 7 : 6} className="py-8 text-center text-slate-500">
-                        Nessun volontario trovato con i criteri di ricerca specificati.
+                      <td colSpan={(isEffettivoAdmin ? 7 : 6) + (isVistaDipendenti ? 1 : 0)} className="py-8 text-center text-slate-500">
+                        {isVistaDipendenti
+                          ? 'Nessun dipendente registrato o corrispondente ai criteri di ricerca. Usa il pulsante "Nuovo Dipendente" per inserirne uno.'
+                          : 'Nessun volontario trovato con i criteri di ricerca specificati.'}
                       </td>
                     </tr>
                   ) : (
-                    volontariFiltrati.map((v) => (
+                    listaAttiva.map((v) => {
+                      const sezioniAssegnateIds = getSezioniAppartenenzaVolontarioIds(v, isVistaDipendenti);
+                      const isEnteEsterno =
+                        v.datoreLavoroTipo === 'ente_esterno' ||
+                        Boolean(v.datoreLavoroEnteId || v.datoreLavoroEnteNome?.trim());
+                      const draftVal = draftDatoreById[v.id] !== undefined ? draftDatoreById[v.id] : (v.datoreLavoroEnteNome || '');
+                      const salvaDatoreDipendente = (
+                        nuovoTipo: 'associazione' | 'ente_esterno',
+                        nuovoNomeRaw?: string,
+                        nuovoEnteId?: string
+                      ) => {
+                        const nomePulito = (nuovoNomeRaw ?? '').trim();
+                        const matchEnte = entiCollaborazioneDisponibili.find(
+                          (ec) =>
+                            (nuovoEnteId && ec.id === nuovoEnteId) ||
+                            (nomePulito && ec.ragioneSociale.trim().toLowerCase() === nomePulito.toLowerCase())
+                        );
+                        const aggiornati = volontari.map((item) =>
+                          item.id === v.id
+                            ? {
+                                ...item,
+                                datoreLavoroTipo: nuovoTipo,
+                                datoreLavoroEnteId:
+                                  nuovoTipo === 'ente_esterno' ? (matchEnte?.id || nuovoEnteId || undefined) : undefined,
+                                datoreLavoroEnteNome:
+                                  nuovoTipo === 'ente_esterno'
+                                    ? (nomePulito || matchEnte?.ragioneSociale || undefined)
+                                    : undefined
+                              }
+                            : item
+                        );
+                        onAggiornaVolontari(aggiornati);
+                        if (!isEffettivoAdmin) {
+                          inviaNotificaModificaAdmin({
+                            operatoreNome: operatoreCorrente || 'Operatore Delegato',
+                            operatoreRuolo: 'Accesso Delegato',
+                            macroCategoria: 'Database Volontari',
+                            azione: 'Aggiornamento Soggetto Giuridico Dipendente',
+                            dettaglio:
+                              nuovoTipo === 'ente_esterno'
+                                ? `${v.nome} ${v.cognome} impostato come dipendente di: ${nomePulito || matchEnte?.ragioneSociale || 'Altro Soggetto Giuridico'}`
+                                : `${v.nome} ${v.cognome} impostato come dipendente dell'Associazione`,
+                            elementoNome: `${v.nome} ${v.cognome}`
+                          });
+                        }
+                        mostraAvviso(
+                          nuovoTipo === 'ente_esterno'
+                            ? `Datore di lavoro aggiornato per ${v.nome} ${v.cognome}: ${nomePulito || matchEnte?.ragioneSociale || 'Altro Soggetto Giuridico'}.`
+                            : `${v.nome} ${v.cognome} impostato come dipendente dell'Associazione.`
+                        );
+                      };
+
+                      return (
                       <tr key={v.id} className="hover:bg-slate-900/50 transition-colors">
                         <td className="py-3 px-4">
-                          <div className="font-black text-white text-sm">
-                            {v.nome} {v.cognome}
+                          <div className="font-black text-white text-sm flex items-center gap-1.5 flex-wrap">
+                            <span>{v.nome} {v.cognome}</span>
+                            {isVistaDipendenti && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-black uppercase">
+                                Dipendente
+                              </span>
+                            )}
                           </div>
-                          <div className="text-[11px] text-slate-400 font-mono flex items-center gap-2">
+                          <div className="text-[11px] text-slate-400 font-mono flex items-center gap-2 flex-wrap">
                             <span>Matricola: <strong>{v.matricola || 'N/D'}</strong></span>
                             {v.codiceFiscale && <span>• CF: {v.codiceFiscale}</span>}
                           </div>
+                          {isVistaDipendenti && sezioniAssegnateIds.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1.5">
+                              {sezioniAssegnateIds.map((sid) => {
+                                const sedeInfo = SEDI_TURNI_DISPONIBILI.find((s) => s.id === sid);
+                                return (
+                                  <span
+                                    key={sid}
+                                    className="px-1.5 py-0.5 rounded-md bg-slate-900 border border-cyan-500/30 text-cyan-200 text-[9.5px] font-bold inline-flex items-center gap-1"
+                                    title={sedeInfo?.nome || sid}
+                                  >
+                                    <span>{sedeInfo?.icona || '🏢'}</span>
+                                    <span>{sedeInfo?.codice || sedeInfo?.nome || sid}</span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                         </td>
+                        {isVistaDipendenti && (
+                          <td className="py-3 px-4 min-w-[230px] max-w-[290px]">
+                            {(() => {
+                              const qInline = draftVal.trim().toLowerCase();
+                              const entiMatchInline = entiCollaborazioneDisponibili.filter(
+                                (ec) =>
+                                  !qInline ||
+                                  ec.ragioneSociale.toLowerCase().includes(qInline) ||
+                                  (ec.partitaIvaCodiceFiscale && ec.partitaIvaCodiceFiscale.toLowerCase().includes(qInline)) ||
+                                  (ec.citta && ec.citta.toLowerCase().includes(qInline))
+                              );
+                              const enteCollegatoRiga = entiCollaborazioneDisponibili.find(
+                                (ec) =>
+                                  (v.datoreLavoroEnteId && ec.id === v.datoreLavoroEnteId) ||
+                                  (v.datoreLavoroEnteNome &&
+                                    ec.ragioneSociale.trim().toLowerCase() === v.datoreLavoroEnteNome.trim().toLowerCase())
+                              );
+                              const hasUnsavedDiff =
+                                isEnteEsterno && draftVal.trim() !== (v.datoreLavoroEnteNome || '').trim();
+
+                              return (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isEnteEsterno) {
+                                          setDraftDatoreById((prev) => {
+                                            const copy = { ...prev };
+                                            delete copy[v.id];
+                                            return copy;
+                                          });
+                                          setOpenDropdownDatoreId(null);
+                                          salvaDatoreDipendente('associazione', '');
+                                        }
+                                      }}
+                                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                                        !isEnteEsterno
+                                          ? 'bg-emerald-600/90 text-white border-emerald-400 shadow-sm'
+                                          : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                                      }`}
+                                      title="Dipendente diretto dell'Associazione Croce Oro"
+                                    >
+                                      Associazione
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!isEnteEsterno) {
+                                          setDraftDatoreById((prev) => ({
+                                            ...prev,
+                                            [v.id]: v.datoreLavoroEnteNome || ''
+                                          }));
+                                          salvaDatoreDipendente('ente_esterno', v.datoreLavoroEnteNome || '');
+                                          setOpenDropdownDatoreId(v.id);
+                                        }
+                                      }}
+                                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
+                                        isEnteEsterno
+                                          ? 'bg-teal-600 text-white border-teal-400 shadow-sm'
+                                          : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                                      }`}
+                                      title="Dipendente di altro soggetto giuridico (Ente di Collaborazione)"
+                                    >
+                                      <HeartHandshake className="w-3 h-3" />
+                                      <span>Altro Soggetto</span>
+                                    </button>
+                                  </div>
+
+                                  {isEnteEsterno ? (
+                                    <div className="relative">
+                                      <div className="flex items-center gap-1">
+                                        <input
+                                          type="text"
+                                          value={draftVal}
+                                          onFocus={() => setOpenDropdownDatoreId(v.id)}
+                                          onBlur={() => {
+                                            setTimeout(() => {
+                                              setOpenDropdownDatoreId((curr) => (curr === v.id ? null : curr));
+                                            }, 180);
+                                          }}
+                                          onChange={(e) => {
+                                            setDraftDatoreById((prev) => ({ ...prev, [v.id]: e.target.value }));
+                                            setOpenDropdownDatoreId(v.id);
+                                          }}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              salvaDatoreDipendente('ente_esterno', draftVal);
+                                              setOpenDropdownDatoreId(null);
+                                            }
+                                          }}
+                                          placeholder="Seleziona Ente di Collaborazione o scrivi..."
+                                          className={`w-full px-2 py-1 rounded-lg bg-slate-900 border text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-teal-400 ${
+                                            !draftVal.trim()
+                                              ? 'border-amber-500/60 text-amber-200 placeholder:text-amber-300/60'
+                                              : 'border-teal-500/50 text-teal-100 placeholder:text-slate-500'
+                                          }`}
+                                        />
+                                        {hasUnsavedDiff && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              salvaDatoreDipendente('ente_esterno', draftVal);
+                                              setOpenDropdownDatoreId(null);
+                                            }}
+                                            className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shrink-0 cursor-pointer"
+                                            title="Salva soggetto giuridico"
+                                          >
+                                            <Check className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      {openDropdownDatoreId === v.id && (
+                                        <div className="absolute z-40 left-0 right-0 mt-1 max-h-44 overflow-y-auto rounded-xl bg-slate-950 border border-teal-500/60 shadow-2xl divide-y divide-slate-800/80">
+                                          <div className="px-2 py-1 text-[9px] font-black uppercase tracking-wider text-teal-400 bg-teal-950/70">
+                                            Enti di Collaborazione ({entiCollaborazioneDisponibili.length})
+                                          </div>
+                                          {entiMatchInline.length === 0 ? (
+                                            <div className="px-2.5 py-2 text-[10px] text-slate-400">
+                                              {entiCollaborazioneDisponibili.length === 0
+                                                ? 'Nessun ente in Contatti → Enti di Collaborazione. Digita il nome e premi Invio.'
+                                                : 'Nessuna corrispondenza: premi Invio per salvare il testo inserito.'}
+                                            </div>
+                                          ) : (
+                                            entiMatchInline.map((ec) => (
+                                              <button
+                                                key={ec.id}
+                                                type="button"
+                                                onMouseDown={(ev) => {
+                                                  ev.preventDefault();
+                                                  setDraftDatoreById((prev) => ({ ...prev, [v.id]: ec.ragioneSociale }));
+                                                  setOpenDropdownDatoreId(null);
+                                                  salvaDatoreDipendente('ente_esterno', ec.ragioneSociale, ec.id);
+                                                }}
+                                                className="w-full px-2.5 py-1.5 text-left hover:bg-teal-900/50 transition-colors cursor-pointer"
+                                              >
+                                                <div className="text-[11px] font-bold text-white truncate">
+                                                  {ec.ragioneSociale}
+                                                </div>
+                                                {(ec.partitaIvaCodiceFiscale || ec.citta) && (
+                                                  <div className="text-[9.5px] text-slate-400 truncate">
+                                                    {[ec.partitaIvaCodiceFiscale, ec.citta].filter(Boolean).join(' • ')}
+                                                  </div>
+                                                )}
+                                              </button>
+                                            ))
+                                          )}
+                                        </div>
+                                      )}
+
+                                      {enteCollegatoRiga ? (
+                                        <div className="text-[9.5px] text-teal-300/90 mt-1 truncate" title={`${enteCollegatoRiga.ragioneSociale}${enteCollegatoRiga.partitaIvaCodiceFiscale ? ` — P.IVA/CF: ${enteCollegatoRiga.partitaIvaCodiceFiscale}` : ''}`}>
+                                          ✓ Ente in rubrica{enteCollegatoRiga.partitaIvaCodiceFiscale ? ` • ${enteCollegatoRiga.partitaIvaCodiceFiscale}` : ''}{enteCollegatoRiga.citta ? ` • ${enteCollegatoRiga.citta}` : ''}
+                                        </div>
+                                      ) : !draftVal.trim() ? (
+                                        <div className="text-[9.5px] text-amber-300/90 mt-0.5">
+                                          Indica di quale soggetto giuridico è dipendente
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  ) : (
+                                    <div className="text-[10.5px] text-emerald-300/90 font-semibold">
+                                      Dipendente Croce Oro Massa Carrara ODV
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </td>
+                        )}
                         <td className="py-3 px-4">
                           {(() => {
                             const mansioni = getMansioniVolontario(v);
@@ -1862,17 +2247,19 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                           </div>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ===================================================================== */}
-      {/* 2. SOTTO-TAB: VESTIARIO PERSONALE & DPI                                */}
+      {/* 3. SOTTO-TAB: VESTIARIO PERSONALE & DPI (VOLONTARI E DIPENDENTI)       */}
       {/* ===================================================================== */}
       {sottoTab === 'vestiario' && (
         <div className="space-y-4">
@@ -1880,7 +2267,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
             <div>
               <h3 className="text-sm font-black text-white uppercase">Dotazione Vestiario & DPI Personale Assegnata</h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Consulta le taglie, i capi consegnati e le cauzioni versate dai volontari (Giacca 4 Stagioni €45, Pantaloni soccorso €30).
+                Consulta le taglie, i capi consegnati e le cauzioni versate da volontari e personale dipendente (Giacca 4 Stagioni €45, Pantaloni soccorso €30).
               </p>
             </div>
             <button
@@ -1898,7 +2285,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-900/90 text-slate-400 uppercase text-[10px] font-black border-b border-slate-800">
-                    <th className="py-3 px-4">Volontario</th>
+                    <th className="py-3 px-4">Volontario / Dipendente</th>
                     <th className="py-3 px-4">Giacca 4S (€45)</th>
                     <th className="py-3 px-4">Pantaloni (€30)</th>
                     <th className="py-3 px-4">Felpa / Pile</th>
@@ -1913,11 +2300,19 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                     const giaccaConsegnata = vest?.giubbetto?.consegnato;
                     const pantConsegnati = vest?.pantaloni?.consegnato;
                     const cauzione = calcolaCauzioneTotale(vest).totale;
+                    const isDip = isVolontarioDipendente(v);
 
                     return (
                       <tr key={v.id} className="hover:bg-slate-900/50 transition-colors">
                         <td className="py-3 px-4">
-                          <div className="font-bold text-white text-sm">{v.nome} {v.cognome}</div>
+                          <div className="font-bold text-white text-sm flex items-center gap-1.5 flex-wrap">
+                            <span>{v.nome} {v.cognome}</span>
+                            {isDip && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-black uppercase">
+                                Dipendente
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-400">{v.qualifica}</div>
                         </td>
                         <td className="py-3 px-4">
@@ -3830,11 +4225,25 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               }
             }
 
+            const isDip = isVolontarioDipendente(v);
+            const sezioniIdsSync = isDip
+              ? (nuoveSedi.length > 0 ? Array.from(new Set(nuoveSedi)) : [nuovaSezioneId || 'sede-massa-ronchi'])
+              : v.sezioniAppartenenzaIds;
+            const sezioniNomiSync = isDip && sezioniIdsSync
+              ? sezioniIdsSync.map((id) => SEDI_TURNI_DISPONIBILI.find((s) => s.id === id)?.nome || 'Sede Associativa')
+              : v.sezioniAppartenenzaNomi;
+
             return {
               ...v,
               sediTurniAbilitate: nuoveSedi,
-              sezioneAppartenenzaId: nuovaSezioneId || 'sede-massa-ronchi',
-              sezioneAppartenenzaNome: nuovaSezioneNome || 'Sede Legale & Direzione Generale Massa (Ronchi)'
+              sezioneAppartenenzaId: nuovaSezioneId || (sezioniIdsSync?.[0] ?? 'sede-massa-ronchi'),
+              sezioneAppartenenzaNome: nuovaSezioneNome || (sezioniNomiSync?.[0] ?? 'Sede Legale & Direzione Generale Massa (Ronchi)'),
+              ...(isDip
+                ? {
+                    sezioniAppartenenzaIds: sezioniIdsSync,
+                    sezioniAppartenenzaNomi: sezioniNomiSync,
+                  }
+                : {})
             };
           });
 
@@ -3849,13 +4258,13 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               : 'Abilitate tutte le sezioni';
 
           onNotificaRadio?.(
-            `👥 GRUPPI VOLONTARI: ${descrAzione} a ${selectedVolontariGruppoIds.length} volontari da ${operatoreCorrente}`,
+            `👥 GRUPPI VOLONTARI: ${descrAzione} a ${selectedVolontariGruppoIds.length} account da ${operatoreCorrente}`,
             'sistema'
           );
-          mostraAvviso(`${descrAzione} applicata a ${selectedVolontariGruppoIds.length} volontari con successo!`);
+          mostraAvviso(`${descrAzione} applicata a ${selectedVolontariGruppoIds.length} account con successo!`);
         };
 
-        // Modifica rapida singola pill sezione per singolo volontario
+        // Modifica rapida singola pill sezione per singolo volontario/dipendente
         const toggleSingolaSezioneVolontario = (vol: Volontario, sezId: string) => {
           const sediAttuali = Array.isArray(vol.sediTurniAbilitate) ? [...vol.sediTurniAbilitate] : [];
           let nuoveSedi: string[];
@@ -3864,19 +4273,46 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
           } else {
             nuoveSedi = [...sediAttuali, sezId];
           }
+          const isDip = isVolontarioDipendente(vol);
+          const sezioniDipIds = isDip
+            ? (nuoveSedi.length > 0 ? Array.from(new Set(nuoveSedi)) : [vol.sezioneAppartenenzaId || 'sede-massa-ronchi'])
+            : undefined;
+          const sezioniDipNomi = sezioniDipIds
+            ? sezioniDipIds.map((id) => SEDI_TURNI_DISPONIBILI.find((s) => s.id === id)?.nome || 'Sede Associativa')
+            : undefined;
 
-          const aggiornati = volontari.map(v => v.id === vol.id ? { ...v, sediTurniAbilitate: nuoveSedi } : v);
+          const aggiornati = volontari.map(v =>
+            v.id === vol.id
+              ? {
+                  ...v,
+                  sediTurniAbilitate: nuoveSedi,
+                  ...(isDip && sezioniDipIds && sezioniDipNomi
+                    ? {
+                        sezioneAppartenenzaId: sezioniDipIds[0],
+                        sezioneAppartenenzaNome: sezioniDipNomi[0],
+                        sezioniAppartenenzaIds: sezioniDipIds,
+                        sezioniAppartenenzaNomi: sezioniDipNomi,
+                      }
+                    : {})
+                }
+              : v
+          );
           onAggiornaVolontari(aggiornati);
-          mostraAvviso(`Autorizzazione tabellone turni aggiornata per ${vol.nome} ${vol.cognome}.`);
+          mostraAvviso(`Autorizzazione sezioni territoriali aggiornata per ${vol.nome} ${vol.cognome}.`);
         };
 
-        // Modifica rapida sezione principale di appartenenza per singolo volontario
+        // Modifica rapida sezione principale di appartenenza per singolo volontario/dipendente
         const cambiaSezioneAppartenenzaSingola = (vol: Volontario, sezId: string) => {
           const sezInfo = SEDI_TURNI_DISPONIBILI.find(s => s.id === sezId);
           const sediAttuali = Array.isArray(vol.sediTurniAbilitate) ? [...vol.sediTurniAbilitate] : [];
           if (!sediAttuali.includes(sezId)) {
             sediAttuali.push(sezId);
           }
+          const isDip = isVolontarioDipendente(vol);
+          const sezioniDipIds = isDip ? Array.from(new Set([sezId, ...sediAttuali])) : undefined;
+          const sezioniDipNomi = sezioniDipIds
+            ? sezioniDipIds.map((id) => SEDI_TURNI_DISPONIBILI.find((s) => s.id === id)?.nome || 'Sede Associativa')
+            : undefined;
 
           const aggiornati = volontari.map(v =>
             v.id === vol.id
@@ -3884,7 +4320,13 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                   ...v,
                   sezioneAppartenenzaId: sezId,
                   sezioneAppartenenzaNome: sezInfo?.nome || 'Sede Associativa',
-                  sediTurniAbilitate: sediAttuali
+                  sediTurniAbilitate: sediAttuali,
+                  ...(isDip && sezioniDipIds && sezioniDipNomi
+                    ? {
+                        sezioniAppartenenzaIds: sezioniDipIds,
+                        sezioniAppartenenzaNomi: sezioniDipNomi,
+                      }
+                    : {})
                 }
               : v
           );
@@ -4767,8 +5209,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         const volontariPermessiFiltrati = volontari.filter((v) => {
           const matchSezione =
             filtroSezionePermessi === 'tutte' ||
-            v.sezioneAppartenenzaId === filtroSezionePermessi ||
-            (v.sediTurniAbilitate && v.sediTurniAbilitate.includes(filtroSezionePermessi));
+            isVolontarioInSezione(v, filtroSezionePermessi, true);
 
           const q = ricercaPermessiVolontari.toLowerCase().trim();
           const matchTesto =
@@ -6277,6 +6718,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         onAggiornaMagazzinoVestiario={onAggiornaMagazzinoVestiario}
         movimentiMagazzino={movimentiMagazzino}
         onAggiornaMovimentiMagazzino={onAggiornaMovimentiMagazzino}
+        contatti={contatti}
       />
     </div>
   );

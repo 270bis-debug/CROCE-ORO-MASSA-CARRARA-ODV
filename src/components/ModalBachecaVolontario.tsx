@@ -56,6 +56,7 @@ interface ModalBachecaVolontarioProps {
   isPresidente?: boolean;
   sezioneVolontarioNome?: string;
   sezioneVolontarioId?: string;
+  sezioniVolontarioIds?: string[];
   sedi?: SedeAssociativaCompleta[];
   highlightPostId?: string | null;
   onClearHighlight?: () => void;
@@ -76,6 +77,7 @@ export const ModalBachecaVolontario: React.FC<ModalBachecaVolontarioProps> = ({
   isPresidente = false,
   sezioneVolontarioNome,
   sezioneVolontarioId,
+  sezioniVolontarioIds,
   highlightPostId = null,
   onClearHighlight,
   onDismissAutoReleaseNote
@@ -143,11 +145,24 @@ export const ModalBachecaVolontario: React.FC<ModalBachecaVolontarioProps> = ({
     }
   }, [aperta, focusedPostId]);
 
+  const tutteSezioniAccountIds = useMemo(() => {
+    const arr = [
+      ...(Array.isArray(sezioniVolontarioIds) ? sezioniVolontarioIds : []),
+      ...(sezioneVolontarioId ? [sezioneVolontarioId] : []),
+    ].filter(Boolean);
+    return Array.from(new Set(arr));
+  }, [sezioniVolontarioIds, sezioneVolontarioId]);
+
   // Filtra comunicazioni attive e ordina: prima i fissati in alto (evidenziata), poi strettamente cronologico decrescente
   const comunicazioniAttive = useMemo(() => {
     const filtered = comunicazioni.filter((c) => {
       if (!c.attiva) return false;
-      if (soloMiaSezione && sezioneVolontarioId && c.sezioneTargetId !== 'tutte' && c.sezioneTargetId !== sezioneVolontarioId) {
+      if (
+        soloMiaSezione &&
+        tutteSezioniAccountIds.length > 0 &&
+        c.sezioneTargetId !== 'tutte' &&
+        !tutteSezioniAccountIds.includes(c.sezioneTargetId)
+      ) {
         return false;
       }
       if (categoriaSelezionata !== 'tutte' && c.categoria !== categoriaSelezionata) {
@@ -164,7 +179,7 @@ export const ModalBachecaVolontario: React.FC<ModalBachecaVolontarioProps> = ({
       return true;
     });
     return sortComunicazioniBacheca(filtered);
-  }, [comunicazioni, soloMiaSezione, sezioneVolontarioId, categoriaSelezionata, ricerca]);
+  }, [comunicazioni, soloMiaSezione, tutteSezioniAccountIds, categoriaSelezionata, ricerca]);
 
   // Post aperto direttamente (da notifica o da clic su un singolo avviso)
   const postFocalizzato = useMemo(() => {
@@ -233,10 +248,13 @@ export const ModalBachecaVolontario: React.FC<ModalBachecaVolontarioProps> = ({
   const corsiInBacheca = useMemo(() => {
     if (categoriaSelezionata !== 'tutte' && categoriaSelezionata !== 'Formazione & Eventi') return [];
     return getCorsiVisibiliInBacheca(corsiFormazione).filter((c) => {
-      if (soloMiaSezione && sezioneVolontarioId) {
+      if (soloMiaSezione && tutteSezioniAccountIds.length > 0) {
         const destIds = c.sezioniDestinatarieIds || [];
         const tutte = destIds.length === 0 || destIds.includes('TUTTE') || destIds.includes('tutte');
-        if (!tutte && !destIds.includes(sezioneVolontarioId) && c.sedeSvolgimentoSedeId !== sezioneVolontarioId) {
+        const matchDest = tutteSezioniAccountIds.some(
+          (sid) => destIds.includes(sid) || c.sedeSvolgimentoSedeId === sid
+        );
+        if (!tutte && !matchDest) {
           return false;
         }
       }
@@ -253,7 +271,7 @@ export const ModalBachecaVolontario: React.FC<ModalBachecaVolontarioProps> = ({
       }
       return true;
     });
-  }, [corsiFormazione, categoriaSelezionata, soloMiaSezione, sezioneVolontarioId, ricerca]);
+  }, [corsiFormazione, categoriaSelezionata, soloMiaSezione, tutteSezioniAccountIds, ricerca]);
 
   const haConfermatoPresaVisione = (com: ComunicazioneBacheca) => {
     const lista = com.preseVisione || [];

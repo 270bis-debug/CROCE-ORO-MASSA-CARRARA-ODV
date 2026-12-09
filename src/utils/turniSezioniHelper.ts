@@ -3,6 +3,8 @@ import { SedeAssociativaCompleta, TurnoSedeOperativa } from '../types/adminTypes
 export interface VolontarioSezioneMin {
   sezioneAppartenenzaId?: string;
   sezioneAppartenenzaNome?: string;
+  sezioniAppartenenzaIds?: string[];
+  sezioniAppartenenzaNomi?: string[];
   sediTurniAbilitate?: string[];
 }
 
@@ -18,6 +20,39 @@ function dedupeIds(ids: Array<string | undefined | null>): string[] {
     out.push(clean);
   }
   return out;
+}
+
+/**
+ * Restituisce tutti gli ID delle sezioni territoriali assegnate a un volontario o dipendente
+ * (supporta assegnazione singola o multipla tramite sezioniAppartenenzaIds / sediTurniAbilitate).
+ */
+export function getSezioniAppartenenzaVolontarioIds(
+  vol: VolontarioSezioneMin | null | undefined,
+  includiSediTurniAbilitate = false
+): string[] {
+  if (!vol) return [];
+  return dedupeIds([
+    ...(Array.isArray(vol.sezioniAppartenenzaIds) ? vol.sezioniAppartenenzaIds : []),
+    vol.sezioneAppartenenzaId,
+    ...(includiSediTurniAbilitate && Array.isArray(vol.sediTurniAbilitate) ? vol.sediTurniAbilitate : []),
+  ]);
+}
+
+/**
+ * Verifica se un volontario o dipendente è assegnato alla sezione territoriale indicata.
+ */
+export function isVolontarioInSezione(
+  vol: VolontarioSezioneMin | null | undefined,
+  targetSezioneId?: string | null,
+  includiSediTurniAbilitate = false
+): boolean {
+  const targetClean = String(targetSezioneId || '').trim();
+  if (!targetClean || targetClean.toLowerCase() === 'tutte') return true;
+  if (!vol) return false;
+  const targetLow = targetClean.toLowerCase();
+  const sezIds = getSezioniAppartenenzaVolontarioIds(vol, includiSediTurniAbilitate);
+  if (sezIds.length === 0) return false;
+  return sezIds.some((id) => id.toLowerCase() === targetLow);
 }
 
 /**
@@ -77,7 +112,7 @@ export function isTurnoVisibileSuBachecaSezione(
 }
 
 /**
- * Verifica se un volontario è tra i destinatari di sezione del turno (o abilitato ad almeno una
+ * Verifica se un volontario o dipendente è tra i destinatari di sezione del turno (o abilitato ad almeno una
  * delle sezioni destinatarie / bacheche su cui il turno è pubblicato).
  */
 export function isVolontarioDestinatarioTurno(
@@ -91,22 +126,21 @@ export function isVolontarioDestinatarioTurno(
   if (destIds.length === 0) return true;
   const destLowSet = new Set(destIds.map((id) => id.toLowerCase()));
 
-  const volSezId = String(vol.sezioneAppartenenzaId || '').trim().toLowerCase();
-  const volAbilitate = Array.isArray(vol.sediTurniAbilitate)
-    ? vol.sediTurniAbilitate.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean)
-    : [];
-  const volSezNome = String(vol.sezioneAppartenenzaNome || '').trim().toLowerCase();
+  const volTuttiSezIds = getSezioniAppartenenzaVolontarioIds(vol, true).map((id) => id.toLowerCase());
+  const volSezNomi = dedupeIds([
+    vol.sezioneAppartenenzaNome,
+    ...(Array.isArray(vol.sezioniAppartenenzaNomi) ? vol.sezioniAppartenenzaNomi : []),
+  ]).map((n) => n.toLowerCase());
 
-  // Se il volontario non ha alcuna sezione impostata, rimane compatibile
-  if (!volSezId && volAbilitate.length === 0 && !volSezNome) {
+  // Se il volontario/dipendente non ha alcuna sezione impostata, rimane compatibile
+  if (volTuttiSezIds.length === 0 && volSezNomi.length === 0) {
     return true;
   }
 
-  if (volSezId && destLowSet.has(volSezId)) return true;
-  if (volAbilitate.some((id) => destLowSet.has(id))) return true;
+  if (volTuttiSezIds.some((id) => destLowSet.has(id))) return true;
 
   // Verifica anche eventuale match sul nome della sezione destinataria
-  if (volSezNome) {
+  if (volSezNomi.length > 0) {
     const nomiDest = new Set<string>();
     if (turno.sedeNome && destLowSet.has(String(turno.sedeId || '').trim().toLowerCase())) {
       nomiDest.add(turno.sedeNome.trim().toLowerCase());
@@ -118,9 +152,11 @@ export function isVolontarioDestinatarioTurno(
         }
       });
     }
-    for (const nd of nomiDest) {
-      if (volSezNome === nd || volSezNome.includes(nd) || nd.includes(volSezNome)) {
-        return true;
+    for (const volNome of volSezNomi) {
+      for (const nd of nomiDest) {
+        if (volNome === nd || volNome.includes(nd) || nd.includes(volNome)) {
+          return true;
+        }
       }
     }
   }

@@ -35,6 +35,7 @@ export interface AttivitaRilevataTimbratura {
 
 const ANTICIPO_INGRESSO_MS = 30 * 60 * 1000;
 const ESTENSIONE_USCITA_MS = 120 * 60 * 1000;
+export const RITARDO_MAX_USCITA_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Normalizza date in "YYYY-MM-DD".
@@ -222,13 +223,37 @@ export interface EsitoFinestraTimbratura {
 }
 
 /**
- * Verifica silenziosa delle regole temporali di sistema per timbratura entrata/uscita turno.
+ * Verifica che il ritardo sulla timbratura di uscita non superi il limite massimo di 24 ore.
+ */
+export function verificaRitardoMassimoUscita24h(
+  referenceEndMs: number | null,
+  nowMs: number = Date.now(),
+  contestoLabel?: string
+): EsitoFinestraTimbratura {
+  if (referenceEndMs === null || !Number.isFinite(referenceEndMs)) {
+    return { consentita: true };
+  }
+  if (nowMs > referenceEndMs + RITARDO_MAX_USCITA_MS) {
+    return {
+      consentita: false,
+      motivo: contestoLabel
+        ? `⛔ Timbratura di uscita non più disponibile: è stato superato il ritardo massimo di 24 ore ${contestoLabel}. Contatta la Centrale Operativa.`
+        : '⛔ Timbratura di uscita non più disponibile: è stato superato il ritardo massimo di 24 ore. Contatta la Centrale Operativa.'
+    };
+  }
+  return { consentita: true };
+}
+
+/**
+ * Verifica silenziosa delle regole temporali di sistema per timbratura entrata/uscita.
+ * Regola uscita: qualsiasi timbratura in uscita è consentita con un ritardo massimo di 24 ore.
  */
 export function verificaFinestraTimbraturaTurno(params: {
   tipo: 'entrata' | 'uscita';
   volontarioId?: string;
   volontarioNome?: string;
   turni?: TurnoSedeOperativa[];
+  corsiFormazione?: CorsoFormazione[];
   timbraturaAperta?: TimbraturaVolontario | null;
   nowMs?: number;
 }): EsitoFinestraTimbratura {
@@ -237,21 +262,22 @@ export function verificaFinestraTimbraturaTurno(params: {
     volontarioId,
     volontarioNome = '',
     turni: turniParam,
+    corsiFormazione = [],
     timbraturaAperta,
     nowMs = Date.now()
   } = params;
 
   const turni = loadTurniFallback(turniParam);
-  if (turni.length === 0) {
-    return { consentita: true };
-  }
-
   const nowItaly = getItalianDateParts(nowMs);
   const oggiStr = nowItaly.isoDate;
   const ieriStr = nowItaly.yesterdayIsoDate;
   const domaniStr = nowItaly.tomorrowIsoDate;
 
   if (tipo === 'entrata') {
+    if (turni.length === 0) {
+      return { consentita: true };
+    }
+
     const turniCandidati: Array<{ turno: TurnoSedeOperativa; startMs: number; endMs: number }> = [];
 
     for (const t of turni) {
@@ -307,66 +333,91 @@ export function verificaFinestraTimbraturaTurno(params: {
     return { consentita: true };
   }
 
-  // USCITA
+  // USCITA — Qualsiasi timbratura in uscita è consentita entro un ritardo massimo di 24 ore
   if (!timbraturaAperta) {
     return { consentita: true };
   }
-  if (timbraturaAperta.corsoId || timbraturaAperta.tipoAttivita === 'manuale') {
-    return { consentita: true };
+
+  const dataTimbNorm = normalizzaDataIsoSemplice(timbraturaAperta.data) || oggiStr;
+  const entryMs = parseItalianDateTimeMs(dataTimbNorm, timbraturaAperta.orarioIngresso);
+
+  // Calcolo eventuale orario fine lezione se collegata ad un corso di formazione
+  let lessonEndMs: number | null = null;
+  if (timbraturaAperta.corsoId && Array.isArray(corsiFormazione) && corsiFormazione.length > 0) {
+    const corso = corsiFormazione.find(c => c.id === timbraturaAperta.corsoId);
+    const lez = timbraturaAperta.lezioneId
+      ? corso?.lezioni?.find(l => l.id === timbraturaAperta.lezioneId)
+      : corso?.lezioni?.find(l => normalizzaDataIsoSemplice(l.data) === dataTimbNorm);
+    if (lez && lez.orarioFine) {
+      const lezData = normalizzaDataIsoSemplice(lez.data) || dataTimbNorm;
+      const lStart = lez.orarioInizio ? parseItalianDateTimeMs(lezData, lez.orarioInizio) : null;
+      let lEnd = parseItalianDateTimeMs(lezData, lez.orarioFine);
+      if (lEnd !== null && lStart !== null && lEnd <= lStart) {
+        lEnd += 24 * 60 * 60 * 1000;
+      }
+      lessonEndMs = lEnd;
+    }
   }
 
-  // Ricerca turno associato alla timbratura aperta
+  // Ricerca eventuale turno associato alla timbratura aperta (anche in caso di timbratura simultanea turno + corso)
   let turnoMatch: TurnoSedeOperativa | undefined;
-  if (timbraturaAperta.turnoId) {
-    turnoMatch = turni.find(t => t.id === timbraturaAperta.turnoId);
-  }
+  if (turni.length > 0 && timbraturaAperta.tipoAttivita !== 'manuale') {
+    if (timbraturaAperta.turnoId) {
+      turnoMatch = turni.find(t => t.id === timbraturaAperta.turnoId);
+    }
 
-  if (!turnoMatch) {
-    const dataTimbNorm = normalizzaDataIsoSemplice(timbraturaAperta.data) || oggiStr;
-    const giornoPrecTimb = addDaysISODate(dataTimbNorm, -1);
-    const giornoSuccTimb = addDaysISODate(dataTimbNorm, 1);
-    const entryMs = parseItalianDateTimeMs(dataTimbNorm, timbraturaAperta.orarioIngresso);
+    if (!turnoMatch && !timbraturaAperta.corsoId) {
+      const giornoPrecTimb = addDaysISODate(dataTimbNorm, -1);
+      const giornoSuccTimb = addDaysISODate(dataTimbNorm, 1);
 
-    const turniDelVolontario = turni.filter(t => {
-      if (!trovaAssegnazioneVolontario(t, volontarioId, volontarioNome)) return false;
-      const d = normalizzaDataIsoSemplice(t.data);
-      return d === dataTimbNorm || d === giornoPrecTimb || d === giornoSuccTimb || d === oggiStr || d === ieriStr;
-    });
+      const turniDelVolontario = turni.filter(t => {
+        if (!trovaAssegnazioneVolontario(t, volontarioId, volontarioNome)) return false;
+        const d = normalizzaDataIsoSemplice(t.data);
+        return d === dataTimbNorm || d === giornoPrecTimb || d === giornoSuccTimb || d === oggiStr || d === ieriStr;
+      });
 
-    if (turniDelVolontario.length === 1) {
-      turnoMatch = turniDelVolontario[0];
-    } else if (turniDelVolontario.length > 1) {
-      if (timbraturaAperta.attivitaSvolta) {
-        turnoMatch = turniDelVolontario.find(
-          t => formatNomeTurnoPerTimbratura(t) === timbraturaAperta.attivitaSvolta
-        );
-      }
-      if (!turnoMatch && entryMs !== null) {
-        turnoMatch = turniDelVolontario.find(t => {
-          const b = resolveBoundsTurnoMs(t);
-          return b ? entryMs >= b.startMs - 60 * 60 * 1000 && entryMs <= b.endMs : false;
-        });
-      }
-      if (!turnoMatch) {
+      if (turniDelVolontario.length === 1) {
         turnoMatch = turniDelVolontario[0];
+      } else if (turniDelVolontario.length > 1) {
+        if (timbraturaAperta.attivitaSvolta) {
+          turnoMatch = turniDelVolontario.find(
+            t => formatNomeTurnoPerTimbratura(t) === timbraturaAperta.attivitaSvolta
+          );
+        }
+        if (!turnoMatch && entryMs !== null) {
+          turnoMatch = turniDelVolontario.find(t => {
+            const b = resolveBoundsTurnoMs(t);
+            return b ? entryMs >= b.startMs - 60 * 60 * 1000 && entryMs <= b.endMs : false;
+          });
+        }
+        if (!turnoMatch) {
+          turnoMatch = turniDelVolontario[0];
+        }
       }
     }
   }
 
-  if (!turnoMatch) {
-    return { consentita: true };
-  }
+  const turnoBounds = turnoMatch ? resolveBoundsTurnoMs(turnoMatch) : null;
 
-  const bounds = resolveBoundsTurnoMs(turnoMatch);
-  if (!bounds) {
-    return { consentita: true, turnoAssociato: turnoMatch };
-  }
+  // Riferimento temporale per il ritardo massimo di 24 ore:
+  // usa il massimo tra fine turno/lezione programmata (se presente) e orario di ingresso effettivo.
+  const candidatiRif: number[] = [];
+  if (turnoBounds) candidatiRif.push(turnoBounds.endMs);
+  if (lessonEndMs !== null) candidatiRif.push(lessonEndMs);
+  if (entryMs !== null) candidatiRif.push(entryMs);
 
-  if (nowMs > bounds.endMs + ESTENSIONE_USCITA_MS) {
+  const referenceEndMs = candidatiRif.length > 0 ? Math.max(...candidatiRif) : null;
+  const contestoLabel = turnoBounds
+    ? 'dal termine del turno'
+    : lessonEndMs !== null
+    ? 'dal termine della lezione'
+    : "dall'ingresso";
+
+  const esito24h = verificaRitardoMassimoUscita24h(referenceEndMs, nowMs, contestoLabel);
+  if (!esito24h.consentita) {
     return {
-      consentita: false,
-      turnoAssociato: turnoMatch,
-      motivo: '⛔ Timbratura di uscita non più disponibile: il turno è già terminato. Contatta la Centrale Operativa.'
+      ...esito24h,
+      turnoAssociato: turnoMatch
     };
   }
 

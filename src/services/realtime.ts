@@ -3,6 +3,7 @@
 // 2. WebSocket & HTTP Polling -> Sincronizzazione locale/Express (tsx server.ts / Cloud Server dedicato)
 
 import { authFetch } from '../utils/apiAuthFetch';
+import { isVolontarioInSezione } from '../utils/turniSezioniHelper';
 import {
   subscribeToFirebaseAuth,
   signInWithGoogleCloudSync,
@@ -131,6 +132,7 @@ import {
 } from '../utils/emojiIconsArchive';
 import { applicaNomiDatabaseDaSync, getNomiDatabaseUpdatedAt } from '../constants/macroCategorie';
 import { applicaTipologieMezzoDaSync, getTipologieMezzoUpdatedAt } from '../utils/tipologieMezzo';
+import { applicaTipologieSedeDaSync, getTipologieSedeUpdatedAt } from '../utils/tipologieSede';
 import { applicaTipiTurnoDaSync, getTipiTurnoUpdatedAt } from '../utils/tipiTurno';
 import { applicaMetodiPagamentoDaSync } from '../utils/metodiPagamentoStore';
 import {
@@ -210,16 +212,28 @@ export function mergeServiziArchivioSafe(
     }
     const existingScore = scoreServizioRecord(existing);
     const incomingScore = scoreServizioRecord(item);
+    const appToMeConfermato = Boolean(existing.appToMeConfermato || item.appToMeConfermato);
+    const appToMeConfermatoIl = existing.appToMeConfermatoIl || item.appToMeConfermatoIl;
+    const appToMeConfermatoDa = existing.appToMeConfermatoDa || item.appToMeConfermatoDa;
+    const appToMePatch = appToMeConfermato
+      ? {
+          appToMeConfermato: true,
+          ...(appToMeConfermatoIl ? { appToMeConfermatoIl } : {}),
+          ...(appToMeConfermatoDa ? { appToMeConfermatoDa } : {}),
+        }
+      : {};
     if (incomingScore > existingScore) {
       byKey.set(key, {
         ...existing,
         ...item,
+        ...appToMePatch,
         tempi: { ...(existing.tempi || {}), ...(item.tempi || {}) },
       });
     } else {
       byKey.set(key, {
         ...item,
         ...existing,
+        ...appToMePatch,
         tempi: { ...(item.tempi || {}), ...(existing.tempi || {}) },
       });
     }
@@ -3528,7 +3542,7 @@ class RealtimeService {
     destinatariVolontariNomi?: string[];
     excludeSelfEndpoint?: boolean;
   }) {
-    if (typeof window === 'undefined' || !this.firebaseSession.isAuthorized) return;
+    if (typeof window === 'undefined') return;
     const rateKey =
       params.tipo === 'nuovo_commento'
         ? `${params.tipo}:${params.postId}:${params.autoreCommento || ''}:${params.body.slice(0, 40)}`
@@ -3538,14 +3552,18 @@ class RealtimeService {
     this.lastBachecaPushSentByPost.set(rateKey, Date.now());
 
     try {
-      const allSubs = await fetchPushSubscriptionsFirestore();
-      if (allSubs.length === 0) return;
+      const allSubs = this.firebaseSession.isAuthorized
+        ? await fetchPushSubscriptionsFirestore().catch(() => [])
+        : [];
 
       const myEndpoint = this.getSavedPushEndpoint();
       const shouldExcludeSelf = params.excludeSelfEndpoint !== false;
       const vols = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
 
       let targetSubs = allSubs;
+      let serverTargetVolontariIds: string[] | undefined;
+      let serverTargetAll = false;
+
       if (params.tipo === 'nuovo_commento') {
         const destIds = new Set<string>(
           (params.destinatariVolontariIds || []).map((id) => String(id || '').trim()).filter(Boolean)
@@ -3587,6 +3605,9 @@ class RealtimeService {
         }
 
         const senderVolId = String(params.autoreCommentoId || '').trim();
+        if (senderVolId) destIds.delete(senderVolId);
+        serverTargetVolontariIds = Array.from(destIds);
+
         targetSubs = allSubs.filter((sub) => {
           if (!sub || !sub.endpoint) return false;
           if (shouldExcludeSelf && myEndpoint && sub.endpoint === myEndpoint) return false;
@@ -3598,25 +3619,42 @@ class RealtimeService {
       } else {
         const targetSecId = String(params.sezioneTargetId || 'tutte').trim();
         const isTargetedSection = Boolean(targetSecId && targetSecId !== 'tutte');
-        const volSezioneById = new Map<string, string>();
-        for (const v of vols) {
-          if (v?.id && typeof v.sezioneAppartenenzaId === 'string' && v.sezioneAppartenenzaId.trim()) {
-            volSezioneById.set(String(v.id), v.sezioneAppartenenzaId.trim());
+        const explicitDestIds = new Set<string>(
+          (params.destinatariVolontariIds || []).map((id) => String(id || '').trim()).filter(Boolean)
+        );
+        if (isTargetedSection && explicitDestIds.size === 0) {
+          for (const v of vols) {
+            if (!v?.id || v.approvato === false || v.bloccatoPerTentativi) continue;
+            if (isVolontarioInSezione(v, targetSecId, true)) {
+              explicitDestIds.add(String(v.id));
+            }
           }
+        }
+
+        if (isTargetedSection) {
+          serverTargetVolontariIds = Array.from(explicitDestIds);
+          serverTargetAll = false;
+        } else {
+          serverTargetAll = true;
         }
 
         targetSubs = allSubs.filter((sub) => {
           if (!sub || !sub.endpoint) return false;
           if (shouldExcludeSelf && myEndpoint && sub.endpoint === myEndpoint) return false;
           if (!isTargetedSection) return true;
-          if (sub.role === 'admin' || sub.role === 'centrale') return true;
-          const volSec = sub.volontarioId ? volSezioneById.get(String(sub.volontarioId)) : undefined;
-          // Se il volontario non ha una sezione assegnata, invia comunque per non isolarlo
-          return !volSec || volSec === targetSecId;
+          const subVolId = String(sub.volontarioId || '').trim();
+          if (subVolId && explicitDestIds.has(subVolId)) return true;
+          if (subVolId) {
+            const volRec = vols.find((v: any) => v && String(v.id) === subVolId);
+            if (volRec) return isVolontarioInSezione(volRec, targetSecId, true);
+          }
+          return false;
         });
       }
 
-      if (targetSubs.length === 0) return;
+      if (targetSubs.length === 0 && !serverTargetAll && (!serverTargetVolontariIds || serverTargetVolontariIds.length === 0)) {
+        return;
+      }
 
       const isUrgente = params.priorita === 'Urgente';
       const pushTipo =
@@ -3648,6 +3686,12 @@ class RealtimeService {
             p256dh: s.p256dh,
             auth: s.auth,
           })),
+          useServerSubscriptions: true,
+          targetAll: serverTargetAll,
+          ...(serverTargetVolontariIds && serverTargetVolontariIds.length > 0
+            ? { targetVolontariIds: serverTargetVolontariIds }
+            : {}),
+          ...(shouldExcludeSelf && myEndpoint ? { excludeEndpoint: myEndpoint } : {}),
           payload: {
             title: pushTitle,
             body: params.body,
@@ -3659,6 +3703,98 @@ class RealtimeService {
             ...(params.postPreview ? { postPreview: params.postPreview } : {}),
             isEmergency: false,
             requireInteraction: isUrgente,
+          },
+        }),
+        cache: 'no-store',
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  }
+
+  public async sendAssembleaSondaggioWebPush(params: {
+    kind: 'sondaggio' | 'convocazione';
+    id: string;
+    titolo: string;
+    body: string;
+    sezioneTargetId?: string;
+    destinatariVolontariIds?: string[];
+  }): Promise<void> {
+    if (typeof window === 'undefined') return;
+    const rateKey = `${params.kind}:${params.id || params.titolo}`;
+    const lastSent = this.lastBachecaPushSentByPost.get(rateKey) || 0;
+    if (Date.now() - lastSent < 4000) return;
+    this.lastBachecaPushSentByPost.set(rateKey, Date.now());
+
+    try {
+      const allSubs = this.firebaseSession.isAuthorized
+        ? await fetchPushSubscriptionsFirestore().catch(() => [])
+        : [];
+      const myEndpoint = this.getSavedPushEndpoint();
+      const vols = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
+      const targetSecId = String(params.sezioneTargetId || 'tutte').trim();
+      const isTargetedSection = Boolean(targetSecId && targetSecId !== 'tutte');
+
+      const explicitDestIds = new Set<string>(
+        (params.destinatariVolontariIds || []).map((id) => String(id || '').trim()).filter(Boolean)
+      );
+      if (isTargetedSection && explicitDestIds.size === 0) {
+        for (const v of vols) {
+          if (!v?.id || v.approvato === false || v.bloccatoPerTentativi) continue;
+          if (isVolontarioInSezione(v, targetSecId, true)) {
+            explicitDestIds.add(String(v.id));
+          }
+        }
+      }
+
+      const targetSubs = allSubs.filter((sub) => {
+        if (!sub || !sub.endpoint) return false;
+        if (myEndpoint && sub.endpoint === myEndpoint) return false;
+        if (!isTargetedSection) return true;
+        const subVolId = String(sub.volontarioId || '').trim();
+        if (subVolId && explicitDestIds.has(subVolId)) return true;
+        if (subVolId) {
+          const volRec = vols.find((v: any) => v && String(v.id) === subVolId);
+          if (volRec) return isVolontarioInSezione(volRec, targetSecId, true);
+        }
+        return false;
+      });
+
+      const serverTargetVolontariIds = isTargetedSection ? Array.from(explicitDestIds) : undefined;
+      const serverTargetAll = !isTargetedSection;
+      if (targetSubs.length === 0 && !serverTargetAll && (!serverTargetVolontariIds || serverTargetVolontariIds.length === 0)) {
+        return;
+      }
+
+      const isConv = params.kind === 'convocazione';
+      const pushTitle = isConv
+        ? `📜 Convocazione Assemblea: ${params.titolo}`
+        : `🗳️ Nuovo Sondaggio: ${params.titolo}`;
+      const pushApiBase = window.location.origin.replace(/\/$/, '');
+      await authFetch(`${pushApiBase}/api/push-send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subscriptions: targetSubs.map((s) => ({
+            endpoint: s.endpoint,
+            p256dh: s.p256dh,
+            auth: s.auth,
+          })),
+          useServerSubscriptions: true,
+          targetAll: serverTargetAll,
+          ...(serverTargetVolontariIds && serverTargetVolontariIds.length > 0
+            ? { targetVolontariIds: serverTargetVolontariIds }
+            : {}),
+          ...(myEndpoint ? { excludeEndpoint: myEndpoint } : {}),
+          payload: {
+            title: pushTitle,
+            body: params.body,
+            tag: `${params.kind}-${params.id || Date.now()}`,
+            urgenza: 'GIALLO',
+            soundType: 'cicalino',
+            tipo: params.kind,
+            postId: params.id,
+            isEmergency: false,
+            requireInteraction: false,
           },
         }),
         cache: 'no-store',
@@ -5197,6 +5333,17 @@ class RealtimeService {
           updatedAt: payload.tipologieMezzoUpdatedAt,
         });
       }
+      if (Array.isArray(payload.tipologieSede) && payload.tipologieSede.length > 0) {
+        this.cloudState.tipologieSede = payload.tipologieSede;
+        if (payload.tipologieSedeUpdatedAt) {
+          this.cloudState.tipologieSedeUpdatedAt = payload.tipologieSedeUpdatedAt;
+        }
+        applicaTipologieSedeDaSync(payload.tipologieSede, payload.tipologieSedeUpdatedAt);
+        this.emit('TIPOLOGIE_SEDE_UPDATED', {
+          tipologieSede: payload.tipologieSede,
+          updatedAt: payload.tipologieSedeUpdatedAt,
+        });
+      }
       if (Array.isArray(payload.tipiTurno)) {
         this.cloudState.tipiTurno = payload.tipiTurno;
         if (payload.tipiTurnoUpdatedAt) {
@@ -6543,6 +6690,8 @@ class RealtimeService {
           nomiDatabaseUpdatedAt: this.cloudState.nomiDatabaseUpdatedAt || undefined,
           tipologieMezzo: Array.isArray(this.cloudState.tipologieMezzo) ? this.cloudState.tipologieMezzo : undefined,
           tipologieMezzoUpdatedAt: this.cloudState.tipologieMezzoUpdatedAt || undefined,
+          tipologieSede: Array.isArray(this.cloudState.tipologieSede) ? this.cloudState.tipologieSede : undefined,
+          tipologieSedeUpdatedAt: this.cloudState.tipologieSedeUpdatedAt || undefined,
           tipiTurno: Array.isArray(this.cloudState.tipiTurno) ? this.cloudState.tipiTurno : undefined,
           tipiTurnoUpdatedAt: this.cloudState.tipiTurnoUpdatedAt || undefined,
           scadenzeFiscaliOdv: Array.isArray(this.cloudState.scadenzeFiscaliOdv) ? this.cloudState.scadenzeFiscaliOdv : undefined,
@@ -6964,6 +7113,7 @@ class RealtimeService {
           (Array.isArray(snapshot.categorieMansioni) && snapshot.categorieMansioni.length > 0) ||
           (Array.isArray(snapshot.customEmojiIcons) && snapshot.customEmojiIcons.length > 0) ||
           (Array.isArray(snapshot.tipologieMezzo) && snapshot.tipologieMezzo.length > 0) ||
+          (Array.isArray(snapshot.tipologieSede) && snapshot.tipologieSede.length > 0) ||
           (Array.isArray(snapshot.tipiTurno) && snapshot.tipiTurno.length > 0) ||
           (Array.isArray(snapshot.scadenzeFiscaliOdv) && snapshot.scadenzeFiscaliOdv.length > 0) ||
           (Array.isArray(snapshot.auleFormazione) && snapshot.auleFormazione.length > 0) ||
@@ -6982,6 +7132,8 @@ class RealtimeService {
           customEmojiIconsUpdatedAt: getCustomEmojiIconsUpdatedAt() || Date.now(),
           tipologieMezzo: snapshot.tipologieMezzo,
           tipologieMezzoUpdatedAt: getTipologieMezzoUpdatedAt() || Date.now(),
+          tipologieSede: snapshot.tipologieSede,
+          tipologieSedeUpdatedAt: getTipologieSedeUpdatedAt() || Date.now(),
           tipiTurno: snapshot.tipiTurno,
           tipiTurnoUpdatedAt: getTipiTurnoUpdatedAt() || Date.now(),
           scadenzeFiscaliOdv: snapshot.scadenzeFiscaliOdv,
@@ -7150,6 +7302,8 @@ class RealtimeService {
           customEmojiIconsUpdatedAt: getCustomEmojiIconsUpdatedAt() || Date.now(),
           tipologieMezzo: snapshot.tipologieMezzo ?? this.cloudState.tipologieMezzo,
           tipologieMezzoUpdatedAt: getTipologieMezzoUpdatedAt() || Date.now(),
+          tipologieSede: snapshot.tipologieSede ?? this.cloudState.tipologieSede,
+          tipologieSedeUpdatedAt: getTipologieSedeUpdatedAt() || Date.now(),
           tipiTurno: snapshot.tipiTurno ?? this.cloudState.tipiTurno,
           tipiTurnoUpdatedAt: getTipiTurnoUpdatedAt() || Date.now(),
           scadenzeFiscaliOdv: snapshot.scadenzeFiscaliOdv ?? this.cloudState.scadenzeFiscaliOdv,
@@ -7406,6 +7560,10 @@ class RealtimeService {
               this.cloudState.tipologieMezzo = payload.tipologieMezzo;
               if (payload.updatedAt) this.cloudState.tipologieMezzoUpdatedAt = payload.updatedAt;
               applicaTipologieMezzoDaSync(payload.tipologieMezzo, payload.updatedAt);
+            } else if (payload.type === 'TIPOLOGIE_SEDE_UPDATED' && Array.isArray(payload.tipologieSede)) {
+              this.cloudState.tipologieSede = payload.tipologieSede;
+              if (payload.updatedAt) this.cloudState.tipologieSedeUpdatedAt = payload.updatedAt;
+              applicaTipologieSedeDaSync(payload.tipologieSede, payload.updatedAt);
             } else if (payload.type === 'TIPI_TURNO_UPDATED' && Array.isArray(payload.tipiTurno)) {
               this.cloudState.tipiTurno = payload.tipiTurno;
               if (payload.updatedAt) this.cloudState.tipiTurnoUpdatedAt = payload.updatedAt;
@@ -7654,6 +7812,9 @@ class RealtimeService {
     }
     if (Array.isArray(this.cloudState.tipologieMezzo) && this.cloudState.tipologieMezzo.length > 0) {
       applicaTipologieMezzoDaSync(this.cloudState.tipologieMezzo, this.cloudState.tipologieMezzoUpdatedAt);
+    }
+    if (Array.isArray(this.cloudState.tipologieSede) && this.cloudState.tipologieSede.length > 0) {
+      applicaTipologieSedeDaSync(this.cloudState.tipologieSede, this.cloudState.tipologieSedeUpdatedAt);
     }
     if (Array.isArray(this.cloudState.tipiTurno)) {
       applicaTipiTurnoDaSync(this.cloudState.tipiTurno, this.cloudState.tipiTurnoUpdatedAt);
@@ -8833,12 +8994,18 @@ class RealtimeService {
           this.cloudState.bacheca = merged;
           patchBacheca.bacheca = merged;
         }
-        if (data?.notifica && (data.notifica.tipo === 'nuovo_post' || data.notifica.tipo === 'nuovo_corso')) {
+        if (
+          data?.notifica &&
+          (data.notifica.tipo === 'nuovo_post' ||
+            data.notifica.tipo === 'nuovo_corso' ||
+            data.notifica.tipo === 'nuovo_sondaggio' ||
+            data.notifica.tipo === 'nuova_convocazione')
+        ) {
           const rec: NotificaBachecaRecord = {
             ...data.notifica,
             id: data.notifica.id || `bacheca-${data.notifica.tipo}-${data.notifica.postId || Date.now()}`,
             createdAt: Number(data.notifica.createdAt) || Date.now(),
-            soloInApp: data.notifica.soloInApp !== false,
+            soloInApp: data.notifica.soloInApp === true,
           };
           const mergedRecenti = mergeNotificheBachecaRecenti(this.cloudState.notificheBachecaRecenti, [rec]);
           this.cloudState.notificheBachecaRecenti = mergedRecenti;
@@ -8851,12 +9018,19 @@ class RealtimeService {
       }
       case 'NOTIFICA_BACHECA': {
         const rawNotif = data?.notifica || data;
-        if (rawNotif && rawNotif.postTitolo && (rawNotif.tipo === 'nuovo_post' || rawNotif.tipo === 'nuovo_corso')) {
+        if (
+          rawNotif &&
+          rawNotif.postTitolo &&
+          (rawNotif.tipo === 'nuovo_post' ||
+            rawNotif.tipo === 'nuovo_corso' ||
+            rawNotif.tipo === 'nuovo_sondaggio' ||
+            rawNotif.tipo === 'nuova_convocazione')
+        ) {
           const rec: NotificaBachecaRecord = {
             ...rawNotif,
             id: rawNotif.id || `bacheca-${rawNotif.tipo}-${rawNotif.postId || Date.now()}`,
             createdAt: Number(rawNotif.createdAt) || Date.now(),
-            soloInApp: rawNotif.soloInApp !== false,
+            soloInApp: rawNotif.soloInApp === true,
           };
           const mergedRecenti = mergeNotificheBachecaRecenti(this.cloudState.notificheBachecaRecenti, [rec]);
           this.cloudState.notificheBachecaRecenti = mergedRecenti;
@@ -9039,6 +9213,14 @@ class RealtimeService {
           this.scheduleShardWrite('config', {
             tipologieMezzo: data.tipologieMezzo,
             tipologieMezzoUpdatedAt: data?.updatedAt || Date.now(),
+          });
+        }
+        break;
+      case 'UPDATE_TIPOLOGIE_SEDE':
+        if (Array.isArray(data?.tipologieSede)) {
+          this.scheduleShardWrite('config', {
+            tipologieSede: data.tipologieSede,
+            tipologieSedeUpdatedAt: data?.updatedAt || Date.now(),
           });
         }
         break;
@@ -11318,6 +11500,13 @@ class RealtimeService {
     this.send('UPDATE_TIPOLOGIE_MEZZO', { tipologieMezzo, updatedAt });
   }
 
+  public syncTipologieSede(tipologieSede: any[]) {
+    const updatedAt = getTipologieSedeUpdatedAt() || Date.now();
+    this.cloudState.tipologieSede = tipologieSede;
+    this.cloudState.tipologieSedeUpdatedAt = updatedAt;
+    this.send('UPDATE_TIPOLOGIE_SEDE', { tipologieSede, updatedAt });
+  }
+
   public syncTipiTurno(tipiTurno: any[]) {
     const updatedAt = getTipiTurnoUpdatedAt() || Date.now();
     this.cloudState.tipiTurno = tipiTurno;
@@ -11654,7 +11843,7 @@ class RealtimeService {
     syncServicePhoneMissionCopyFirestore(list, missione, tempi).catch(() => {});
   }
 
-  public syncAssembleeSondaggi(convocazioni: any[], sondaggi: any[], updatedAt?: number) {
+  public syncAssembleeSondaggi(convocazioni: any[], sondaggi: any[], updatedAt?: number, notifica?: NotificaBachecaRecord) {
     const ts = typeof updatedAt === 'number' && updatedAt > 0 ? updatedAt : Date.now();
     const cleanConv = Array.isArray(convocazioni) ? convocazioni.slice(0, 50) : [];
     const cleanSond = Array.isArray(sondaggi) ? sondaggi.slice(0, 60) : [];
@@ -11668,6 +11857,9 @@ class RealtimeService {
       }).catch(() => {});
     }
     this.send('UPDATE_ASSEMBLEE_SONDAGGI', { convocazioni: cleanConv, sondaggi: cleanSond, updatedAt: ts });
+    if (notifica) {
+      this.send('NOTIFICA_BACHECA', { notifica });
+    }
   }
 
   public async publishPublicCourse(corso: any, auleCatalogo?: any[]): Promise<boolean> {

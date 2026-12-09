@@ -5,7 +5,7 @@ import {
   LezioneCorso,
   PartecipanteCorso,
 } from '../types/adminTypes';
-import { formatDateItaly, formatISODateItaly } from './italianTime';
+import { formatDateItaly, formatISODateItaly, parseItalianDateTimeMs } from './italianTime';
 
 export const AULE_FORMAZIONE_STORAGE_KEY = 'CROCE_ORO_AULE_FORMAZIONE';
 export const AULE_FORMAZIONE_UPDATED_AT_KEY = 'CROCE_ORO_AULE_FORMAZIONE_UPDATED_AT';
@@ -325,10 +325,34 @@ function parseOrarioSec(hhmmss: string): number {
   return (parts[0] || 0) * 3600 + (parts[1] || 0) * 60 + (parts[2] || 0);
 }
 
-function calcolaDurataSec(inizio: string, fine: string): { minuti: number; oreDecimali: number; testo: string } {
+function normalizzaDataIsoEsterno(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return '';
+}
+
+function calcolaDurataSec(
+  inizio: string,
+  fine: string,
+  dataInizio?: string,
+  dataFine?: string
+): { minuti: number; oreDecimali: number; testo: string } {
   let diffSec = parseOrarioSec(fine) - parseOrarioSec(inizio);
-  if (diffSec < 0) diffSec += 24 * 3600;
-  if (diffSec > 20 * 3600) diffSec = 0;
+  const dIn = normalizzaDataIsoEsterno(dataInizio);
+  const dOut = normalizzaDataIsoEsterno(dataFine);
+  if (dIn && dOut) {
+    const startMs = parseItalianDateTimeMs(dIn, inizio);
+    const endMs = parseItalianDateTimeMs(dOut, fine);
+    if (startMs !== null && endMs !== null && endMs >= startMs) {
+      diffSec = Math.round((endMs - startMs) / 1000);
+    }
+  } else if (diffSec < 0) {
+    diffSec += 24 * 3600;
+  }
+  if (diffSec < 0) diffSec = 0;
   const minuti = Math.max(0, Math.round(diffSec / 60));
   const oreDecimali = Math.round((diffSec / 3600) * 100) / 100;
   const h = Math.floor(diffSec / 3600);
@@ -429,8 +453,10 @@ export function applicaTimbraturaEsternoSuCorsi(
             : typeof entrataObj === 'string'
             ? entrataObj
             : '';
+        const dataEntrataStr =
+          entrataObj && typeof entrataObj === 'object' ? entrataObj.data : lezioneCorrente.data;
         const dur = orarioEntrataStr
-          ? calcolaDurataSec(orarioEntrataStr, orario)
+          ? calcolaDurataSec(orarioEntrataStr, orario, dataEntrataStr, dataOggi)
           : {
               minuti: Math.round((lezioneCorrente.ore || 2) * 60),
               oreDecimali: lezioneCorrente.ore || 2,
@@ -472,8 +498,12 @@ export function applicaTimbraturaEsternoSuCorsi(
             : typeof part.timbraturaEntrata === 'string'
             ? part.timbraturaEntrata
             : '';
+        const dataEntrataStr =
+          part.timbraturaEntrata && typeof part.timbraturaEntrata === 'object'
+            ? part.timbraturaEntrata.data
+            : undefined;
         if (entrataStr) {
-          const dur = calcolaDurataSec(entrataStr, orario);
+          const dur = calcolaDurataSec(entrataStr, orario, dataEntrataStr, dataOggi);
           part.minutiFrequentatiTotali = dur.minuti;
           part.oreFrequentate = dur.oreDecimali;
           part.oreEMinutiTesto = dur.testo;

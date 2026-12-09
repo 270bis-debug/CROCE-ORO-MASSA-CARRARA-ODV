@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
+import { isVolontarioDipendente } from '../../utils/tipiTurno';
 import {
   TesseraAssociativa,
   NotaDiDebito,
@@ -1066,6 +1067,21 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
 
   const handleEmettiTessera = (e: React.FormEvent) => {
     e.preventDefault();
+    const cfInput = formTessCF.trim().toUpperCase();
+    const fullInput = `${formTessNome.trim()} ${formTessCognome.trim()}`.trim().toLowerCase();
+    const matchDipendente = (volontari || []).find(
+      (v) =>
+        isVolontarioDipendente(v) &&
+        ((cfInput && v.codiceFiscale && v.codiceFiscale.toUpperCase() === cfInput) ||
+          (fullInput && `${v.nome} ${v.cognome}`.trim().toLowerCase() === fullInput))
+    );
+    if (matchDipendente) {
+      mostraAvviso(
+        `${matchDipendente.nome} ${matchDipendente.cognome} appartiene al Personale Dipendente e non è soggetto a tesseramento associativo.`
+      );
+      return;
+    }
+
     const annoCorr = getCurrentYearItaly();
     const nuova: TesseraAssociativa = {
       id: `tess-${Date.now()}`,
@@ -1073,7 +1089,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       annoSociale: annoCorr,
       socioNome: formTessNome.trim(),
       socioCognome: formTessCognome.trim(),
-      socioCodiceFiscale: formTessCF.trim().toUpperCase(),
+      socioCodiceFiscale: cfInput,
       qualifica: formTessQualifica,
       quotaVersata: Number(formTessQuota),
       dataEmissione: formatISODateItaly(),
@@ -2760,28 +2776,37 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     }
   };
 
-  // Combina le tessere emesse con tutti i volontari approvati con delibera (auto-inclusione automatica)
+  // Combina le tessere emesse con tutti i volontari approvati con delibera (escludendo sempre il personale dipendente)
   const tessereComplete: (TesseraAssociativa & { esente?: boolean; motivoEsenzione?: string })[] = [
-    ...tessere.map((t) => {
-      const matchVol = (volontari || []).find(
-        (v) =>
-          (v.codiceFiscale && t.socioCodiceFiscale && v.codiceFiscale.toUpperCase() === t.socioCodiceFiscale.toUpperCase()) ||
-          (`${v.nome} ${v.cognome}`).toLowerCase() === `${t.socioNome} ${t.socioCognome}`.toLowerCase()
-      );
-      if (matchVol?.esenteQuotaAssociativa) {
-        return {
-          ...t,
-          quotaVersata: 0,
-          esente: true,
-          motivoEsenzione: matchVol.motivoEsenzioneQuota || 'Esenzione Regolamentare'
-        };
-      }
-      return t;
-    })
+    ...tessere
+      .filter((t) => {
+        const matchVol = (volontari || []).find(
+          (v) =>
+            (v.codiceFiscale && t.socioCodiceFiscale && v.codiceFiscale.toUpperCase() === t.socioCodiceFiscale.toUpperCase()) ||
+            (`${v.nome} ${v.cognome}`).toLowerCase() === `${t.socioNome} ${t.socioCognome}`.toLowerCase()
+        );
+        return !(matchVol && isVolontarioDipendente(matchVol));
+      })
+      .map((t) => {
+        const matchVol = (volontari || []).find(
+          (v) =>
+            (v.codiceFiscale && t.socioCodiceFiscale && v.codiceFiscale.toUpperCase() === t.socioCodiceFiscale.toUpperCase()) ||
+            (`${v.nome} ${v.cognome}`).toLowerCase() === `${t.socioNome} ${t.socioCognome}`.toLowerCase()
+        );
+        if (matchVol?.esenteQuotaAssociativa) {
+          return {
+            ...t,
+            quotaVersata: 0,
+            esente: true,
+            motivoEsenzione: matchVol.motivoEsenzioneQuota || 'Esenzione Regolamentare'
+          };
+        }
+        return t;
+      })
   ];
 
-  // Aggiunge automaticamente i volontari approvati non ancora presenti nella tabella tessere
-  (volontari || []).filter((v) => v.approvato).forEach((v) => {
+  // Aggiunge automaticamente i volontari approvati (escluso il personale dipendente) non ancora presenti nella tabella tessere
+  (volontari || []).filter((v) => v.approvato && !isVolontarioDipendente(v)).forEach((v) => {
     const giaPresente = tessereComplete.some(
       (t) =>
         (v.codiceFiscale && t.socioCodiceFiscale && t.socioCodiceFiscale.toUpperCase() === v.codiceFiscale.toUpperCase()) ||
@@ -3063,7 +3088,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           }`}
         >
           <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span className="break-words">2. {getTitoloSottosezione('contabilita', 'tesseramento', 'Tesseramento & Soci', nomiSubCustom)} ({tessere.length})</span>
+          <span className="break-words">2. {getTitoloSottosezione('contabilita', 'tesseramento', 'Tesseramento & Soci', nomiSubCustom)} ({tessereComplete.length})</span>
         </button>
         )}
 

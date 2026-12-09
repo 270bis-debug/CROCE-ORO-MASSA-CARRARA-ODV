@@ -28,6 +28,9 @@ import {
 } from '../utils/assembleeSondaggiStore';
 import { formatDateTimeItaly, formatISODateItaly } from '../utils/italianTime';
 import { realtime } from '../services/realtime';
+import { authFetch } from '../utils/apiAuthFetch';
+import { isVolontarioInSezione } from '../utils/turniSezioniHelper';
+import { NotificaBachecaRecord } from '../utils/bachecaCorsi';
 
 interface ModalAssembleeSondaggiVolontarioProps {
   aperta: boolean;
@@ -109,26 +112,56 @@ export const ModalAssembleeSondaggiVolontario: React.FC<ModalAssembleeSondaggiVo
 
   const myKey = volontarioId || `vol-${volontarioNome.toLowerCase().replace(/\s+/g, '-')}`;
 
+  const volontarioCorrente = useMemo(
+    () => (volontarioId ? (volontari || []).find((v) => v && v.id === volontarioId) : undefined),
+    [volontari, volontarioId]
+  );
+
+  const calcolaDestinatariPerSezione = (sezioneId: string) => {
+    const isSpecifica = Boolean(sezioneId && sezioneId !== 'tutte');
+    const account = volontariAttivi.filter((v) => {
+      if (!isSpecifica) return true;
+      return isVolontarioInSezione(v, sezioneId, true);
+    });
+    const ids = account.map((v) => v.id).filter(Boolean);
+    const emails = Array.from(
+      new Set(
+        account
+          .map((v) => (v.emailNotifiche || v.email || '').trim().toLowerCase())
+          .filter((em) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))
+      )
+    );
+    return { account, ids, emails };
+  };
+
   const convVisibili = useMemo(() => {
     return convocazioni.filter((c) => {
       if (canCreateDirettivo) return true;
-      return !c.sezioneTargetId || c.sezioneTargetId === 'tutte' || c.sezioneTargetId === sezioneVolontarioId;
+      if (!c.sezioneTargetId || c.sezioneTargetId === 'tutte') return true;
+      if (volontarioCorrente) return isVolontarioInSezione(volontarioCorrente, c.sezioneTargetId, true);
+      return c.sezioneTargetId === sezioneVolontarioId;
     });
-  }, [convocazioni, canCreateDirettivo, sezioneVolontarioId]);
+  }, [convocazioni, canCreateDirettivo, volontarioCorrente, sezioneVolontarioId]);
 
   const sondVisibili = useMemo(() => {
     return sondaggi.filter((s) => {
       if (canCreateDirettivo) return true;
-      return !s.sezioneTargetId || s.sezioneTargetId === 'tutte' || s.sezioneTargetId === sezioneVolontarioId;
+      if (!s.sezioneTargetId || s.sezioneTargetId === 'tutte') return true;
+      if (volontarioCorrente) return isVolontarioInSezione(volontarioCorrente, s.sezioneTargetId, true);
+      return s.sezioneTargetId === sezioneVolontarioId;
     });
-  }, [sondaggi, canCreateDirettivo, sezioneVolontarioId]);
+  }, [sondaggi, canCreateDirettivo, volontarioCorrente, sezioneVolontarioId]);
 
-  const persistiESync = (nuoveConv: ConvocazioneAssembleaOdv[], nuoviSond: SondaggioRapidoOdv[]) => {
+  const persistiESync = (
+    nuoveConv: ConvocazioneAssembleaOdv[],
+    nuoviSond: SondaggioRapidoOdv[],
+    notifica?: NotificaBachecaRecord
+  ) => {
     const now = Date.now();
     const saved = salvaAssembleeSondaggi(nuoveConv, nuoviSond, now);
     setConvocazioni(saved.convocazioni);
     setSondaggi(saved.sondaggi);
-    realtime.syncAssembleeSondaggi(saved.convocazioni, saved.sondaggi, saved.updatedAt);
+    realtime.syncAssembleeSondaggi(saved.convocazioni, saved.sondaggi, saved.updatedAt, notifica);
   };
 
   // Crea Convocazione (SOLO Direttivo)
@@ -144,6 +177,7 @@ export const ModalAssembleeSondaggiVolontario: React.FC<ModalAssembleeSondaggiVo
     }
     const now = Date.now();
     const sedeObj = sedi.find((s) => s.id === cSezioneId);
+    const targetNome = cSezioneId === 'tutte' ? 'Tutte le Sezioni Territoriali' : sedeObj?.nome || 'Sezione';
     const nuova: ConvocazioneAssembleaOdv = {
       id: `conv-${now}`,
       titolo: cTitolo.trim(),
@@ -155,7 +189,7 @@ export const ModalAssembleeSondaggiVolontario: React.FC<ModalAssembleeSondaggiVo
       luogo: cLuogo.trim() || 'Sede Centrale Croce Oro',
       ordineDelGiorno: cOdg.trim(),
       sezioneTargetId: cSezioneId,
-      sezioneTargetNome: cSezioneId === 'tutte' ? 'Tutte le Sezioni' : sedeObj?.nome || 'Sezione',
+      sezioneTargetNome: targetNome,
       maxDeleghePerSocio: 3,
       creataDa: volontarioNome,
       dataCreazione: formatDateTimeItaly(),
@@ -164,25 +198,50 @@ export const ModalAssembleeSondaggiVolontario: React.FC<ModalAssembleeSondaggiVo
       updatedAt: now,
     };
 
-    persistiESync([nuova, ...convocazioni], sondaggi);
+    const dest = calcolaDestinatariPerSezione(cSezioneId);
+    const dettagliConv = `${nuova.tipo} — ${cData1.split('-').reverse().join('/')} ore ${cOra1} presso ${nuova.luogo}\nOrdine del Giorno:\n${nuova.ordineDelGiorno}`;
+    const notifInApp: NotificaBachecaRecord = {
+      id: `conv-notif-${nuova.id}-${now}`,
+      tipo: 'nuova_convocazione',
+      postId: nuova.id,
+      postTitolo: nuova.titolo,
+      messaggio: `${nuova.tipo} il ${cData1.split('-').reverse().join('/')} alle ${cOra1} (${nuova.luogo}) — ${targetNome}`,
+      autoreCommento: volontarioNome,
+      sezioneTargetId: cSezioneId,
+      sezioneTargetNome: targetNome,
+      destinatariVolontariIds: dest.ids,
+      priorita: 'Importante',
+      soloInApp: false,
+      createdAt: now,
+    };
+
+    persistiESync([nuova, ...convocazioni], sondaggi, notifInApp);
     onNotificaRadio?.(
       `📢 CONVOCAZIONE ${cTipo.toUpperCase()}: "${nuova.titolo}" il ${cData1.split('-').reverse().join('/')} alle ${cOra1} (${nuova.luogo}). Conferma presenza o delega in app!`,
       'sistema'
     );
 
-    if (cInviaEmail && !realtime.isServerlessStatic()) {
-      const destEmails = volontariAttivi
-        .filter((v) => cSezioneId === 'tutte' || v.sezioneAppartenenzaId === cSezioneId)
-        .map((v) => (v.emailNotifiche || v.email || '').trim())
-        .filter((em) => em.includes('@'));
-      fetch(`${realtime.getApiBaseUrl()}/api/notifica-convocazione-sondaggio`, {
+    // Invio Web Push ai destinatari della sezione selezionata (o a tutti se 'tutte')
+    realtime.sendAssembleaSondaggioWebPush({
+      kind: 'convocazione',
+      id: nuova.id,
+      titolo: nuova.titolo,
+      body: `${nuova.tipo} il ${cData1.split('-').reverse().join('/')} ore ${cOra1} — ${nuova.luogo} (${targetNome})`,
+      sezioneTargetId: cSezioneId,
+      destinatariVolontariIds: dest.ids,
+    }).catch(() => {});
+
+    // Invio Email (sia su Vercel serverless sia su Express)
+    if (cInviaEmail && dest.emails.length > 0) {
+      authFetch(`${realtime.getApiBaseUrl()}/api/notifica-convocazione-sondaggio`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           kind: 'convocazione',
           titolo: nuova.titolo,
-          dettagli: `${nuova.tipo} — ${cData1.split('-').reverse().join('/')} ore ${cOra1} presso ${nuova.luogo}`,
-          destinatariEmails: destEmails,
+          dettagli: dettagliConv,
+          sezioneTargetNome: targetNome,
+          destinatariEmails: dest.emails,
         }),
       }).catch(() => {});
     }
@@ -190,7 +249,9 @@ export const ModalAssembleeSondaggiVolontario: React.FC<ModalAssembleeSondaggiVo
     setMostraFormConv(false);
     setCTitolo('');
     setCOdg('');
-    mostraMsg('Convocazione pubblicata e inviata ai soci/volontari.');
+    mostraMsg(
+      `Convocazione pubblicata: notifica push${cInviaEmail && dest.emails.length > 0 ? ` ed email inviate a ${dest.emails.length} destinatari` : ''} (${targetNome}).`
+    );
   };
 
   // Crea Sondaggio (SOLO Direttivo)
@@ -210,6 +271,7 @@ export const ModalAssembleeSondaggiVolontario: React.FC<ModalAssembleeSondaggiVo
     }
     const now = Date.now();
     const sedeObj = sedi.find((s) => s.id === sSezioneId);
+    const targetNome = sSezioneId === 'tutte' ? 'Tutte le Sezioni Territoriali' : sedeObj?.nome || 'Sezione';
     const nuovo: SondaggioRapidoOdv = {
       id: `sond-${now}`,
       domanda: sDomanda.trim(),
@@ -218,7 +280,7 @@ export const ModalAssembleeSondaggiVolontario: React.FC<ModalAssembleeSondaggiVo
       sceltaMultipla: sMultipla,
       anonimo: sAnonimo,
       sezioneTargetId: sSezioneId,
-      sezioneTargetNome: sSezioneId === 'tutte' ? 'Tutte le Sezioni' : sedeObj?.nome || 'Sezione',
+      sezioneTargetNome: targetNome,
       dataScadenza: sScadenza || undefined,
       creatoDa: volontarioNome,
       dataCreazione: formatDateTimeItaly(),
@@ -227,12 +289,65 @@ export const ModalAssembleeSondaggiVolontario: React.FC<ModalAssembleeSondaggiVo
       updatedAt: now,
     };
 
-    persistiESync(convocazioni, [nuovo, ...sondaggi]);
-    onNotificaRadio?.(`🗳️ NUOVO SONDAGGIO DIRETTIVO: "${nuovo.domanda}" — Partecipa dalla sezione Assemblee & Sondaggi!`, 'sistema');
+    const dest = calcolaDestinatariPerSezione(sSezioneId);
+    const scadenzaFmt = sScadenza ? ` • Scadenza: ${sScadenza.split('-').reverse().join('/')}` : '';
+    const dettagliSond = [
+      nuovo.descrizione ? nuovo.descrizione : '',
+      `Opzioni: ${nuovo.opzioni.map((o) => o.testo).join(' | ')}`,
+      sScadenza ? `Scadenza votazione: ${sScadenza.split('-').reverse().join('/')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const notifInApp: NotificaBachecaRecord = {
+      id: `sond-notif-${nuovo.id}-${now}`,
+      tipo: 'nuovo_sondaggio',
+      postId: nuovo.id,
+      postTitolo: nuovo.domanda,
+      messaggio: `Nuovo sondaggio: "${nuovo.domanda}" — ${targetNome}${scadenzaFmt}`,
+      autoreCommento: volontarioNome,
+      sezioneTargetId: sSezioneId,
+      sezioneTargetNome: targetNome,
+      destinatariVolontariIds: dest.ids,
+      priorita: 'Importante',
+      soloInApp: false,
+      createdAt: now,
+    };
+
+    persistiESync(convocazioni, [nuovo, ...sondaggi], notifInApp);
+    onNotificaRadio?.(`🗳️ NUOVO SONDAGGIO DIRETTIVO: "${nuovo.domanda}" (${targetNome}) — Partecipa dalla sezione Assemblee & Sondaggi!`, 'sistema');
+
+    // Invio Web Push ai destinatari della sezione selezionata (o a tutti se 'tutte')
+    realtime.sendAssembleaSondaggioWebPush({
+      kind: 'sondaggio',
+      id: nuovo.id,
+      titolo: nuovo.domanda,
+      body: `${nuovo.descrizione ? `${nuovo.descrizione} — ` : ''}Esprimi la tua preferenza in Assemblee & Sondaggi (${targetNome})${scadenzaFmt}`,
+      sezioneTargetId: sSezioneId,
+      destinatariVolontariIds: dest.ids,
+    }).catch(() => {});
+
+    // Invio Email ai destinatari della sezione selezionata (o a tutti se 'tutte')
+    if (dest.emails.length > 0) {
+      authFetch(`${realtime.getApiBaseUrl()}/api/notifica-convocazione-sondaggio`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'sondaggio',
+          titolo: nuovo.domanda,
+          dettagli: dettagliSond,
+          sezioneTargetNome: targetNome,
+          destinatariEmails: dest.emails,
+        }),
+      }).catch(() => {});
+    }
+
     setMostraFormSond(false);
     setSDomanda('');
     setSDescrizione('');
-    mostraMsg('Sondaggio rapido pubblicato.');
+    mostraMsg(
+      `Sondaggio rapido pubblicato: notifica push${dest.emails.length > 0 ? ` ed email inviate a ${dest.emails.length} destinatari` : ''} (${targetNome}).`
+    );
   };
 
   // Risposta volontario a Convocazione (Presente / Assente / Delega)

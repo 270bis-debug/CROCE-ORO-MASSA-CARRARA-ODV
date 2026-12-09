@@ -228,7 +228,8 @@ interface PannelloTimbraturaVolontarioProps {
     tipo: 'entrata' | 'uscita',
     coords: { lat: number; lng: number },
     distanzaMetri: number,
-    lezioneId?: string
+    lezioneId?: string,
+    luogoUscitaNome?: string
   ) => void;
   onTimbraturaServizioRegistrata?: (tipo: 'entrata' | 'uscita', timbratura: TimbraturaVolontario) => void;
   /** Eventuale servizio attivo o programmato inviato dalla Centrale Operativa (usato se il volontario non ricade in un turno segnato) */
@@ -353,10 +354,15 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
     return { fase, turno: turnoAssoc, luogo: matchLuogo };
   }, [aulaEsclusivaAttiva, turni, timbraturaAttiva, volontarioId, volontarioNome, luoghiTimbratura, sedi]);
 
-  // Elenco unificato dei luoghi autorizzati per la timbratura GPS con effetto immediato
+  // Elenco unificato dei luoghi autorizzati per la timbratura GPS con effetto immediato.
+  // REGOLA USCITA: qualsiasi timbratura in uscita (turno, corso o manuale) può essere effettuata
+  // con un ritardo massimo di 24 ore anche presso un luogo autorizzato alla timbratura diverso.
   const elencoPuntiValidi = useMemo<LuogoTimbratura[]>(() => {
-    // Se il volontario è iscritto ad un corso attivo oggi, l'UNICO luogo valido per entrata/uscita è l'Aula Didattica del corso!
-    if (aulaEsclusivaAttiva) {
+    const isFaseUscita = Boolean(timbraturaAttiva);
+
+    // In ENTRATA: se il volontario è iscritto ad un corso attivo oggi, l'unico luogo valido è l'Aula Didattica del corso.
+    // In USCITA: sono validi TUTTI i luoghi autorizzati alla timbratura (inclusa l'Aula Didattica e tutte le sedi/postazioni attive).
+    if (!isFaseUscita && aulaEsclusivaAttiva) {
       const { corso, lezione, target } = aulaEsclusivaAttiva;
       const puntoId = lezione ? `corso-${corso.id}-lez-${lezione.id}` : `corso-${corso.id}`;
       return [
@@ -374,12 +380,39 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       ];
     }
 
-    // Se il turno assegnato al volontario prevede un luogo GPS specifico per entrata o uscita, vincola la timbratura a quel luogo
-    if (luogoDedicatoTurnoAttivo) {
+    // In ENTRATA: se il turno assegnato prevede un luogo GPS specifico di entrata, vincola l'entrata a quel luogo.
+    // In USCITA: non vincolare ad un solo luogo — consenti l'uscita in qualsiasi luogo autorizzato alla timbratura.
+    if (!isFaseUscita && luogoDedicatoTurnoAttivo) {
       return [luogoDedicatoTurnoAttivo.luogo];
     }
 
-    const attivi = getLuoghiTimbraturaServizioAttivi(luoghiTimbratura, sedi);
+    const attivi = [...getLuoghiTimbraturaServizioAttivi(luoghiTimbratura, sedi)];
+
+    // In USCITA: includi anche eventuale luogo dedicato del turno se non già presente tra i luoghi attivi
+    if (isFaseUscita && luogoDedicatoTurnoAttivo) {
+      if (!attivi.some((p) => p.id === luogoDedicatoTurnoAttivo.luogo.id)) {
+        attivi.push(luogoDedicatoTurnoAttivo.luogo);
+      }
+    }
+
+    // In USCITA: includi anche l'Aula Didattica del corso attivo e tutte le Aule Formazione autorizzate attive
+    if (isFaseUscita && aulaEsclusivaAttiva) {
+      const { corso, lezione, target } = aulaEsclusivaAttiva;
+      const puntoId = lezione ? `corso-${corso.id}-lez-${lezione.id}` : `corso-${corso.id}`;
+      if (!attivi.some((p) => p.id === puntoId)) {
+        attivi.push({
+          id: puntoId,
+          nome: `🎓 Aula Didattica: ${target.nome}${lezione ? ` — Lez. #${lezione.numero}` : ''}`,
+          codice: corso.codiceCorso,
+          indirizzo: target.indirizzo,
+          coordinate: target.coordinate,
+          raggioMetri: target.raggioMetri || 150,
+          tipo: 'corso_formazione',
+          attivo: true,
+          descrizione: `Aula Formazione per corso "${corso.titolo}"`
+        });
+      }
+    }
 
     // Integrazione sedi e lezioni dei Corsi di Formazione a cui l'account volontario è iscritto
     if (corsiFormazione && corsiFormazione.length > 0) {
@@ -436,8 +469,30 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       });
     }
 
+    // In USCITA: includi anche tutte le Aule Formazione attive del catalogo come luoghi autorizzati alla timbratura
+    if (isFaseUscita && Array.isArray(auleFormazione) && auleFormazione.length > 0) {
+      auleFormazione.forEach((aula) => {
+        if (aula.attiva === false) return;
+        if (!aula.coordinate || typeof aula.coordinate.lat !== 'number' || typeof aula.coordinate.lng !== 'number') return;
+        const aulaPointId = `aula-${aula.id}`;
+        if (!attivi.some((p) => p.id === aulaPointId || p.nome.toLowerCase() === aula.nome.toLowerCase())) {
+          attivi.push({
+            id: aulaPointId,
+            nome: `🎓 ${aula.nome}`,
+            codice: aula.codice,
+            indirizzo: aula.indirizzo,
+            coordinate: aula.coordinate,
+            raggioMetri: aula.raggioMetri || 150,
+            tipo: 'corso_formazione',
+            attivo: true,
+            descrizione: `Aula Didattica autorizzata (${aula.sedeRiferimentoNome || 'Formazione'})`
+          });
+        }
+      });
+    }
+
     return attivi;
-  }, [aulaEsclusivaAttiva, luogoDedicatoTurnoAttivo, luoghiTimbratura, sedi, corsiFormazione, volontarioId, volontarioNome, auleFormazione]);
+  }, [timbraturaAttiva, aulaEsclusivaAttiva, luogoDedicatoTurnoAttivo, luoghiTimbratura, sedi, corsiFormazione, volontarioId, volontarioNome, auleFormazione]);
 
   const [mostraElencoLuoghi, setMostraElencoLuoghi] = useState(false);
 
@@ -788,9 +843,31 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       }
     } else {
       // -------------------------------------------------------------
-      // 2. TIMBRATURA USCITA (anche in posizione autorizzata differente dall'ingresso, con calcolo fino ai secondi)
+      // 2. TIMBRATURA USCITA (ritardo massimo 24 ore, consentita anche in un luogo autorizzato diverso dall'ingresso)
       // -------------------------------------------------------------
-      const durata = calcolaDurataTimbratura(timbraturaAttiva.orarioIngresso, orarioCorrente);
+      const esitoFinestraUscita = verificaFinestraTimbraturaTurno({
+        tipo: 'uscita',
+        volontarioId,
+        volontarioNome,
+        turni,
+        corsiFormazione,
+        timbraturaAperta: timbraturaAttiva,
+        nowMs: now.getTime()
+      });
+      if (!esitoFinestraUscita.consentita) {
+        setErroreGps(
+          esitoFinestraUscita.motivo ||
+          '⛔ Timbratura di uscita non più disponibile: è stato superato il ritardo massimo di 24 ore. Contatta la Centrale Operativa.'
+        );
+        return;
+      }
+
+      const durata = calcolaDurataTimbratura(
+        timbraturaAttiva.orarioIngresso,
+        orarioCorrente,
+        timbraturaAttiva.data,
+        dataCorrente
+      );
       const oreCalc = durata.oreDecimali;
       const durataStr = durata.durataTesto !== '—' ? durata.durataTesto : '0s';
       const sedeEntrata = timbraturaAttiva.sede || nomeLuogo;
@@ -802,24 +879,6 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       const isCorsoAttivo = Boolean(timbCorsoId || isPuntoCorso || timbraturaAttiva.sede?.includes('Corso'));
       const isTurnoAttivo = Boolean(timbTurnoId || !isCorsoAttivo || isSimultaneous);
 
-      if (isTurnoAttivo && !isCorsoAttivo) {
-        const esitoFinestraUscita = verificaFinestraTimbraturaTurno({
-          tipo: 'uscita',
-          volontarioId,
-          volontarioNome,
-          turni,
-          timbraturaAperta: timbraturaAttiva,
-          nowMs: now.getTime()
-        });
-        if (!esitoFinestraUscita.consentita) {
-          setErroreGps(
-            esitoFinestraUscita.motivo ||
-            '⛔ Timbratura di uscita non più disponibile: il turno è già terminato. Contatta la Centrale Operativa.'
-          );
-          return;
-        }
-      }
-
       const timbChiusa: TimbraturaVolontario = {
         ...timbraturaAttiva,
         dataUscita: dataCorrente,
@@ -829,9 +888,9 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
         oreTotali: oreCalc,
         oreEMinuti: durataStr,
         note: isCorsoAttivo && isTurnoAttivo
-          ? `${timbraturaAttiva.note || ''} • USCITA SIMULTANEA TURNO + CORSO via GPS alle ${orarioCorrente} a ${analisiEffettiva.distanzaMetri}m da ${nomeLuogo} [Durata: ${durataStr}]`
+          ? `${timbraturaAttiva.note || ''} • USCITA SIMULTANEA TURNO + CORSO via GPS alle ${orarioCorrente} a ${analisiEffettiva.distanzaMetri}m da ${nomeLuogo}${sedeDifferente ? ` (Sede uscita diversa da entrata: ${sedeEntrata})` : ''} [Durata: ${durataStr}]`
           : isCorsoAttivo
-          ? `${timbraturaAttiva.note || ''} • USCITA LEZIONE timbrata via GPS alle ${orarioCorrente} a ${analisiEffettiva.distanzaMetri}m da ${nomeLuogo} [Presenza convalidata: ${durataStr}]`
+          ? `${timbraturaAttiva.note || ''} • USCITA LEZIONE timbrata via GPS alle ${orarioCorrente} a ${analisiEffettiva.distanzaMetri}m da ${nomeLuogo}${sedeDifferente ? ` (Luogo uscita diverso da entrata: ${sedeEntrata})` : ''} [Presenza convalidata: ${durataStr}]`
           : `${timbraturaAttiva.note || ''} • USCITA timbrata via GPS alle ${orarioCorrente} a ${analisiEffettiva.distanzaMetri}m da ${nomeLuogo}${sedeDifferente ? ` (Sede uscita diversa da entrata: ${sedeEntrata})` : ''} (Raggio ammesso: ${raggioApplicato}m) [Durata: ${durataStr}]`
       };
 
@@ -846,7 +905,8 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
           'uscita',
           posizioneEffettiva,
           analisiEffettiva.distanzaMetri,
-          timbLezioneId
+          timbLezioneId,
+          nomeLuogo
         );
       }
 
@@ -926,7 +986,9 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
             <MapPin className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="font-black uppercase text-[10.5px] text-teal-300">
-                Luogo Timbratura {luogoDedicatoTurnoAttivo.fase === 'entrata' ? 'ENTRATA' : 'USCITA'} assegnato al turno
+                {luogoDedicatoTurnoAttivo.fase === 'entrata'
+                  ? 'Luogo Timbratura ENTRATA assegnato al turno'
+                  : 'Luogo USCITA previsto dal turno (uscita consentita entro 24h anche in altro luogo autorizzato)'}
               </div>
               <div className="font-bold text-white truncate">
                 {luogoDedicatoTurnoAttivo.luogo.nome} (raggio {luogoDedicatoTurnoAttivo.luogo.raggioMetri || 20}m)
@@ -1001,16 +1063,26 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
           </div>
         </div>
 
-        {/* Banner Obbligo Esclusivo Aula Didattica quando il volontario è iscritto ad un corso attivo oggi */}
+        {/* Banner Obbligo Esclusivo Aula Didattica in entrata / Uscita consentita entro 24h anche in altro luogo autorizzato */}
         {aulaEsclusivaAttiva && (
           <div className="p-3 rounded-xl bg-purple-950/65 border-2 border-purple-500/70 text-xs text-purple-100 flex items-start gap-2.5 shadow-lg">
             <GraduationCap className="w-5 h-5 text-purple-300 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <div className="font-black uppercase text-purple-200">
-                🎓 Corso Attivo Oggi — Timbratura Esclusiva in Aula Didattica
+                {timbraturaAttiva
+                  ? '🎓 Corso Attivo — Uscita Consentita entro 24h in Qualsiasi Luogo Autorizzato'
+                  : '🎓 Corso Attivo Oggi — Timbratura Entrata in Aula Didattica'}
               </div>
               <p className="text-[11px] text-purple-200/90 leading-snug">
-                Risulti iscritto a <strong>{aulaEsclusivaAttiva.corso.titolo}</strong>. Entrata e uscita possono essere timbrate <strong>sempre e solo nell'Aula Didattica: {aulaEsclusivaAttiva.target.nome}</strong> (raggio {aulaEsclusivaAttiva.target.raggioMetri}m), anche se nello stesso edificio è presente un altro luogo timbratura.
+                {timbraturaAttiva ? (
+                  <>
+                    Risulti iscritto a <strong>{aulaEsclusivaAttiva.corso.titolo}</strong> (Aula Didattica: <strong>{aulaEsclusivaAttiva.target.nome}</strong>). Puoi timbrare l'<strong>uscita con un ritardo massimo di 24 ore</strong> presso l'aula didattica oppure presso <strong>qualsiasi altro luogo autorizzato alla timbratura</strong>.
+                  </>
+                ) : (
+                  <>
+                    Risulti iscritto a <strong>{aulaEsclusivaAttiva.corso.titolo}</strong>. L'entrata deve essere timbrata nell'<strong>Aula Didattica: {aulaEsclusivaAttiva.target.nome}</strong> (raggio {aulaEsclusivaAttiva.target.raggioMetri}m); l'uscita potrà essere timbrata entro 24 ore anche presso un altro luogo autorizzato.
+                  </>
+                )}
               </p>
             </div>
           </div>
