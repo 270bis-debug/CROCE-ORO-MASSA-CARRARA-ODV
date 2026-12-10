@@ -241,11 +241,21 @@ export function mergeServiziArchivioSafe(
           ...(appToMeConfermatoDa ? { appToMeConfermatoDa } : {}),
         }
       : {};
+    const presaVisioneAutonomo =
+      existing.presaVisioneCentraleAutonomo?.confermato
+        ? existing.presaVisioneCentraleAutonomo
+        : item.presaVisioneCentraleAutonomo?.confermato
+        ? item.presaVisioneCentraleAutonomo
+        : undefined;
+    const presaVisionePatch = presaVisioneAutonomo
+      ? { presaVisioneCentraleAutonomo: presaVisioneAutonomo }
+      : {};
     if (incomingScore > existingScore) {
       byKey.set(key, {
         ...existing,
         ...item,
         ...appToMePatch,
+        ...presaVisionePatch,
         tempi: { ...(existing.tempi || {}), ...(item.tempi || {}) },
       });
     } else {
@@ -253,6 +263,7 @@ export function mergeServiziArchivioSafe(
         ...item,
         ...existing,
         ...appToMePatch,
+        ...presaVisionePatch,
         tempi: { ...(item.tempi || {}), ...(existing.tempi || {}) },
       });
     }
@@ -4119,15 +4130,16 @@ class RealtimeService {
             this.cloudState.operativeTimes = mergedTimes;
             this.scheduleShardWrite('mission', { operativeTimes: mergedTimes });
             const targetCodTimes = String(parsed.codice || this.cloudState.activeMission?.codice || '').trim();
-            if (targetCodTimes && mergedTimes?.partenza) {
+            if (targetCodTimes) {
               const currArchList = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
               const idxArch = currArchList.findIndex((x: any) => x && x.codice === targetCodTimes && x.inAttesaInizio);
-              if (idxArch >= 0) {
+              if (idxArch >= 0 && (mergedTimes?.partenza || currArchList[idxArch]?.autonomoVolontario)) {
                 const updatedArchList = currArchList.map((x: any, idx: number) =>
                   idx === idxArch
                     ? {
                         ...x,
-                        inAttesaInizio: false,
+                        // I servizi autonomi restano evidenziati in lilla nell'Archivio Fogli di Viaggio fino alla conclusione/chiusura
+                        inAttesaInizio: Boolean(x.autonomoVolontario),
                         tempi: mergeOperativeTimesImmutable(x.tempi || {}, mergedTimes),
                       }
                     : x
@@ -4216,6 +4228,7 @@ class RealtimeService {
                   : {}),
                 ...(parsed.noteNonVet !== undefined ? { noteNonVet: parsed.noteNonVet } : {}),
                 ...(parsed.convalidaCapoServizio ? { convalidaCapoServizio: parsed.convalidaCapoServizio } : {}),
+                ...(parsed.presaVisioneCentraleAutonomo ? { presaVisioneCentraleAutonomo: parsed.presaVisioneCentraleAutonomo } : {}),
                 ...(parsed.campiCompilatiDa
                   ? {
                       campiCompilatiDa: {
@@ -6086,6 +6099,7 @@ class RealtimeService {
             n: prevMission.noteNonVet || '',
             c: prevMission.campiCompilatiDa || null,
             v: prevMission.convalidaCapoServizio || null,
+            pv: prevMission.presaVisioneCentraleAutonomo || null,
             cs: prevMission.capoServizioId || prevMission.capoServizioNome || '',
           });
           const nextDraftSig = JSON.stringify({
@@ -6093,6 +6107,7 @@ class RealtimeService {
             n: payload.activeMission.noteNonVet || '',
             c: payload.activeMission.campiCompilatiDa || null,
             v: payload.activeMission.convalidaCapoServizio || null,
+            pv: payload.activeMission.presaVisioneCentraleAutonomo || null,
             cs: payload.activeMission.capoServizioId || payload.activeMission.capoServizioNome || '',
           });
           if (prevDraftSig !== nextDraftSig) {
@@ -8546,6 +8561,9 @@ class RealtimeService {
           if (data?.convalidaCapoServizio !== undefined) {
             nextM.convalidaCapoServizio = data.convalidaCapoServizio;
           }
+          if (data?.presaVisioneCentraleAutonomo !== undefined) {
+            nextM.presaVisioneCentraleAutonomo = data.presaVisioneCentraleAutonomo;
+          }
           if (data?.campiCompilatiDa && typeof data.campiCompilatiDa === 'object') {
             nextM.campiCompilatiDa = {
               ...(prevM.campiCompilatiDa || {}),
@@ -10887,6 +10905,12 @@ class RealtimeService {
       capoServizioNome: string;
       convalidatoAlle: string;
       firmaCapoServizio?: string;
+    };
+    presaVisioneCentraleAutonomo?: {
+      confermato: boolean;
+      operatoreNome: string;
+      operatoreId?: string;
+      confermatoAlle: string;
     };
     capoServizioId?: string;
     capoServizioNome?: string;

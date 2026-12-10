@@ -870,6 +870,12 @@ interface MissionData {
     convalidatoAlle: string;
     firmaCapoServizio?: string;
   };
+  presaVisioneCentraleAutonomo?: {
+    confermato: boolean;
+    operatoreNome: string;
+    operatoreId?: string;
+    confermatoAlle: string;
+  };
 }
 
 interface OperativeTimes {
@@ -990,6 +996,12 @@ interface PdfArchiveItem {
     capoServizioNome: string;
     convalidatoAlle: string;
     firmaCapoServizio?: string;
+  };
+  presaVisioneCentraleAutonomo?: {
+    confermato: boolean;
+    operatoreNome: string;
+    operatoreId?: string;
+    confermatoAlle: string;
   };
 }
 
@@ -3421,6 +3433,18 @@ export default function App() {
     return null;
   });
 
+  // Codici dei servizi autonomi già presi in visione dall'Operatore di Centrale (nascosti da "Invio Schede & Missioni", visibili solo in Archivio Fogli di Viaggio in lilla)
+  const [autonomiPresiVisioneCentrale, setAutonomiPresiVisioneCentrale] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('CROCE_ORO_AUTONOMI_PRESI_VISIONE');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map((c) => String(c || '').trim()).filter(Boolean);
+      }
+    } catch {}
+    return [];
+  });
+
   // Bonifica e cancellazione definitiva e permanente di CO-VET-ROSSO-2026-001 da qualsiasi memoria locale
   useEffect(() => {
     try {
@@ -4530,6 +4554,17 @@ export default function App() {
         missioneVisualizzata.codice.includes('-IST-')
       ))
     )
+  );
+
+  // Per i servizi autonomi avviati da bordo mezzo, una volta che l'Operatore di Centrale attesta la presa visione,
+  // sparisce dalla schermata "Invio Schede & Missioni" (resta visibile solo in Archivio Fogli di Viaggio evidenziato in lilla fino alla chiusura).
+  const isAutonomoPresoVisioneDaCentrale = Boolean(
+    missione?.autonomoVolontario &&
+    (missione.presaVisioneCentraleAutonomo?.confermato ||
+      autonomiPresiVisioneCentrale.includes(missione.codice))
+  );
+  const missioneVisibileInSchermataCentrale = Boolean(
+    missione && !isAutonomoPresoVisioneDaCentrale
   );
 
   // Stato e persistenza dei servizi inseriti nel turno corrente e stato dichiarazione AppToMe
@@ -10281,6 +10316,109 @@ export default function App() {
     );
   };
 
+  // Presa visione dell'Operatore di Centrale per un Servizio Autonomo avviato da bordo mezzo:
+  // fa scomparire la schermata/banner da "Invio Schede & Missioni" (senza toccare il terminale del volontario)
+  // e lo lascia visibile esclusivamente in Archivio Fogli di Viaggio evidenziato in lilla fino alla chiusura.
+  const handleAttestaPresaVisioneServizioAutonomo = () => {
+    if (!missione || !missione.autonomoVolontario) return;
+    const operatoreNome = utenteCentrale?.nome
+      ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
+      : (ruolo === 'admin' ? 'Amministratore Centrale' : 'Operatore Centrale');
+    const operatoreId = utenteCentrale?.id;
+    const orario = formatTimeItaly();
+    const presaVisione = {
+      confermato: true,
+      operatoreNome,
+      operatoreId,
+      confermatoAlle: orario,
+    };
+
+    const nextMission: MissionData = {
+      ...missione,
+      presaVisioneCentraleAutonomo: presaVisione,
+    };
+    missioneRef.current = nextMission;
+    setMissione(nextMission);
+    try {
+      localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(nextMission));
+    } catch {}
+
+    setAutonomiPresiVisioneCentrale((prev) => {
+      const next = [missione.codice, ...prev.filter((c) => c !== missione.codice)].slice(0, 50);
+      try {
+        localStorage.setItem('CROCE_ORO_AUTONOMI_PRESI_VISIONE', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    realtime.updateMissionDraftData({
+      codice: missione.codice,
+      presaVisioneCentraleAutonomo: presaVisione,
+      messaggioNotifica: `✓ CENTRALE (${operatoreNome}): Attestata presa visione spostamento mezzo ${missione.mezzoAssegnato} per servizio autonomo ${missione.codice} alle ore ${orario}. Monitorabile in Archivio Fogli di Viaggio.`,
+    });
+
+    const existingArch = archivioPDF.find((s) => s.codice === missione.codice || s.id === `DOC-${missione.codice}`);
+    const isServizioGiaConcluso = Boolean(
+      existingArch &&
+      !existingArch.inAttesaInizio &&
+      (Boolean(existingArch.tempi?.rientro) || existingArch.kmFine > 0 || existingArch.kmTotali > 0)
+    );
+    const mergedTempi = mergeOperativeTimesImmutable(existingArch?.tempi || {}, tempi);
+    const updatedArch: PdfArchiveItem = existingArch
+      ? {
+          ...existingArch,
+          autonomoVolontario: true,
+          inAttesaInizio: isServizioGiaConcluso ? false : true,
+          tempi: mergedTempi,
+          destinazione: missione.destinazione || existingArch.destinazione,
+          presaVisioneCentraleAutonomo: presaVisione,
+        }
+      : {
+          id: `DOC-${missione.codice}`,
+          codice: missione.codice,
+          anno: getCurrentYearItaly(),
+          mezzo: missione.mezzoAssegnato || 'Mezzo',
+          data: `${formatDateItaly()}, ${missione.orarioChiamata || orario}`,
+          kmInizio: parseFloat(kmInizio || String(missione.kmInizio || '')) || 0,
+          kmFine: 0,
+          kmTotali: 0,
+          inAttesaKm: false,
+          inAttesaInizio: true,
+          autonomoVolontario: true,
+          creatoDaVolontarioNome: missione.creatoDaVolontarioNome,
+          creatoDaVolontarioId: missione.creatoDaVolontarioId,
+          presaVisioneCentraleAutonomo: presaVisione,
+          tempi: mergedTempi,
+          testoCompleto: `SERVIZIO AUTONOMO BORDO MEZZO (${missione.codice}) - PRESA VISIONE CENTRALE\nAmbito: ${missione.ambito}\nTipologia: ${missione.tipologiaServizio || missione.sottoAmbitoVet || ''}\nIndirizzo: ${missione.indirizzo}\nDestinazione: ${missione.destinazione || 'Da definire'}\nVolontario: ${missione.creatoDaVolontarioNome || 'Volontario'}\nPresa visione Centrale: ${operatoreNome} (${orario})\nNote: ${missione.noteCritiche || ''}`,
+          indirizzoIntervento: missione.indirizzo,
+          destinazione: missione.destinazione,
+          chiamante: missione.chiamante,
+          telefono: missione.telefono,
+          urgenza: missione.urgenza,
+          ambito: missione.ambito,
+          sottoAmbitoVet: missione.sottoAmbitoVet,
+          tipologiaServizio: missione.tipologiaServizio,
+          noteCritiche: missione.noteCritiche,
+          volontarioNome: missione.creatoDaVolontarioNome,
+          volontarioId: missione.creatoDaVolontarioId,
+          operatoreMittenteNome: missione.operatoreMittenteNome,
+          numeroSegreteriaSoupRt: missione.numeroSegreteriaSoupRt,
+          allertaMeteo: missione.allertaMeteo,
+        };
+
+    setArchivioPDF((prev) => [updatedArch, ...prev.filter((x) => x.codice !== updatedArch.codice)]);
+    realtime.centraleUpdateArchivedService(updatedArch);
+
+    arrestaSuoneria(false);
+    setNotificaCentraleEventoAttiva((prev) => (prev?.codice === missione.codice ? null : prev));
+    setUltimoEventoCentrale((prev) => (prev?.testo?.includes(missione.codice) ? null : prev));
+
+    aggiungiNotifica(
+      `✓ PRESA VISIONE ATTESTATA (${operatoreNome}): Spostamento mezzo ${missione.mezzoAssegnato} (${missione.codice}) confermato. Il servizio resta tracciato solo in Archivio Fogli di Viaggio (in lilla).`,
+      'centrale'
+    );
+  };
+
   // Richiesta di rimozione singolo servizio dal database (Amministratore)
   const chiediConfermaEliminaSingolo = (item: PdfArchiveItem) => {
     if (!isCentraleAdmin) {
@@ -11109,6 +11247,7 @@ export default function App() {
       capoServizioId: capoServizioIdEffettivo,
       capoServizioNome: capoServizioNomeEffettivo,
       convalidaCapoServizio: missione.convalidaCapoServizio,
+      presaVisioneCentraleAutonomo: missione.presaVisioneCentraleAutonomo,
       idTurno: sessioneTurno.orarioInizio,
       volontarioTelefono: volTel,
       qualificaTurno: sessioneTurno.qualificaTurno,
@@ -14686,10 +14825,27 @@ export default function App() {
     // Trasmette immediatamente il tempo registrato alla Centrale Operativa e a tutti i colleghi di turno
     realtime.updateOperativeTimes(newTempi, etichetta, timeStr, tipo === 'rientro', missione.codice);
 
+    // Per i servizi autonomi ancora aperti (non ancora conclusi), aggiorna live gli orari nella riga lilla di Archivio Fogli di Viaggio
+    if (missione.autonomoVolontario && tipo !== 'rientro') {
+      const currAutoArch = archivioPDF.find((s) => s.codice === missione.codice);
+      if (currAutoArch && currAutoArch.inAttesaInizio) {
+        const updatedAutoArch: PdfArchiveItem = {
+          ...currAutoArch,
+          inAttesaInizio: true,
+          tempi: newTempi,
+          volontarioNome: sessioneTurno.volontarioNome || currAutoArch.volontarioNome,
+          volontarioId: sessioneTurno.volontarioId || currAutoArch.volontarioId,
+        };
+        setArchivioPDF((prev) => prev.map((s) => (s.codice === missione.codice ? updatedAutoArch : s)));
+        realtime.archiveService(updatedAutoArch);
+      }
+    }
+
     if (tipo === 'partenza') {
-      // Il volontario ha iniziato il servizio: rimuove lo stato viola inAttesaInizio dall'Archivio e segna la notifica programmata come iniziata
+      // Per i servizi programmati/inviati da Centrale, alla partenza si rimuove lo stato viola inAttesaInizio;
+      // per i servizi autonomi la riga resta evidenziata in lilla fino alla conclusione/chiusura del servizio.
       const currArch = archivioPDF.find((s) => s.codice === missione.codice);
-      if (currArch && currArch.inAttesaInizio) {
+      if (currArch && currArch.inAttesaInizio && !missione.autonomoVolontario && !currArch.autonomoVolontario) {
         const updatedArch: PdfArchiveItem = {
           ...currArch,
           inAttesaInizio: false,
@@ -17588,10 +17744,21 @@ KM TOTALI: ${kmTot} KM`;
               noteNonVet: inc.noteNonVet ?? prev.noteNonVet,
               campiCompilatiDa: inc.campiCompilatiDa ?? prev.campiCompilatiDa,
               convalidaCapoServizio: inc.convalidaCapoServizio ?? prev.convalidaCapoServizio,
+              presaVisioneCentraleAutonomo: inc.presaVisioneCentraleAutonomo ?? prev.presaVisioneCentraleAutonomo,
               capoServizioId: inc.capoServizioId ?? prev.capoServizioId,
               capoServizioNome: inc.capoServizioNome ?? prev.capoServizioNome
             };
           });
+          if (inc.presaVisioneCentraleAutonomo?.confermato && inc.codice) {
+            setAutonomiPresiVisioneCentrale((prev) => {
+              if (prev.includes(inc.codice)) return prev;
+              const next = [inc.codice, ...prev].slice(0, 50);
+              try {
+                localStorage.setItem('CROCE_ORO_AUTONOMI_PRESI_VISIONE', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+          }
           const syncedNote = inc.manovreEffettuatePatologie ?? inc.noteNonVet;
           if (typeof syncedNote === 'string') {
             setManovreEffettuatePatologie(syncedNote);
@@ -24096,7 +24263,7 @@ KM TOTALI: ${kmTot} KM`;
             )}
 
             {/* BANNER CENTRALE: MEZZO IN MOVIMENTO PER SERVIZIO AUTONOMO (ISTITUTO / PROTEZIONE CIVILE) */}
-            {Boolean(missione?.autonomoVolontario) && (
+            {Boolean(missione?.autonomoVolontario) && !isAutonomoPresoVisioneDaCentrale && (
               <div className="bg-gradient-to-r from-red-950 via-slate-900 to-amber-950 border-2 border-red-500 p-4 rounded-2xl flex flex-col gap-2.5 shadow-2xl shadow-red-500/20 animate-in fade-in">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 font-black uppercase text-red-300 text-xs sm:text-sm">
@@ -24122,6 +24289,20 @@ KM TOTALI: ${kmTot} KM`;
                       </>
                     )}
                   </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-red-500/30">
+                  <span className="text-[11px] text-amber-200/90 leading-snug">
+                    Attestando la lettura, questa schermata scompare dalla Centrale e il servizio rimane visibile solo nell&apos;<strong>Archivio Fogli di Viaggio</strong> (evidenziato in lilla fino alla chiusura).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAttestaPresaVisioneServizioAutonomo}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wide flex items-center gap-2 shadow-lg shadow-emerald-950/50 border border-emerald-300/60 active:scale-95 transition-all cursor-pointer shrink-0"
+                    title="Attesta di aver preso visione dello spostamento del mezzo e sposta il monitoraggio in Archivio Fogli di Viaggio"
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-white" />
+                    <span>Ho Letto — Presa Visione Spostamento Mezzo</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -24280,7 +24461,7 @@ KM TOTALI: ${kmTot} KM`;
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{getTitoloSottosezione('centrale', 'missioni', 'Invio Schede & Missioni', nomiSubCustom)}</span>
-                  {missione && !missione.archiviata && (
+                  {missioneVisibileInSchermataCentrale && !missione?.archiviata && (
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                   )}
                 </button>
@@ -24698,7 +24879,7 @@ KM TOTALI: ${kmTot} KM`;
               {/* Terminali Volontari Loggati spostato nella sottosezione dedicata "Terminali Volontari Loggati" */}
 
               {/* CARD MISSIONE ATTIVA CON LINK DIRETTO AL NAVIGATORE E CONDIVISIONE (SOLO AMMINISTRATORE) */}
-              {missione && (
+              {missioneVisibileInSchermataCentrale && missione && (
                 <div className="mb-4 bg-gradient-to-r from-blue-950 via-slate-900 to-blue-950 border-2 border-blue-500/70 rounded-xl p-3 shadow-lg flex flex-col gap-3">
                   {/* Banner Stato Annullamento Intervento (se annullato) */}
                   {missione.annullata && (
@@ -24867,7 +25048,7 @@ KM TOTALI: ${kmTot} KM`;
               )}
 
               {/* PANNELLO CERTIFICAZIONE TEMPI & GPS BORDO MEZZO (CENTRALE OPERATIVA) */}
-              {missione && (
+              {missioneVisibileInSchermataCentrale && missione && (
                 <div className="mb-4 bg-slate-900 border border-slate-800 rounded-xl p-3 shadow-md space-y-2.5">
                   <div className="flex items-center justify-between border-b border-slate-800 pb-2 flex-wrap gap-2">
                     <span className="text-xs font-black uppercase text-amber-400 flex items-center gap-1.5">
@@ -24971,7 +25152,7 @@ KM TOTALI: ${kmTot} KM`;
               )}
 
               {/* PANNELLO CENTRALE DEDICATO: DATI PROTEZIONE CIVILE (MODIFICABILI SOLO DA CENTRALE) */}
-              {missione && Boolean(
+              {missioneVisibileInSchermataCentrale && missione && Boolean(
                 (missione.ambito && missione.ambito.toUpperCase().includes('PROTEZIONE CIVILE')) ||
                 (missione.codice && (missione.codice.toUpperCase().includes('-PC-') || missione.codice.toUpperCase().includes('PC-AUT')))
               ) && (
@@ -25049,7 +25230,7 @@ KM TOTALI: ${kmTot} KM`;
               )}
 
               {/* PANNELLO DI NOTIFICA & CHIAMATA VETERINARIO ASL PER MICROCHIP RILEVATO DA BORDO MEZZO */}
-              {missione && Boolean(missione.microchip && !missione.noMicrochip) && (
+              {missioneVisibileInSchermataCentrale && missione && Boolean(missione.microchip && !missione.noMicrochip) && (
                 <div id="pannello-microchip-centrale" className="mb-4 bg-gradient-to-r from-red-950 via-slate-900 to-amber-950 border-2 border-amber-500 rounded-2xl p-4 shadow-2xl space-y-3.5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-500/30 pb-3">
                     <div className="flex items-center gap-3">
@@ -25312,7 +25493,7 @@ KM TOTALI: ${kmTot} KM`;
               )}
 
               {/* PANNELLO ATTESA & TRASMISSIONE DESTINAZIONE E CODICE DI RIENTRO AL MEZZO */}
-              {missione && (
+              {missioneVisibileInSchermataCentrale && missione && (
                 <div id="pannello-destinazione-centrale" className={`mb-4 rounded-2xl p-4 border-2 shadow-xl space-y-3.5 transition-all ${
                   missione.inAttesaDestinazione || tempi.sulPosto
                     ? 'bg-gradient-to-br from-red-950/70 via-slate-900 to-amber-950/70 border-red-500'
@@ -26134,7 +26315,7 @@ KM TOTALI: ${kmTot} KM`;
                     </div>
 
                     {/* Pulsante Invio / Aggiornamento Obiettivo di Partenza al Mezzo (se missione attiva) */}
-                    {missione && (
+                    {missioneVisibileInSchermataCentrale && missione && (
                       <div className="mt-2">
                         <button
                           type="button"
@@ -27420,7 +27601,7 @@ KM TOTALI: ${kmTot} KM`;
                     </div>
 
                     {/* Pulsante Invio Dati di Destinazione al Mezzo (se missione attiva) */}
-                    {missione && (
+                    {missioneVisibileInSchermataCentrale && missione && (
                       <div className="pt-2">
                         <button
                           type="button"
@@ -28218,8 +28399,18 @@ KM TOTALI: ${kmTot} KM`;
                                 {isInAttesaInizio && (
                                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-600 text-white border border-purple-300 font-sans font-black uppercase">
                                     {item.autonomoVolontario
-                                      ? '🟣 Autonomo • In attesa partenza'
+                                      ? (item.tempi?.partenza
+                                          ? `🟣 Autonomo • In corso (Partito ${item.tempi.partenza})`
+                                          : '🟣 Autonomo • In attesa partenza')
                                       : '🟣 Programmato • In attesa avvio volontario'}
+                                  </span>
+                                )}
+                                {item.autonomoVolontario && item.presaVisioneCentraleAutonomo?.confermato && (
+                                  <span
+                                    className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-600/30 text-emerald-200 border border-emerald-400/50 font-sans font-bold"
+                                    title={`Presa visione attestata da ${item.presaVisioneCentraleAutonomo.operatoreNome} alle ore ${item.presaVisioneCentraleAutonomo.confermatoAlle}`}
+                                  >
+                                    ✓ Letto Centrale ({item.presaVisioneCentraleAutonomo.operatoreNome} • {item.presaVisioneCentraleAutonomo.confermatoAlle})
                                   </span>
                                 )}
                                 {item.schedaDirettaArchivio && (
@@ -28516,8 +28707,18 @@ KM TOTALI: ${kmTot} KM`;
                                   {isInAttesaInizio && (
                                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-600 text-white border border-purple-300 font-sans font-black uppercase">
                                       {item.autonomoVolontario
-                                        ? '🟣 Autonomo • In attesa partenza'
+                                        ? (item.tempi?.partenza
+                                            ? `🟣 Autonomo • In corso (Partito ${item.tempi.partenza})`
+                                            : '🟣 Autonomo • In attesa partenza')
                                         : '🟣 In attesa avvio volontario'}
+                                    </span>
+                                  )}
+                                  {item.autonomoVolontario && item.presaVisioneCentraleAutonomo?.confermato && (
+                                    <span
+                                      className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-600/30 text-emerald-200 border border-emerald-400/50 font-sans font-bold"
+                                      title={`Presa visione attestata da ${item.presaVisioneCentraleAutonomo.operatoreNome} alle ore ${item.presaVisioneCentraleAutonomo.confermatoAlle}`}
+                                    >
+                                      ✓ Letto Centrale ({item.presaVisioneCentraleAutonomo.operatoreNome} • {item.presaVisioneCentraleAutonomo.confermatoAlle})
                                     </span>
                                   )}
                                   {item.schedaDirettaArchivio && (

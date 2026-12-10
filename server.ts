@@ -3624,6 +3624,9 @@ async function startServer() {
               if (data?.convalidaCapoServizio !== undefined) {
                 mAny.convalidaCapoServizio = data.convalidaCapoServizio;
               }
+              if (data?.presaVisioneCentraleAutonomo !== undefined) {
+                mAny.presaVisioneCentraleAutonomo = data.presaVisioneCentraleAutonomo;
+              }
               if (data?.campiCompilatiDa && typeof data.campiCompilatiDa === 'object') {
                 mAny.campiCompilatiDa = {
                   ...(mAny.campiCompilatiDa || {}),
