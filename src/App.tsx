@@ -22300,14 +22300,32 @@ KM TOTALI: ${kmTot} KM`;
                             </p>
                             {!isSchedaBloccata && (
                               <div className="space-y-1.5">
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                  <input
-                                    type="text"
-                                    value={destinazioneAutonomaBordo}
-                                    onChange={(e) => setDestinazioneAutonomaBordo(e.target.value)}
-                                    placeholder="Destinazione (opzionale)..."
-                                    className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                  />
+                                <div className="grid grid-cols-1 gap-1.5">
+                                  <div className="relative z-20">
+                                    <IndirizzoAutocompleteInput
+                                      value={destinazioneAutonomaBordo}
+                                      onChange={setDestinazioneAutonomaBordo}
+                                      onSelectAddress={(info) => {
+                                        setDestinazioneAutonomaBordo(info.indirizzo);
+                                        salvaIndirizzoInCollezione(info.indirizzo, 'destinazione', {
+                                          nome: info.nome,
+                                          lat: info.lat,
+                                          lng: info.lng,
+                                          placeId: info.placeId,
+                                          googleMapsUri: info.googleMapsUri,
+                                        });
+                                        handleSalvaDestinazioneAutonomaBordo(info.indirizzo, codiceRientroAutonomoBordo);
+                                      }}
+                                      onBlurCommit={(val) => salvaIndirizzoInCollezione(val, 'destinazione')}
+                                      knownAddresses={tuttiIndirizziNotiArchivio}
+                                      vetStructures={STRUTTURE_VETERINARIE}
+                                      sediCroceOro={SEDI_CROCE_ORO}
+                                      accentTheme="emerald"
+                                      leftIcon="nav"
+                                      hasClearButton={true}
+                                      placeholder="Destinazione opzionale (archivio & Google Maps)..."
+                                    />
+                                  </div>
                                   <select
                                     value={codiceRientroAutonomoBordo}
                                     onChange={(e) => {
@@ -32115,6 +32133,10 @@ KM TOTALI: ${kmTot} KM`;
         mezzoPredefinito={sessioneTurno.mezzoScelto || ''}
         flottaMezzi={FLOTTA_COMPLETA}
         getKmInizialiSuggeriti={getUltimiKmMezzo}
+        knownAddresses={tuttiIndirizziNotiArchivio}
+        vetStructures={STRUTTURE_VETERINARIE}
+        sediCroceOro={SEDI_CROCE_ORO}
+        onSaveAddress={salvaIndirizzoInCollezione}
         onConferma={handleAvviaServizioAutonomo}
       />
 

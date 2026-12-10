@@ -10,6 +10,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { TIPOLOGIE_SERVIZIO_ISTITUTO, TIPOLOGIE_PROTEZIONE_CIVILE } from '../data/tipologieServizio';
+import { IndirizzoAutocompleteInput, KnownAddressWithOrigin } from './IndirizzoAutocompleteInput';
 
 export interface DatiNuovoServizioAutonomo {
   ambito: 'SERVIZIO D\'ISTITUTO' | 'PROTEZIONE CIVILE';
@@ -33,6 +34,26 @@ interface ModalNuovoServizioAutonomoProps {
   mezzoPredefinito?: string;
   flottaMezzi: string[];
   getKmInizialiSuggeriti?: (mezzo: string) => number | null;
+  knownAddresses?: KnownAddressWithOrigin[];
+  vetStructures?: Array<{
+    id: string;
+    nome: string;
+    indirizzoCompleto: string;
+    comune?: string;
+    h24?: boolean;
+  }>;
+  sediCroceOro?: Array<{
+    id: string;
+    nome: string;
+    sezione?: string;
+    indirizzoCompleto: string;
+    coordinate?: { lat: number; lng: number };
+  }>;
+  onSaveAddress?: (
+    indirizzo: string,
+    tipo: 'partenza' | 'destinazione',
+    meta?: { nome?: string; lat?: number; lng?: number; placeId?: string; googleMapsUri?: string }
+  ) => void;
   onConferma: (dati: DatiNuovoServizioAutonomo) => void;
 }
 
@@ -157,6 +178,10 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
   mezzoPredefinito,
   flottaMezzi,
   getKmInizialiSuggeriti,
+  knownAddresses = [],
+  vetStructures = [],
+  sediCroceOro = [],
+  onSaveAddress,
   onConferma
 }) => {
   const [ambito, setAmbito] = useState<'SERVIZIO D\'ISTITUTO' | 'PROTEZIONE CIVILE'>('SERVIZIO D\'ISTITUTO');
@@ -584,19 +609,36 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
             )}
 
             {/* LUOGO / DESTINAZIONE / OBIETTIVO */}
-            <div>
+            <div className="relative z-30">
               <div className="flex items-center justify-between mb-1">
                 <label className="block text-slate-300 font-bold uppercase text-[11px]">
                   3. Luogo / Destinazione / Percorso <span className="text-red-400">*</span>
                 </label>
+                <span className="text-[10px] text-amber-300/90 font-semibold">
+                  Archivio &amp; Google Maps
+                </span>
               </div>
-              <input
-                type="text"
-                required
+              <IndirizzoAutocompleteInput
                 value={luogo}
-                onChange={(e) => setLuogo(e.target.value)}
-                placeholder="Es. Sede Operativa Le Jare, Territorio Comunale, Presidio..."
-                className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold text-xs focus:ring-1 focus:ring-amber-500"
+                onChange={setLuogo}
+                onSelectAddress={(info) => {
+                  onSaveAddress?.(info.indirizzo, 'partenza', {
+                    nome: info.nome,
+                    lat: info.lat,
+                    lng: info.lng,
+                    placeId: info.placeId,
+                    googleMapsUri: info.googleMapsUri,
+                  });
+                }}
+                onBlurCommit={(val) => onSaveAddress?.(val, 'partenza')}
+                knownAddresses={knownAddresses}
+                vetStructures={vetStructures}
+                sediCroceOro={sediCroceOro}
+                accentTheme="amber"
+                leftIcon="pin"
+                hasClearButton={true}
+                required={true}
+                placeholder="Digita luogo, via o attività (suggerimenti archivio & Google Maps)..."
               />
 
               {/* Preset rapidi di luogo */}
@@ -616,27 +658,41 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
             </div>
 
             {/* DESTINAZIONE & CODICE RIENTRO AUTONOMO (OPZIONALE — NON SERVE ATTENDERE LA CENTRALE) */}
-            <div className="p-3 rounded-2xl bg-slate-950/90 border border-emerald-500/35 space-y-2.5">
+            <div className="relative z-20 p-3 rounded-2xl bg-slate-950/90 border border-emerald-500/35 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label className="block text-emerald-300 font-black uppercase text-[11px]">
                   4. Destinazione & Codice Rientro (Opzionale)
                 </label>
                 <span className="text-[10px] text-slate-400">
-                  Non serve attendere l'invio dalla Centrale
+                  Archivio &amp; Google Maps • Centrale non obbligatoria
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
+              <div className="grid grid-cols-1 gap-2.5">
+                <div className="relative z-20">
                   <label className="block text-slate-300 font-semibold text-[10.5px] mb-1">
                     Destinazione Finale (se già nota)
                   </label>
-                  <input
-                    type="text"
+                  <IndirizzoAutocompleteInput
                     value={destinazione}
-                    onChange={(e) => setDestinazione(e.target.value)}
-                    placeholder="Es. Sede Operativa Le Jare, NOA, altro..."
-                    className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-semibold text-xs focus:ring-1 focus:ring-emerald-400 focus:outline-none"
+                    onChange={setDestinazione}
+                    onSelectAddress={(info) => {
+                      onSaveAddress?.(info.indirizzo, 'destinazione', {
+                        nome: info.nome,
+                        lat: info.lat,
+                        lng: info.lng,
+                        placeId: info.placeId,
+                        googleMapsUri: info.googleMapsUri,
+                      });
+                    }}
+                    onBlurCommit={(val) => onSaveAddress?.(val, 'destinazione')}
+                    knownAddresses={knownAddresses}
+                    vetStructures={vetStructures}
+                    sediCroceOro={sediCroceOro}
+                    accentTheme="emerald"
+                    leftIcon="nav"
+                    hasClearButton={true}
+                    placeholder="Digita destinazione, sede o clinica (archivio & Google Maps)..."
                   />
                 </div>
 

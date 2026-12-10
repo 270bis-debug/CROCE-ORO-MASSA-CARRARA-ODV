@@ -31,7 +31,7 @@ export const ALLOWED_PIN_SYNC_SHARDS = [
 export type PinSyncShardId = (typeof ALLOWED_PIN_SYNC_SHARDS)[number];
 
 const ALLOWED_SHARD_SET = new Set<string>(ALLOWED_PIN_SYNC_SHARDS);
-const VOLUNTEER_SAFE_SHARD_SET = new Set<string>(['mission', 'turni', 'bacheca']);
+const VOLUNTEER_SAFE_SHARD_SET = new Set<string>(['mission', 'turni', 'bacheca', 'indirizzi']);
 
 export type PinSyncStorageMode = 'postgres' | 'file' | 'unconfigured';
 export type PinSyncAccessLevel = 'operator' | 'volunteer' | 'none';

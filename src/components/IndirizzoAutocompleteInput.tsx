@@ -39,9 +39,10 @@ interface IndirizzoAutocompleteInputProps {
     coordinate?: { lat: number; lng: number };
   }>;
   placeholder?: string;
-  accentTheme?: 'sky' | 'emerald';
+  accentTheme?: 'sky' | 'emerald' | 'amber';
   leftIcon?: 'pin' | 'nav';
   hasClearButton?: boolean;
+  required?: boolean;
 }
 
 interface OnlinePlaceResult {
@@ -136,7 +137,8 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
   placeholder = 'Digita indirizzo o nome struttura...',
   accentTheme = 'sky',
   leftIcon = 'pin',
-  hasClearButton = true
+  hasClearButton = true,
+  required = false
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sessionTokenRef = useRef<string>('');
@@ -339,7 +341,16 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
   const borderRingClass =
     accentTheme === 'emerald'
       ? 'border-emerald-500/30 focus:ring-emerald-500'
+      : accentTheme === 'amber'
+      ? 'border-amber-500/40 focus:ring-amber-500'
       : 'border-sky-500/30 focus:ring-sky-500';
+
+  const iconColorClass =
+    accentTheme === 'emerald'
+      ? 'text-emerald-400'
+      : accentTheme === 'amber'
+      ? 'text-amber-400'
+      : 'text-sky-400';
 
   const handleSelectKnown = (item: (typeof suggerimentiNoti)[number]) => {
     sessionTokenRef.current = '';
@@ -447,16 +458,17 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
     <div ref={containerRef} className="relative">
       {leftIcon === 'nav' ? (
         <Navigation
-          className={`w-4 h-4 ${accentTheme === 'emerald' ? 'text-emerald-400' : 'text-sky-400'} absolute left-3 top-3 pointer-events-none`}
+          className={`w-4 h-4 ${iconColorClass} absolute left-3 top-3 pointer-events-none`}
         />
       ) : (
         <MapPin
-          className={`w-4 h-4 ${accentTheme === 'emerald' ? 'text-emerald-400' : 'text-sky-400'} absolute left-3 top-3 pointer-events-none`}
+          className={`w-4 h-4 ${iconColorClass} absolute left-3 top-3 pointer-events-none`}
         />
       )}
 
       <input
         type="text"
+        required={required}
         value={value}
         onFocus={() => setAperto(true)}
         onChange={(e) => {
