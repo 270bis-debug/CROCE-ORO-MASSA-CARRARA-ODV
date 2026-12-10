@@ -70,10 +70,10 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
   const [formMezzoSigla, setFormMezzoSigla] = useState(mezzi[0]?.sigla || 'T4606');
   const [formData, setFormData] = useState(() => formatISODateItaly());
   const [formOrario, setFormOrario] = useState(() => formatTimeItaly(undefined, false));
-  const [formLitri, setFormLitri] = useState<number | string>(65);
-  const [formCostoTotale, setFormCostoTotale] = useState<number | string>(116.35);
-  const [formKm, setFormKm] = useState<number | string>(mezzi[0]?.chilometraggioAttuale || 114500);
-  const [formDistributore, setFormDistributore] = useState('Eni Station Massa Aurelia');
+  const [formLitri, setFormLitri] = useState<number | string>('');
+  const [formCostoTotale, setFormCostoTotale] = useState<number | string>('');
+  const [formKm, setFormKm] = useState<number | string>(mezzi[0]?.chilometraggioAttuale || '');
+  const [formDistributore, setFormDistributore] = useState('');
   const [formMetodo, setFormMetodo] = useState<string>(() =>
     getMetodoPagamentoCarburantePerMezzo(mezzi[0]?.sigla || 'T4606')
   );
@@ -118,12 +118,28 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
       const matchFlotta = filtroFlotta === 'tutte' || m.flotta === filtroFlotta;
       return matchTesto && matchFlotta;
     }).sort((a, b) => {
-      if (ordinamento === 'consumo') return b.consumoMedioKmL - a.consumoMedioKmL;
-      if (ordinamento === 'costoKm') return a.costoCarburanteAlKm - b.costoCarburanteAlKm;
+      if (ordinamento === 'consumo') {
+        if (a.datiConsumoPronti !== b.datiConsumoPronti) return a.datiConsumoPronti ? -1 : 1;
+        if (a.analisiAttiva !== b.analisiAttiva) return a.analisiAttiva ? -1 : 1;
+        return b.consumoMedioKmL - a.consumoMedioKmL;
+      }
+      if (ordinamento === 'costoKm') {
+        if (a.datiConsumoPronti !== b.datiConsumoPronti) return a.datiConsumoPronti ? -1 : 1;
+        if (a.analisiAttiva !== b.analisiAttiva) return a.analisiAttiva ? -1 : 1;
+        return a.costoCarburanteAlKm - b.costoCarburanteAlKm;
+      }
       if (ordinamento === 'spesa') return b.spesaCarburanteTotale - a.spesaCarburanteTotale;
       return b.kmServiziPercorsi - a.kmServiziPercorsi;
     });
   }, [statisticheMezzi, ricerca, filtroFlotta, ordinamento]);
+
+  // Verifica se il mezzo selezionato nel form sta registrando il suo 1° pieno carburante
+  const isPrimoPienoPerMezzoForm = useMemo(() => {
+    const target = String(formMezzoSigla || '').trim().toUpperCase();
+    return !(rifornimenti || []).some(
+      (r) => String(r.mezzoSigla || '').trim().toUpperCase() === target && r.tipoCarburante !== 'AdBlue'
+    );
+  }, [formMezzoSigla, rifornimenti]);
 
   // Prezzo calcolato al litro nel form
   const prezzoAlLitroCalcolato = useMemo(() => {
@@ -132,7 +148,7 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
     if (l > 0 && c > 0) {
       return (c / l).toFixed(3);
     }
-    return '1.790';
+    return '—';
   }, [formLitri, formCostoTotale]);
 
   // Invio Form Nuovo Rifornimento
@@ -250,13 +266,15 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
           <button
             type="button"
             onClick={() => {
-              setFormMezzoSigla(mezzi[0]?.sigla || 'T4606');
+              const firstSigla = mezzi[0]?.sigla || 'T4606';
+              const statMatch = statisticheMezzi.find(s => s.mezzoSigla === firstSigla);
+              setFormMezzoSigla(firstSigla);
               setFormData(formatISODateItaly());
               setFormOrario(formatTimeItaly(undefined, false));
-              setFormLitri(65);
-              setFormCostoTotale(116.35);
-              const mMatch = mezzi.find(m => m.sigla === (mezzi[0]?.sigla || 'T4606'));
-              setFormKm(mMatch?.chilometraggioAttuale || 114500);
+              setFormLitri('');
+              setFormCostoTotale('');
+              setFormDistributore('');
+              setFormKm(statMatch?.kmTotaliRegistrati || mezzi[0]?.chilometraggioAttuale || '');
               setErroreForm(null);
               setModaleRifornimentoAperta(true);
             }}
@@ -276,13 +294,26 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
             <span className="text-[10px] uppercase font-bold tracking-wider">Consumo Medio Flotta</span>
             <Fuel className="w-4 h-4 text-emerald-400" />
           </div>
-          <div className="text-2xl font-black text-emerald-400 font-mono">
-            {globale.consumoMedioFlottaKmL} <span className="text-xs font-sans text-slate-300">km / L</span>
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1 flex items-center justify-between font-mono">
-            <span>{globale.consumoMedioFlottaL100Km} L / 100 km</span>
-            <span className="text-emerald-400 font-bold">Standard Soccorso</span>
-          </div>
+          {globale.analisiAttiva ? (
+            <>
+              <div className="text-2xl font-black text-emerald-400 font-mono">
+                {globale.consumoMedioFlottaKmL} <span className="text-xs font-sans text-slate-300">km / L</span>
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1 flex items-center justify-between font-mono">
+                <span>{globale.consumoMedioFlottaL100Km} L / 100 km</span>
+                <span className="text-emerald-400 font-bold">{globale.mezziAnalizzati}/{globale.mezziTotaliFlotta} mezzi</span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-2xl font-black text-slate-500 font-mono">—</div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                {globale.mezziAnalizzati > 0
+                  ? 'In calcolo (registra km dopo 1° pieno)'
+                  : 'In attesa del 1° pieno carburante'}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Costo Carburante al KM */}
@@ -291,11 +322,18 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
             <span className="text-[10px] uppercase font-bold tracking-wider">Costo Carburante / KM</span>
             <DollarSign className="w-4 h-4 text-amber-400" />
           </div>
-          <div className="text-2xl font-black text-amber-400 font-mono">
-            € {globale.costoMedioCarburanteAlKm.toFixed(2)} <span className="text-xs font-sans text-slate-300">/ km</span>
-          </div>
+          {globale.analisiAttiva ? (
+            <div className="text-2xl font-black text-amber-400 font-mono">
+              € {globale.costoMedioCarburanteAlKm.toFixed(2)} <span className="text-xs font-sans text-slate-300">/ km</span>
+            </div>
+          ) : (
+            <div className="text-2xl font-black text-slate-500 font-mono">—</div>
+          )}
           <div className="text-[11px] text-slate-400 mt-1 flex items-center justify-between font-mono">
             <span>Spesa Tot: € {globale.spesaCarburanteTotaleFlotta.toLocaleString('it-IT', { minimumFractionDigits: 2 })}</span>
+            {globale.prezzoMedioFlottaAlLitro > 0 && (
+              <span className="text-amber-300">€ {globale.prezzoMedioFlottaAlLitro.toFixed(3)}/L</span>
+            )}
           </div>
         </div>
 
@@ -305,11 +343,15 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
             <span className="text-[10px] uppercase font-bold tracking-wider">Costo Totale Esercizio / KM</span>
             <Gauge className="w-4 h-4 text-blue-400" />
           </div>
-          <div className="text-2xl font-black text-blue-400 font-mono">
-            € {globale.costoMedioTotaleAlKm.toFixed(2)} <span className="text-xs font-sans text-slate-300">/ km</span>
-          </div>
+          {globale.analisiAttiva ? (
+            <div className="text-2xl font-black text-blue-400 font-mono">
+              € {globale.costoMedioTotaleAlKm.toFixed(2)} <span className="text-xs font-sans text-slate-300">/ km</span>
+            </div>
+          ) : (
+            <div className="text-2xl font-black text-slate-500 font-mono">—</div>
+          )}
           <div className="text-[11px] text-slate-400 mt-1 flex items-center justify-between font-mono">
-            <span>Carburante + Manutenzioni</span>
+            <span>{globale.analisiAttiva ? 'Carburante + Manutenzioni' : 'Attivo dal 1° pieno carburante'}</span>
           </div>
         </div>
 
@@ -323,7 +365,8 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
             {globale.litriTotaliFlotta.toLocaleString('it-IT', { minimumFractionDigits: 1 })} <span className="text-xs font-sans text-slate-300">L</span>
           </div>
           <div className="text-[11px] text-slate-400 mt-1 flex items-center justify-between font-mono">
-            <span>{globale.numeroTotaleRifornimenti} rifornimenti registrati</span>
+            <span>{globale.numeroTotaleRifornimenti} rifornimenti</span>
+            <span className="text-purple-300 font-bold">{globale.mezziAnalizzati}/{globale.mezziTotaliFlotta} attivi</span>
           </div>
         </div>
       </div>
@@ -426,12 +469,19 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                     {/* Litri Totali */}
                     <td className="py-3 px-4 font-mono text-slate-200">
                       <div className="font-bold">{m.litriTotaliRiforniti} L</div>
-                      <div className="text-[10px] text-slate-500">{m.numeroRifornimenti} rifornimenti</div>
+                      <div className="text-[10px] text-slate-500">
+                        {m.numeroRifornimenti === 0
+                          ? 'Nessun rifornimento'
+                          : `${m.numeroRifornimenti} ${m.numeroRifornimenti === 1 ? 'rifornimento' : 'rifornimenti'}`}
+                      </div>
                     </td>
 
                     {/* Spesa Carburante */}
                     <td className="py-3 px-4 font-mono font-black text-amber-400">
-                      € {m.spesaCarburanteTotale.toLocaleString('it-IT', { minimumFractionDigits: 2 })}
+                      <div>€ {m.spesaCarburanteTotale.toLocaleString('it-IT', { minimumFractionDigits: 2 })}</div>
+                      {m.prezzoMedioAlLitro > 0 && (
+                        <div className="text-[10px] font-normal text-slate-500">€ {m.prezzoMedioAlLitro.toFixed(3)}/L</div>
+                      )}
                     </td>
 
                     {/* Spesa Manutenzione */}
@@ -441,33 +491,60 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
 
                     {/* Consumo Medio (km/l) */}
                     <td className="py-3 px-4 font-mono text-center">
-                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-black ${
-                        isOttima
-                          ? 'bg-emerald-950 text-emerald-300 border border-emerald-700/60'
-                          : isBassa
-                          ? 'bg-rose-950 text-rose-300 border border-rose-700/60'
-                          : 'bg-amber-950 text-amber-300 border border-amber-700/60'
-                      }`}>
-                        {isOttima ? <TrendingDown className="w-3.5 h-3.5 text-emerald-400" /> : <TrendingUp className="w-3.5 h-3.5 text-current" />}
-                        <span>{m.consumoMedioKmL} km/L</span>
-                      </span>
-                      <div className="text-[9px] text-slate-500 mt-0.5">{m.consumoMedioL100Km} L/100km</div>
+                      {!m.analisiAttiva ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-900 text-slate-400 border border-slate-700/80 font-sans">
+                          In attesa 1° pieno
+                        </span>
+                      ) : !m.datiConsumoPronti ? (
+                        <div>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-sky-950/80 text-sky-300 border border-sky-700/60 font-sans">
+                            1° Pieno OK • In calcolo
+                          </span>
+                          <div className="text-[9px] text-slate-500 mt-0.5 font-sans">Attende km servizi / 2° pieno</div>
+                        </div>
+                      ) : (
+                        <>
+                          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-black ${
+                            isOttima
+                              ? 'bg-emerald-950 text-emerald-300 border border-emerald-700/60'
+                              : isBassa
+                              ? 'bg-rose-950 text-rose-300 border border-rose-700/60'
+                              : 'bg-amber-950 text-amber-300 border border-amber-700/60'
+                          }`}>
+                            {isOttima ? <TrendingDown className="w-3.5 h-3.5 text-emerald-400" /> : <TrendingUp className="w-3.5 h-3.5 text-current" />}
+                            <span>{m.consumoMedioKmL} km/L</span>
+                          </span>
+                          <div className="text-[9px] text-slate-500 mt-0.5">{m.consumoMedioL100Km} L/100km</div>
+                        </>
+                      )}
                     </td>
 
                     {/* Costo Carburante al KM */}
                     <td className="py-3 px-4 font-mono text-center">
-                      <span className="font-black text-white text-xs">
-                        € {m.costoCarburanteAlKm.toFixed(2)}
-                      </span>
-                      <span className="text-[10px] text-slate-400 block">/ km</span>
+                      {m.datiConsumoPronti ? (
+                        <>
+                          <span className="font-black text-white text-xs">
+                            € {m.costoCarburanteAlKm.toFixed(2)}
+                          </span>
+                          <span className="text-[10px] text-slate-400 block">/ km</span>
+                        </>
+                      ) : (
+                        <span className="text-slate-500 text-xs font-sans">—</span>
+                      )}
                     </td>
 
                     {/* Costo Totale al KM */}
                     <td className="py-3 px-4 font-mono text-center">
-                      <span className="font-black text-blue-400 text-xs">
-                        € {m.costoTotaleAlKm.toFixed(2)}
-                      </span>
-                      <span className="text-[10px] text-slate-500 block">/ km (tot.)</span>
+                      {m.datiConsumoPronti ? (
+                        <>
+                          <span className="font-black text-blue-400 text-xs">
+                            € {m.costoTotaleAlKm.toFixed(2)}
+                          </span>
+                          <span className="text-[10px] text-slate-500 block">/ km (tot.)</span>
+                        </>
+                      ) : (
+                        <span className="text-slate-500 text-xs font-sans">—</span>
+                      )}
                     </td>
 
                     {/* Azioni */}
@@ -477,14 +554,22 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                         onClick={() => {
                           setFormMezzoSigla(m.mezzoSigla);
                           setFormData(formatISODateItaly());
-                          setFormKm(m.kmTotaliRegistrati || 114500);
+                          setFormOrario(formatTimeItaly(undefined, false));
+                          setFormLitri('');
+                          setFormCostoTotale('');
+                          setFormDistributore('');
+                          setFormKm(m.kmTotaliRegistrati || '');
                           setErroreForm(null);
                           setModaleRifornimentoAperta(true);
                         }}
                         className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 text-xs font-black transition-colors cursor-pointer"
-                        title="Registra un rifornimento di carburante per questo mezzo"
+                        title={
+                          m.analisiAttiva
+                            ? 'Registra un rifornimento di carburante per questo mezzo'
+                            : 'Registra il 1° pieno carburante per avviare l’analisi consumi di questo mezzo'
+                        }
                       >
-                        + Pieno
+                        {m.analisiAttiva ? '+ Pieno' : '+ 1° Pieno'}
                       </button>
                     </td>
                   </tr>
@@ -644,6 +729,15 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {isPrimoPienoPerMezzoForm && formTipoCarburante !== 'AdBlue' && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
+                <Sparkles className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong>1° Pieno Carburante ({formMezzoSigla}):</strong> dal salvataggio di questo rifornimento partirà automaticamente l&apos;analisi dei consumi (km/L, L/100km), del costo al km e dell&apos;efficienza per questo mezzo.
+                </span>
+              </div>
+            )}
 
             {erroreForm && (
               <div className="p-3 rounded-xl bg-rose-950/80 border border-rose-600 text-rose-200 text-xs flex items-center gap-2">
@@ -819,7 +913,9 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
               {/* Box Riepilogo Prezzo al Litro */}
               <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs font-mono">
                 <span className="text-slate-400 font-sans">Prezzo Calcolato al Litro:</span>
-                <span className="font-bold text-emerald-400">€ {prezzoAlLitroCalcolato} / Litro</span>
+                <span className="font-bold text-emerald-400">
+                  {prezzoAlLitroCalcolato === '—' ? '—' : `€ ${prezzoAlLitroCalcolato} / Litro`}
+                </span>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">

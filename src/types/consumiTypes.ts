@@ -27,31 +27,39 @@ export interface StatisticheConsumoMezzo {
   modello?: string;
   tipo?: string;
   flotta?: 'vet' | 'pc';
+  analisiAttiva: boolean; // true dal 1° pieno carburante del mezzo in poi
+  datiConsumoPronti: boolean; // true quando analisiAttiva e ci sono km reali > 0
+  primoPienoData?: string;
+  primoPienoKm?: number;
   kmTotaliRegistrati: number;
   kmServiziPercorsi: number;
   litriTotaliRiforniti: number;
   spesaCarburanteTotale: number;
   spesaManutenzioniTotale: number;
   spesaTotaleEsercizio: number;
+  prezzoMedioAlLitro: number;
   numeroRifornimenti: number;
-  consumoMedioKmL: number; // km / litro
-  consumoMedioL100Km: number; // litri per 100 km
-  costoCarburanteAlKm: number; // € per km (carburante)
-  costoTotaleAlKm: number; // € per km (carburante + manutenzioni)
-  efficienza: 'ottima' | 'media' | 'bassa';
+  consumoMedioKmL: number; // km / litro (0 finché non attivo/calcolabile)
+  consumoMedioL100Km: number; // litri per 100 km (0 finché non attivo/calcolabile)
+  costoCarburanteAlKm: number; // € per km carburante (0 finché non attivo/calcolabile)
+  costoTotaleAlKm: number; // € per km carburante + manutenzioni (0 finché non attivo/calcolabile)
+  efficienza: 'ottima' | 'media' | 'bassa' | 'in_attesa';
   ultimoRifornimento?: RifornimentoCarburante;
 }
 
 export interface StatisticheConsumoFlottaGlobale {
+  analisiAttiva: boolean; // true appena almeno un mezzo ha consumi calcolati dal 1° pieno
   kmTotaliFlotta: number;
   litriTotaliFlotta: number;
   spesaCarburanteTotaleFlotta: number;
   spesaManutenzioniTotaleFlotta: number;
   spesaTotaleEsercizioFlotta: number;
+  prezzoMedioFlottaAlLitro: number;
   consumoMedioFlottaKmL: number;
   consumoMedioFlottaL100Km: number;
   costoMedioCarburanteAlKm: number;
   costoMedioTotaleAlKm: number;
-  mezziAnalizzati: number;
+  mezziAnalizzati: number; // mezzi con almeno 1 pieno carburante
+  mezziTotaliFlotta: number;
   numeroTotaleRifornimenti: number;
 }

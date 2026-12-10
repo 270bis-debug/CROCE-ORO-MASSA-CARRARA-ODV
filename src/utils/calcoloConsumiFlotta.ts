@@ -5,20 +5,51 @@ import {
   StatisticheConsumoFlottaGlobale
 } from '../types/consumiTypes';
 
+function matchSiglaMezzo(mezzoVal: unknown, mezzoSigla: string): boolean {
+  const target = String(mezzoSigla || '').trim().toUpperCase();
+  const raw = String(mezzoVal || '').trim().toUpperCase();
+  if (!target || !raw) return false;
+  return raw === target || raw.startsWith(`${target} `) || raw.startsWith(`${target}-`) || raw.includes(`(${target})`);
+}
+
+function getMaxOdometerMezzo(
+  mezzo: MezzoFlotta,
+  rifMezzo: RifornimentoCarburante[],
+  serviziArchivio: any[]
+): number {
+  let maxKm = Number(mezzo.chilometraggioAttuale || 0) || 0;
+  for (const r of rifMezzo) {
+    const km = Number(r.chilometraggio || 0);
+    if (km > maxKm) maxKm = km;
+  }
+  for (const s of serviziArchivio || []) {
+    if (!s || s.inAttesaInizio || s.inAttesaKm) continue;
+    if (!matchSiglaMezzo(s.mezzo, mezzo.sigla)) continue;
+    const kmFin = parseFloat(String(s.kmFine || '0')) || 0;
+    if (kmFin > maxKm) maxKm = kmFin;
+  }
+  return maxKm;
+}
+
 /**
- * Calcola i chilometri registrati per ciascun mezzo dai servizi in archivio
+ * Calcola i chilometri registrati per ciascun mezzo dai servizi conclusi in archivio
  */
 export function calcolaKmServiziPerMezzo(
   mezzoSigla: string,
   serviziArchivio: any[] = []
 ): number {
-  return serviziArchivio.reduce((tot, s) => {
-    if (s.mezzo === mezzoSigla) {
+  return (serviziArchivio || []).reduce((tot, s) => {
+    if (!s || s.inAttesaInizio || s.inAttesaKm) return tot;
+    if (matchSiglaMezzo(s.mezzo, mezzoSigla)) {
+      const kmTot = Number(s.kmTotali);
+      if (Number.isFinite(kmTot) && kmTot > 0) {
+        return tot + kmTot;
+      }
       if (typeof s.kmPercorsi === 'number' && s.kmPercorsi > 0) {
         return tot + s.kmPercorsi;
       }
-      const kmIniz = parseFloat(s.kmInizio || '0');
-      const kmFin = parseFloat(s.kmFine || '0');
+      const kmIniz = parseFloat(String(s.kmInizio || '0'));
+      const kmFin = parseFloat(String(s.kmFine || '0'));
       if (kmFin > kmIniz && kmIniz > 0) {
         return tot + (kmFin - kmIniz);
       }
@@ -28,7 +59,9 @@ export function calcolaKmServiziPerMezzo(
 }
 
 /**
- * Calcola le statistiche dettagliate di consumo e costo/km per un singolo mezzo
+ * Calcola le statistiche dettagliate di consumo e costo/km per un singolo mezzo.
+ * L'analisi dei consumi, del costo/km e dell'efficienza si attiva SOLO a partire
+ * dal primo pieno carburante registrato per quel mezzo (zero valori stimati fittizi).
  */
 export function calcolaStatisticheMezzo(
   mezzo: MezzoFlotta,
@@ -36,60 +69,119 @@ export function calcolaStatisticheMezzo(
   serviziArchivio: any[] = [],
   manutenzioni: InterventoManutenzione[] = []
 ): StatisticheConsumoMezzo {
-  const rifMezzo = rifornimenti.filter(r => r.mezzoSigla === mezzo.sigla);
-  const manutMezzo = manutenzioni.filter(m => m.mezzoSigla === mezzo.sigla);
+  const rifMezzo = (rifornimenti || []).filter(r => matchSiglaMezzo(r.mezzoSigla, mezzo.sigla));
+  const rifCarburante = rifMezzo.filter(r => r.tipoCarburante !== 'AdBlue');
+  const manutMezzo = (manutenzioni || []).filter(m => matchSiglaMezzo(m.mezzoSigla, mezzo.sigla));
 
-  const litriTotali = rifMezzo.reduce((acc, r) => acc + (r.litri || 0), 0);
-  const spesaCarburanteTotale = rifMezzo.reduce((acc, r) => acc + (r.costoTotale || 0), 0);
-  const spesaManutenzioniTotale = manutMezzo.reduce((acc, m) => acc + (m.costoTotale || 0), 0);
+  const litriTotali = rifMezzo.reduce((acc, r) => acc + (Number(r.litri) || 0), 0);
+  const litriCarburante = rifCarburante.reduce((acc, r) => acc + (Number(r.litri) || 0), 0);
+  const spesaCarburanteTotale = rifMezzo.reduce((acc, r) => acc + (Number(r.costoTotale) || 0), 0);
+  const spesaSoloCarburante = rifCarburante.reduce((acc, r) => acc + (Number(r.costoTotale) || 0), 0);
+  const spesaManutenzioniTotale = manutMezzo.reduce((acc, m) => acc + (Number(m.costoTotale) || 0), 0);
   const spesaTotaleEsercizio = spesaCarburanteTotale + spesaManutenzioniTotale;
 
-  // Calcola km percorsi: usa delta chilometrico tra primo e ultimo rifornimento se presente,
-  // oppure km dei servizi archiviati, oppure una stima basata sul chilometraggio
-  const kmServizi = calcolaKmServiziPerMezzo(mezzo.sigla, serviziArchivio);
+  const kmServizi = Math.round(calcolaKmServiziPerMezzo(mezzo.sigla, serviziArchivio));
+  const odoAttuale = getMaxOdometerMezzo(mezzo, rifMezzo, serviziArchivio);
 
-  let kmCalcolati = kmServizi;
-  if (rifMezzo.length >= 2) {
-    const sortedRif = [...rifMezzo].sort((a, b) => (a.chilometraggio || 0) - (b.chilometraggio || 0));
-    const deltaKm = sortedRif[sortedRif.length - 1].chilometraggio - sortedRif[0].chilometraggio;
-    if (deltaKm > 0) {
-      kmCalcolati = Math.max(kmCalcolati, deltaKm);
+  // L'analisi consumi si avvia dal primo pieno carburante del mezzo
+  const analisiAttiva = rifCarburante.length >= 1;
+
+  if (!analisiAttiva) {
+    return {
+      mezzoSigla: mezzo.sigla,
+      targa: mezzo.targa,
+      modello: mezzo.modello,
+      tipo: mezzo.tipo,
+      flotta: mezzo.flotta,
+      analisiAttiva: false,
+      datiConsumoPronti: false,
+      kmTotaliRegistrati: odoAttuale,
+      kmServiziPercorsi: kmServizi,
+      litriTotaliRiforniti: Math.round(litriTotali * 10) / 10,
+      spesaCarburanteTotale: Math.round(spesaCarburanteTotale * 100) / 100,
+      spesaManutenzioniTotale: Math.round(spesaManutenzioniTotale * 100) / 100,
+      spesaTotaleEsercizio: Math.round(spesaTotaleEsercizio * 100) / 100,
+      prezzoMedioAlLitro: 0,
+      numeroRifornimenti: rifMezzo.length,
+      consumoMedioKmL: 0,
+      consumoMedioL100Km: 0,
+      costoCarburanteAlKm: 0,
+      costoTotaleAlKm: 0,
+      efficienza: 'in_attesa',
+      ultimoRifornimento: rifMezzo.length > 0
+        ? [...rifMezzo].sort((a, b) => `${b.data} ${b.orario || ''}`.localeCompare(`${a.data} ${a.orario || ''}`))[0]
+        : undefined
+    };
+  }
+
+  // Ordine cronologico / odometrico dal 1° pieno in poi
+  const sortedCarb = [...rifCarburante].sort((a, b) => {
+    const cmpDate = `${a.data} ${a.orario || ''}`.localeCompare(`${b.data} ${b.orario || ''}`);
+    if (cmpDate !== 0) return cmpDate;
+    return (Number(a.chilometraggio) || 0) - (Number(b.chilometraggio) || 0);
+  });
+  const primoPieno = sortedCarb[0];
+  const ultimoPieno = sortedCarb[sortedCarb.length - 1];
+
+  const primoPienoKm = Number(primoPieno.chilometraggio) || 0;
+  const deltaKmPostPrimoPieno = primoPienoKm > 0 && odoAttuale > primoPienoKm
+    ? odoAttuale - primoPienoKm
+    : 0;
+
+  let kmCalcolati = 0;
+  let litriPerConsumo = litriCarburante;
+  let spesaPerCostoKm = spesaCarburanteTotale;
+
+  if (sortedCarb.length >= 2) {
+    const deltaKmTraPieni = Math.max(0, (Number(ultimoPieno.chilometraggio) || 0) - primoPienoKm);
+    const litriDaSecondoPieno = sortedCarb.slice(1).reduce((acc, r) => acc + (Number(r.litri) || 0), 0);
+    const spesaDaSecondoPieno = sortedCarb.slice(1).reduce((acc, r) => acc + (Number(r.costoTotale) || 0), 0);
+
+    if (deltaKmTraPieni > 0 && litriDaSecondoPieno > 0) {
+      // Calcolo pieno-su-pieno reale tra il 1° pieno (baseline) e l'ultimo pieno
+      kmCalcolati = deltaKmTraPieni;
+      litriPerConsumo = litriDaSecondoPieno;
+      spesaPerCostoKm = spesaDaSecondoPieno;
+    } else {
+      kmCalcolati = Math.max(deltaKmPostPrimoPieno, kmServizi);
     }
+  } else {
+    // Al 1° pieno carburante: usa subito i km reali già percorsi dal mezzo (odometro dal 1° pieno o servizi conclusi)
+    kmCalcolati = Math.max(deltaKmPostPrimoPieno, kmServizi);
   }
 
-  // Fallback realistico se non ci sono ancora abbastanza turni chiusi ma ci sono rifornimenti
-  if (kmCalcolati <= 0 && litriTotali > 0) {
-    // Stima consumo tipico Ducato emergenza: ~9.5 km/l
-    kmCalcolati = Math.round(litriTotali * 9.5);
-  }
+  const prezzoMedioAlLitro = litriCarburante > 0
+    ? Math.round((spesaSoloCarburante / litriCarburante) * 1000) / 1000
+    : 0;
 
-  // Calcolo Consumi
-  const consumoKmL = litriTotali > 0 && kmCalcolati > 0
-    ? Math.round((kmCalcolati / litriTotali) * 10) / 10
-    : 9.8;
+  const datiConsumoPronti = kmCalcolati > 0 && litriPerConsumo > 0;
 
-  const consumoL100Km = consumoKmL > 0
+  const consumoKmL = datiConsumoPronti
+    ? Math.round((kmCalcolati / litriPerConsumo) * 10) / 10
+    : 0;
+
+  const consumoL100Km = datiConsumoPronti && consumoKmL > 0
     ? Math.round((100 / consumoKmL) * 10) / 10
-    : 10.2;
+    : 0;
 
-  // Calcolo Costo al KM
-  const costoCarburanteAlKm = kmCalcolati > 0 && spesaCarburanteTotale > 0
-    ? Math.round((spesaCarburanteTotale / kmCalcolati) * 100) / 100
-    : 0.18;
+  const costoCarburanteAlKm = datiConsumoPronti && spesaPerCostoKm > 0
+    ? Math.round((spesaPerCostoKm / kmCalcolati) * 100) / 100
+    : 0;
 
-  const costoTotaleAlKm = kmCalcolati > 0 && spesaTotaleEsercizio > 0
-    ? Math.round((spesaTotaleEsercizio / kmCalcolati) * 100) / 100
-    : costoCarburanteAlKm + (kmCalcolati > 0 ? Math.round((spesaManutenzioniTotale / kmCalcolati) * 100) / 100 : 0.08);
+  const costoTotaleAlKm = datiConsumoPronti && (spesaPerCostoKm + spesaManutenzioniTotale) > 0
+    ? Math.round(((spesaPerCostoKm + spesaManutenzioniTotale) / kmCalcolati) * 100) / 100
+    : costoCarburanteAlKm;
 
-  // Efficienza (ambulanza pesante soccorso: > 10.5 ottima, 8.5-10.5 media, < 8.5 bassa)
-  let efficienza: 'ottima' | 'media' | 'bassa' = 'media';
-  if (consumoKmL >= 10.5) efficienza = 'ottima';
-  else if (consumoKmL < 8.5) efficienza = 'bassa';
+  let efficienza: 'ottima' | 'media' | 'bassa' | 'in_attesa' = 'in_attesa';
+  if (datiConsumoPronti) {
+    if (consumoKmL >= 10.5) efficienza = 'ottima';
+    else if (consumoKmL < 8.5) efficienza = 'bassa';
+    else efficienza = 'media';
+  }
 
-  // Ultimo rifornimento
-  const ultimoRifornimento = rifMezzo.length > 0
-    ? [...rifMezzo].sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime())[0]
-    : undefined;
+  const ultimoRifornimento = [...rifMezzo].sort((a, b) =>
+    `${b.data} ${b.orario || ''}`.localeCompare(`${a.data} ${a.orario || ''}`)
+  )[0];
 
   return {
     mezzoSigla: mezzo.sigla,
@@ -97,24 +189,30 @@ export function calcolaStatisticheMezzo(
     modello: mezzo.modello,
     tipo: mezzo.tipo,
     flotta: mezzo.flotta,
-    kmTotaliRegistrati: mezzo.chilometraggioAttuale || 0,
-    kmServiziPercorsi: kmCalcolati,
+    analisiAttiva: true,
+    datiConsumoPronti,
+    primoPienoData: primoPieno.data,
+    primoPienoKm: primoPienoKm || undefined,
+    kmTotaliRegistrati: odoAttuale,
+    kmServiziPercorsi: Math.max(kmCalcolati, kmServizi),
     litriTotaliRiforniti: Math.round(litriTotali * 10) / 10,
     spesaCarburanteTotale: Math.round(spesaCarburanteTotale * 100) / 100,
     spesaManutenzioniTotale: Math.round(spesaManutenzioniTotale * 100) / 100,
     spesaTotaleEsercizio: Math.round(spesaTotaleEsercizio * 100) / 100,
+    prezzoMedioAlLitro,
     numeroRifornimenti: rifMezzo.length,
     consumoMedioKmL: consumoKmL,
     consumoMedioL100Km: consumoL100Km,
-    costoCarburanteAlKm: costoCarburanteAlKm,
-    costoTotaleAlKm: costoTotaleAlKm,
+    costoCarburanteAlKm,
+    costoTotaleAlKm,
     efficienza,
     ultimoRifornimento
   };
 }
 
 /**
- * Calcola le statistiche aggregate dell'intera flotta Croce Oro
+ * Calcola le statistiche aggregate dell'intera flotta Croce Oro,
+ * includendo nel calcolo consumi e costo/km SOLO i mezzi che hanno già effettuato almeno il 1° pieno carburante.
  */
 export function calcolaStatisticheFlottaGlobale(
   mezzi: MezzoFlotta[] = [],
@@ -129,41 +227,60 @@ export function calcolaStatisticheFlottaGlobale(
     calcolaStatisticheMezzo(m, rifornimenti, serviziArchivio, manutenzioni)
   );
 
-  const kmTotaliFlotta = statisticheMezzi.reduce((acc, s) => acc + s.kmServiziPercorsi, 0);
+  const mezziAttivi = statisticheMezzi.filter(s => s.analisiAttiva);
+  const mezziConConsumo = statisticheMezzi.filter(s => s.analisiAttiva && s.datiConsumoPronti);
+
+  const kmTotaliFlotta = mezziConConsumo.reduce((acc, s) => acc + s.kmServiziPercorsi, 0);
   const litriTotaliFlotta = statisticheMezzi.reduce((acc, s) => acc + s.litriTotaliRiforniti, 0);
   const spesaCarburanteTotaleFlotta = statisticheMezzi.reduce((acc, s) => acc + s.spesaCarburanteTotale, 0);
   const spesaManutenzioniTotaleFlotta = statisticheMezzi.reduce((acc, s) => acc + s.spesaManutenzioniTotale, 0);
   const spesaTotaleEsercizioFlotta = spesaCarburanteTotaleFlotta + spesaManutenzioniTotaleFlotta;
 
-  const consumoMedioFlottaKmL = litriTotaliFlotta > 0 && kmTotaliFlotta > 0
-    ? Math.round((kmTotaliFlotta / litriTotaliFlotta) * 10) / 10
-    : 9.8;
+  const litriConConsumo = mezziConConsumo.reduce((acc, s) => acc + s.litriTotaliRiforniti, 0);
+  const spesaCarbConConsumo = mezziConConsumo.reduce((acc, s) => acc + s.spesaCarburanteTotale, 0);
+  const spesaTotConConsumo = mezziConConsumo.reduce((acc, s) => acc + s.spesaTotaleEsercizio, 0);
 
-  const consumoMedioFlottaL100Km = consumoMedioFlottaKmL > 0
+  const analisiAttiva = mezziConConsumo.length > 0 && kmTotaliFlotta > 0 && litriConConsumo > 0;
+
+  const consumoMedioFlottaKmL = analisiAttiva
+    ? Math.round((kmTotaliFlotta / litriConConsumo) * 10) / 10
+    : 0;
+
+  const consumoMedioFlottaL100Km = analisiAttiva && consumoMedioFlottaKmL > 0
     ? Math.round((100 / consumoMedioFlottaKmL) * 10) / 10
-    : 10.2;
+    : 0;
 
-  const costoMedioCarburanteAlKm = kmTotaliFlotta > 0 && spesaCarburanteTotaleFlotta > 0
-    ? Math.round((spesaCarburanteTotaleFlotta / kmTotaliFlotta) * 100) / 100
-    : 0.18;
+  const costoMedioCarburanteAlKm = analisiAttiva && spesaCarbConConsumo > 0
+    ? Math.round((spesaCarbConConsumo / kmTotaliFlotta) * 100) / 100
+    : 0;
 
-  const costoMedioTotaleAlKm = kmTotaliFlotta > 0 && spesaTotaleEsercizioFlotta > 0
-    ? Math.round((spesaTotaleEsercizioFlotta / kmTotaliFlotta) * 100) / 100
-    : 0.26;
+  const costoMedioTotaleAlKm = analisiAttiva && spesaTotConConsumo > 0
+    ? Math.round((spesaTotConConsumo / kmTotaliFlotta) * 100) / 100
+    : 0;
+
+  const rifCarburanteFlotta = (rifornimenti || []).filter(r => r.tipoCarburante !== 'AdBlue');
+  const litriCarbFlotta = rifCarburanteFlotta.reduce((acc, r) => acc + (Number(r.litri) || 0), 0);
+  const spesaCarbFlotta = rifCarburanteFlotta.reduce((acc, r) => acc + (Number(r.costoTotale) || 0), 0);
+  const prezzoMedioFlottaAlLitro = litriCarbFlotta > 0
+    ? Math.round((spesaCarbFlotta / litriCarbFlotta) * 1000) / 1000
+    : 0;
 
   return {
     statisticheMezzi,
     globale: {
+      analisiAttiva,
       kmTotaliFlotta,
       litriTotaliFlotta: Math.round(litriTotaliFlotta * 10) / 10,
       spesaCarburanteTotaleFlotta: Math.round(spesaCarburanteTotaleFlotta * 100) / 100,
       spesaManutenzioniTotaleFlotta: Math.round(spesaManutenzioniTotaleFlotta * 100) / 100,
       spesaTotaleEsercizioFlotta: Math.round(spesaTotaleEsercizioFlotta * 100) / 100,
+      prezzoMedioFlottaAlLitro,
       consumoMedioFlottaKmL,
       consumoMedioFlottaL100Km,
       costoMedioCarburanteAlKm,
       costoMedioTotaleAlKm,
-      mezziAnalizzati: mezzi.length,
+      mezziAnalizzati: mezziAttivi.length,
+      mezziTotaliFlotta: mezzi.length,
       numeroTotaleRifornimenti: rifornimenti.length
     }
   };

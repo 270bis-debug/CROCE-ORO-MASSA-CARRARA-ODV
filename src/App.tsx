@@ -5514,14 +5514,16 @@ export default function App() {
       if (filtroDataDaArchivio || filtroDataAArchivio) {
         let dataIso = '';
         if (item.data) {
-          if (item.data.includes('-') && item.data.length >= 10) {
-            dataIso = item.data.slice(0, 10);
-          } else if (item.data.includes('/')) {
-            const parts = item.data.split('/');
+          const dataSolo = item.data.split(',')[0].trim();
+          if (dataSolo.includes('-') && dataSolo.length >= 10) {
+            dataIso = dataSolo.slice(0, 10);
+          } else if (dataSolo.includes('/')) {
+            const parts = dataSolo.split('/');
             if (parts.length === 3) {
-              const d = parts[0].padStart(2, '0');
-              const m = parts[1].padStart(2, '0');
-              const y = parts[2].length === 2 ? `20${parts[2]}` : parts[2];
+              const d = parts[0].trim().padStart(2, '0');
+              const m = parts[1].trim().padStart(2, '0');
+              const yRaw = parts[2].trim().slice(0, 4);
+              const y = yRaw.length === 2 ? `20${yRaw}` : yRaw;
               dataIso = `${y}-${m}-${d}`;
             }
           }
@@ -5572,6 +5574,53 @@ export default function App() {
       }
 
       return true;
+    }).sort((a, b) => {
+      const parseArchiveTs = (item: PdfArchiveItem): number => {
+        const raw = String(item.data || '').trim();
+        const mIt = raw.match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+        if (mIt) {
+          const dd = parseInt(mIt[1], 10);
+          const mm = parseInt(mIt[2], 10) - 1;
+          const yyyy = mIt[3].length === 2 ? 2000 + parseInt(mIt[3], 10) : parseInt(mIt[3], 10);
+          const hh = mIt[4] ? parseInt(mIt[4], 10) : 0;
+          const mi = mIt[5] ? parseInt(mIt[5], 10) : 0;
+          const ss = mIt[6] ? parseInt(mIt[6], 10) : 0;
+          const ts = new Date(yyyy, mm, dd, hh, mi, ss).getTime();
+          if (Number.isFinite(ts)) return ts;
+        }
+        const mIso = raw.match(/(\d{4})-(\d{2})-(\d{2})(?:[T,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+        if (mIso) {
+          const ts = new Date(
+            parseInt(mIso[1], 10),
+            parseInt(mIso[2], 10) - 1,
+            parseInt(mIso[3], 10),
+            mIso[4] ? parseInt(mIso[4], 10) : 0,
+            mIso[5] ? parseInt(mIso[5], 10) : 0,
+            mIso[6] ? parseInt(mIso[6], 10) : 0
+          ).getTime();
+          if (Number.isFinite(ts)) return ts;
+        }
+        return 0;
+      };
+
+      const extractSeq = (codice?: string): number => {
+        const m = String(codice || '').match(/-(\d{1,6})$/);
+        return m ? parseInt(m[1], 10) : 0;
+      };
+
+      const tsA = parseArchiveTs(a);
+      const tsB = parseArchiveTs(b);
+      if (tsA !== tsB) return tsB - tsA;
+
+      const annoA = Number(a.anno) || 0;
+      const annoB = Number(b.anno) || 0;
+      if (annoA !== annoB) return annoB - annoA;
+
+      const seqA = extractSeq(a.codice);
+      const seqB = extractSeq(b.codice);
+      if (seqA !== seqB) return seqB - seqA;
+
+      return String(b.codice || '').localeCompare(String(a.codice || ''), 'it');
     });
   }, [
     archivioPDF,
