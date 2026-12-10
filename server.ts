@@ -427,6 +427,8 @@ export interface ArchivedService {
   kmFine: number;
   kmTotali: number;
   inAttesaKm: boolean;
+  inAttesaInizio?: boolean;
+  servizioProgrammato?: boolean;
   tempi: OperativeTimes;
   testoCompleto: string;
   dataCreazione: string;
@@ -4986,6 +4988,8 @@ async function startServer() {
                 kmFine: Number(data.kmFine) || 0,
                 kmTotali: Number(data.kmTotali) || 0,
                 inAttesaKm: !!data.inAttesaKm,
+                inAttesaInizio: data.inAttesaInizio !== undefined ? Boolean(data.inAttesaInizio) : undefined,
+                servizioProgrammato: data.servizioProgrammato !== undefined ? Boolean(data.servizioProgrammato) : undefined,
                 tempi: data.tempi || {},
                 testoCompleto: data.testoCompleto || '',
                 dataCreazione: data.dataCreazione || new Date().toISOString(),
@@ -5034,10 +5038,20 @@ async function startServer() {
 
               persistState();
 
+              const isSchedaConclusa = Boolean(
+                !nuovoServizio.inAttesaInizio &&
+                (nuovoServizio.inAttesaKm ||
+                  nuovoServizio.tempi?.rientro ||
+                  Number(nuovoServizio.kmFine || 0) > 0 ||
+                  nuovoServizio.annullata)
+              );
+
               const notif: RadioNotification = {
                 id: generateUniqueNotifId(),
                 orario: formatTimeItaly(),
-                testo: `📁 DATABASE: Servizio ${nuovoServizio.codice} archiviato definitivamente (Anno ${serviceYear}${nuovoServizio.inAttesaKm ? ' - ⚠️ IN ATTESA KM' : ''}).`,
+                testo: nuovoServizio.inAttesaInizio
+                  ? `🟣 ARCHIVIO: Servizio ${nuovoServizio.autonomoVolontario ? 'Autonomo ' : ''}${nuovoServizio.codice} registrato in Archivio Fogli di Viaggio (in attesa avvio/partenza).`
+                  : `📁 DATABASE: Servizio ${nuovoServizio.codice} archiviato definitivamente (Anno ${serviceYear}${nuovoServizio.inAttesaKm ? ' - ⚠️ IN ATTESA KM' : ''}).`,
                 tipo: 'sistema'
               };
               state.notifiche.push(notif);
@@ -5050,11 +5064,8 @@ async function startServer() {
               });
 
               // Il servizio è stato salvato nel database archivio.
-              // NON azzeriamo prematuramente la missione attiva qui: a bordo mezzo è attivo il countdown
-              // di 30 minuti di sola consultazione. La missione verrà azzerata solo al termine naturale del countdown
-              // oppure quando il volontario clicca 'Azzera Countdown' (CLEAR_MISSION) o la Centrale invia una nuova scheda.
-              if (state.activeMission && state.activeMission.codice === nuovoServizio.codice) {
-                // Conserviamo i dati aggiornati per consultazione sincronizzata
+              // Marca completata = true SOLO se il servizio è effettivamente concluso (non quando viene inserito in lilla in attesa di partenza!).
+              if (isSchedaConclusa && state.activeMission && state.activeMission.codice === nuovoServizio.codice) {
                 state.activeMission.completata = true;
                 state.operativeTimes = nuovoServizio.tempi || state.operativeTimes;
                 state.kmInizio = String(nuovoServizio.kmInizio || state.kmInizio);
@@ -6602,6 +6613,8 @@ async function startServer() {
         kmFine: Number(data.kmFine) || 0,
         kmTotali: Number(data.kmTotali) || 0,
         inAttesaKm: !!data.inAttesaKm,
+        inAttesaInizio: data.inAttesaInizio !== undefined ? Boolean(data.inAttesaInizio) : undefined,
+        servizioProgrammato: data.servizioProgrammato !== undefined ? Boolean(data.servizioProgrammato) : undefined,
         tempi: data.tempi || {},
         testoCompleto: data.testoCompleto || '',
         dataCreazione: data.dataCreazione || new Date().toISOString(),
@@ -6632,6 +6645,9 @@ async function startServer() {
         motivoAnnullamento: data.motivoAnnullamento,
         richiedenteAnnullamento: data.richiedenteAnnullamento,
         orarioAnnullamento: data.orarioAnnullamento,
+        autonomoVolontario: data.autonomoVolontario !== undefined ? data.autonomoVolontario : activeFallbackPost?.autonomoVolontario,
+        creatoDaVolontarioNome: data.creatoDaVolontarioNome || activeFallbackPost?.creatoDaVolontarioNome,
+        creatoDaVolontarioId: data.creatoDaVolontarioId || activeFallbackPost?.creatoDaVolontarioId,
         tipologiaServizio: data.tipologiaServizio,
         numeroSegreteriaSoupRt: data.numeroSegreteriaSoupRt,
         allertaMeteo: data.allertaMeteo,

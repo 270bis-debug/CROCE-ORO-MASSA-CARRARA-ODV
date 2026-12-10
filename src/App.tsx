@@ -437,11 +437,15 @@ import {
   DatiNuovoServizioAutonomo,
   MODALE_SERVIZIO_AUTONOMO_APERTA_KEY,
   pulisciBozzaServizioAutonomo,
+  hasBozzaServizioAutonomo,
 } from './components/ModalNuovoServizioAutonomo';
 import { ModalCorsoVolontario } from './components/ModalCorsoVolontario';
 import { IndirizzoAutocompleteInput, KnownAddressWithOrigin } from './components/IndirizzoAutocompleteInput';
 import {
+  clearSessionKeysFromPersistenceVault,
   collectProtectedLocalStorageEntries,
+  markExplicitLoginInPersistenceVault,
+  resolveStoredActiveProfile,
   restoreProtectedLocalStorageEntries,
   saveLocalPersistenceVault,
   startAutoPersistenceVault
@@ -1453,7 +1457,7 @@ export default function App() {
         if (view === 'centrale' || view === 'admin' || pathname.includes('/centrale') || pathname.includes('/admin')) return 'admin';
         if (view === 'volontario' || view === 'bordo' || pathname.includes('/volontario') || pathname.includes('/bordo')) return 'volontario';
       }
-      const salvato = localStorage.getItem('CROCE_ORO_PROFILO_SCELTO');
+      const salvato = resolveStoredActiveProfile();
       if (salvato === 'volontario' || salvato === 'admin') return salvato;
     } catch {}
     return null;
@@ -1472,7 +1476,7 @@ export default function App() {
         if (view === 'centrale' || view === 'admin' || pathname.includes('/centrale') || pathname.includes('/admin')) return 'admin';
         if (view === 'volontario' || view === 'bordo' || pathname.includes('/volontario') || pathname.includes('/bordo')) return 'volontario';
       }
-      const salvato = localStorage.getItem('CROCE_ORO_PROFILO_SCELTO');
+      const salvato = resolveStoredActiveProfile();
       if (salvato === 'admin') return 'admin';
     } catch {}
     return 'volontario';
@@ -1594,7 +1598,7 @@ export default function App() {
       if (isInsideDeviceSimulationFrame() && isStoredAdminOrPresident()) {
         return getSimulatedRoleFromUrl() === 'admin' ? 'centrale' : 'smartphone';
       }
-      const salvato = localStorage.getItem('CROCE_ORO_PROFILO_SCELTO');
+      const salvato = resolveStoredActiveProfile();
       if (salvato === 'volontario') return 'smartphone';
       if (salvato === 'admin') return typeof window !== 'undefined' && window.innerWidth >= 1280 ? 'both' : 'centrale';
     } catch {}
@@ -3408,6 +3412,11 @@ export default function App() {
         }
         return parsed;
       }
+      const pendingAuto = realtime.getPendingAutonomousMission();
+      if (pendingAuto?.mission && pendingAuto.mission.codice !== 'CO-VET-ROSSO-2026-001') {
+        localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(pendingAuto.mission));
+        return pendingAuto.mission;
+      }
     } catch {}
     return null;
   });
@@ -4127,7 +4136,7 @@ export default function App() {
   const [syncArchivioEsito, setSyncArchivioEsito] = useState<string | null>(null);
 
   // Avvia il Vault automatico IndexedDB anti-perdita dati tra futuri aggiornamenti App
-  // e riconcilia in modo non distruttivo i dati locali dopo eventuali upgrade di versione
+  // e mantiene sempre connessa la sessione attiva finché l'utente non clicca esplicitamente "Esci"
   useEffect(() => {
     const stopVault = startAutoPersistenceVault(APP_VERSION);
     const upgraded = (window as any).__CROCE_ORO_VERSION_UPGRADED__;
@@ -4139,7 +4148,38 @@ export default function App() {
         }
       }, 2200);
     }
+
+    const maintainPersistentSession = () => {
+      try {
+        const hasVolSession = Boolean(sessioneTurnoRef.current?.attivo && (sessioneTurnoRef.current?.volontarioId || sessioneTurnoRef.current?.volontarioNome));
+        const hasAdminSession = Boolean(utenteCentraleRef.current);
+        if (hasVolSession || hasAdminSession) {
+          const targetRole: 'volontario' | 'admin' = ruoloRef.current === 'admin' && hasAdminSession ? 'admin' : hasVolSession ? 'volontario' : 'admin';
+          if (localStorage.getItem('CROCE_ORO_PROFILO_SCELTO') !== targetRole) {
+            localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', targetRole);
+          }
+          if (hasVolSession && !localStorage.getItem('CROCE_ORO_SESSIONE_TURNO')) {
+            localStorage.setItem('CROCE_ORO_SESSIONE_TURNO', JSON.stringify(sessioneTurnoRef.current));
+          }
+          if (hasAdminSession && !localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE')) {
+            localStorage.setItem('CROCE_ORO_UTENTE_CENTRALE', JSON.stringify(utenteCentraleRef.current));
+          }
+          void realtime.activatePinCloudSync(false);
+        }
+      } catch {}
+    };
+
+    const onVisibilityResume = () => {
+      if (document.visibilityState === 'visible') {
+        maintainPersistentSession();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityResume);
+    window.addEventListener('online', maintainPersistentSession);
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityResume);
+      window.removeEventListener('online', maintainPersistentSession);
       stopVault();
     };
   }, []);
@@ -5967,8 +6007,16 @@ export default function App() {
       }
       if (s.activeShift && s.activeShift.attivo) {
         setSessioneTurno(prev => {
-          if (!prev.attivo) return s.activeShift;
-          if (prev.volontarioId === s.activeShift.volontarioId) return s.activeShift;
+          // La sessione locale è esclusiva di questo dispositivo: non fare mai auto-login con il turno di un altro volontario
+          if (!prev.attivo) return prev;
+          if (prev.volontarioId && s.activeShift.volontarioId === prev.volontarioId) {
+            const merged = {
+              ...prev,
+              mezzoScelto: prev.mezzoScelto || s.activeShift.mezzoScelto || '',
+            };
+            try { localStorage.setItem('CROCE_ORO_SESSIONE_TURNO', JSON.stringify(merged)); } catch {}
+            return merged;
+          }
           return prev;
         });
       }
@@ -7584,6 +7632,10 @@ export default function App() {
       setSessioneTelefonoServizio(sess);
       setProfiloScelto('volontario');
       setRuolo('volontario');
+      try {
+        localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'volontario');
+      } catch {}
+      void markExplicitLoginInPersistenceVault(APP_VERSION);
       // Verifica subito se c'è già una missione visibile in copia
       if (missioneRef.current && isMissioneVisibileATelefonoServizio(missioneRef.current, telefono)) {
         setCopiaMissioneTelefonoServizio(buildCopiaMissionePerTelefonoServizio(missioneRef.current, tempi));
@@ -7619,6 +7671,10 @@ export default function App() {
     setSessioneTelefonoServizio(null);
     setCopiaMissioneTelefonoServizio(null);
     setProfiloScelto(null);
+    try {
+      localStorage.removeItem('CROCE_ORO_PROFILO_SCELTO');
+    } catch {}
+    void clearSessionKeysFromPersistenceVault(APP_VERSION);
   }, [gpsTelefonoServizio]);
 
   // Effetto ciclo vita Telefono di Servizio: GPS continuo sempre attivo + Wake Lock + listener Firestore copia servizi
@@ -7693,14 +7749,12 @@ export default function App() {
     };
     document.addEventListener('visibilitychange', onVisChange);
 
-    // Ascolto snapshot Firestore del singolo Telefono di Servizio (copia missione + stato attivo)
+    // Ascolto snapshot Firestore del singolo Telefono di Servizio (copia missione)
+    // Non effettua MAI logout automatico: il dispositivo resta connesso finché non viene cliccato Esci/Scollega.
     const unsubSnap = realtime.on('SERVICE_PHONE_DEVICE_SNAPSHOT', (snap: any) => {
       if (!snap || snap.phoneId !== sess.telefonoId) return;
       if (snap.active === false) {
-        salvaSessioneTelefonoServizio(null);
-        setSessioneTelefonoServizio(null);
         setCopiaMissioneTelefonoServizio(null);
-        setProfiloScelto(null);
         return;
       }
       const nextCopy = snap.activeMissionCopy && typeof snap.activeMissionCopy === 'object' ? snap.activeMissionCopy : null;
@@ -9084,6 +9138,11 @@ export default function App() {
       orarioInizio: orarioInizioTurno
     };
     aggiornaSessioneTurno(nuovaSessione);
+    setProfiloScelto('volontario');
+    setRuolo('volontario');
+    try {
+      localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'volontario');
+    } catch {}
     setInvitoAvvioDismissedVolKey(null);
     invitoAutoTriggeredRef.current = volontario.id;
     if (utenteCentrale && utenteCentrale.id !== volontario.id) {
@@ -9092,6 +9151,7 @@ export default function App() {
         localStorage.removeItem('CROCE_ORO_UTENTE_CENTRALE');
       } catch {}
     }
+    void markExplicitLoginInPersistenceVault(APP_VERSION);
     // Riporta sempre sul canale radio Generale al cambio account per evitare isolamento su gruppi non autorizzati
     setSelectedRadioChannelId('general');
     const nowTs = now.getTime();
@@ -9138,6 +9198,34 @@ export default function App() {
         : v
     );
     aggiornaVolontari(aggiornati);
+
+    // Ripristino automatico di sicurezza: se il volontario aveva avviato un Servizio Autonomo su questo dispositivo
+    // prima di un ricaricamento/disconnessione, ripristinalo subito se non risulta già concluso o eliminato.
+    if (!missioneRef.current) {
+      const pendingAuto = realtime.getPendingAutonomousMission();
+      const isMineOrUnscoped = Boolean(
+        pendingAuto?.mission &&
+        (!pendingAuto.mission.creatoDaVolontarioId || pendingAuto.mission.creatoDaVolontarioId === volontario.id)
+      );
+      const isGiaConcluso = Boolean(
+        pendingAuto?.codice &&
+        archivioPDFRef.current.some((x) => x.codice === pendingAuto.codice && isServizioArchiviatoDefinitivo(x))
+      );
+      if (isMineOrUnscoped && pendingAuto?.mission && !isGiaConcluso) {
+        missioneRef.current = pendingAuto.mission;
+        setMissione(pendingAuto.mission);
+        setLetturaConfermata(true);
+        if (pendingAuto.kmInizio) setKmInizio(pendingAuto.kmInizio);
+        if (pendingAuto.mission.mezzoAssegnato) {
+          aggiornaSessioneTurno({ ...nuovaSessione, mezzoScelto: pendingAuto.mission.mezzoAssegnato });
+        }
+        try {
+          localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(pendingAuto.mission));
+          localStorage.setItem('CROCE_ORO_LETTURA_CONFERMATA', 'true');
+        } catch {}
+        realtime.retryPendingAutonomousMissionSync(true);
+      }
+    }
 
     // Se esiste una missione attiva indirizzata a specifici volontari e questo volontario è tra i destinatari:
     // Al primo accesso di uno dei volontari selezionati, il servizio (con il mezzo assegnato dalla Centrale) viene associato a lui
@@ -10962,22 +11050,33 @@ export default function App() {
     const now = new Date();
     const dataEOraCompleta = `${formatDateItaly(now)}, ${formatTimeItaly(now)}`;
 
-    // La firma sui fogli di servizio appartiene al Capo Servizio designato sul turno (badge ⭐ Capo Servizio)
-    const capoServizioNomeEffettivo =
-      missione.convalidaCapoServizio?.capoServizioNome ||
-      capoServizioAttivo?.nome ||
-      missione.capoServizioNome ||
-      sessioneTurno.volontarioNome ||
-      'Volontario Bordo Mezzo';
-    const capoServizioIdEffettivo =
-      missione.convalidaCapoServizio?.capoServizioId ||
-      capoServizioAttivo?.id ||
-      missione.capoServizioId ||
-      sessioneTurno.volontarioId;
-    const firmaCapoServizioEffettiva =
-      missione.convalidaCapoServizio?.firmaCapoServizio ||
-      getFirmaVolontario(capoServizioNomeEffettivo) ||
-      getFirmaVolontario(sessioneTurno.volontarioNome);
+    // La firma sui fogli di servizio appartiene al Capo Servizio designato sul turno (badge ⭐ Capo Servizio),
+    // oppure direttamente al volontario/dipendente che ha effettuato e chiuso un Servizio Autonomo.
+    const isAutonomoSenzaConvalida = Boolean(missione.autonomoVolontario && !missione.convalidaCapoServizio?.convalidato);
+    const capoServizioNomeEffettivo = isAutonomoSenzaConvalida
+      ? (sessioneTurno.volontarioNome || missione.creatoDaVolontarioNome || 'Volontario / Dipendente')
+      : (
+        missione.convalidaCapoServizio?.capoServizioNome ||
+        capoServizioAttivo?.nome ||
+        missione.capoServizioNome ||
+        sessioneTurno.volontarioNome ||
+        'Volontario Bordo Mezzo'
+      );
+    const capoServizioIdEffettivo = isAutonomoSenzaConvalida
+      ? (sessioneTurno.volontarioId || missione.creatoDaVolontarioId)
+      : (
+        missione.convalidaCapoServizio?.capoServizioId ||
+        capoServizioAttivo?.id ||
+        missione.capoServizioId ||
+        sessioneTurno.volontarioId
+      );
+    const firmaCapoServizioEffettiva = isAutonomoSenzaConvalida
+      ? (getFirmaVolontario(capoServizioNomeEffettivo) || getFirmaVolontario(missione.creatoDaVolontarioNome))
+      : (
+        missione.convalidaCapoServizio?.firmaCapoServizio ||
+        getFirmaVolontario(capoServizioNomeEffettivo) ||
+        getFirmaVolontario(sessioneTurno.volontarioNome)
+      );
 
     const nuovoArchivio: PdfArchiveItem = {
       id: `DOC-${missione.codice}`,
@@ -10993,6 +11092,9 @@ export default function App() {
       kmFine: kmMancanti ? 0 : fin,
       kmTotali: kmMancanti ? 0 : tot,
       inAttesaKm: kmMancanti,
+      autonomoVolontario: missione.autonomoVolontario,
+      creatoDaVolontarioNome: missione.creatoDaVolontarioNome,
+      creatoDaVolontarioId: missione.creatoDaVolontarioId,
       tempi: currentTempi,
       testoCompleto: docPDF,
       indirizzoIntervento: missione.indirizzo,
@@ -11167,8 +11269,10 @@ export default function App() {
   };
 
   // Convalida obbligatoria del foglio di servizio da parte del Capo Servizio prima della chiusura
+  // (NON richiesta per i Servizi Autonomi: il volontario o dipendente chiude sempre in autonomia orari e KM finali)
   const verificaConvalidaCapoServizioPerChiusura = (): boolean => {
     if (!missione) return false;
+    if (missione.autonomoVolontario) return true;
     if (missione.convalidaCapoServizio?.convalidato) return true;
     const nomeCs = capoServizioAttivo?.nome
       ? ` (${capoServizioAttivo.nome})`
@@ -13064,6 +13168,7 @@ export default function App() {
         localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
         localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
       } catch {}
+      void markExplicitLoginInPersistenceVault(APP_VERSION);
       aggiungiNotifica("ACCESSO: Centrale Operativa sbloccata con credenziali di Amministrazione.", "centrale");
       fetch(`${realtime.getApiBaseUrl()}/api/sync`)
         .then(r => r.json())
@@ -13139,6 +13244,7 @@ export default function App() {
           localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
           localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
         } catch {}
+        void markExplicitLoginInPersistenceVault(APP_VERSION);
         aggiungiNotifica(
           isPres
             ? `ACCESSO: Centrale Operativa sbloccata dal Presidente ${op.nome} ${op.cognome} (Pieni Privilegi di Amministrazione).`
@@ -13228,6 +13334,7 @@ export default function App() {
         localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
         localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
       } catch {}
+      void markExplicitLoginInPersistenceVault(APP_VERSION);
       aggiungiNotifica(
         `🔐 ACCESSO PASSKEY: ${vol.nome} ${vol.cognome} ha sbloccato la Centrale / Portale con Impronta / Face ID.`,
         'centrale'
@@ -13365,6 +13472,7 @@ export default function App() {
       localStorage.removeItem('CROCE_ORO_PROFILO_SCELTO');
       localStorage.removeItem('CROCE_ORO_UTENTE_CENTRALE');
     } catch {}
+    void clearSessionKeysFromPersistenceVault(APP_VERSION);
     realtime.deactivatePinCloudSync();
     if (!silenzioso) {
       aggiungiNotifica("DISCONNESSIONE: Ritorno alla schermata di selezione profilo iniziale.", "sistema");
@@ -13499,6 +13607,7 @@ export default function App() {
             localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
             localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
           } catch {}
+          void markExplicitLoginInPersistenceVault(APP_VERSION);
           aggiungiNotifica(
             `ACCESSO AVANZATO DIRETTO: ${volontarioLoggatoCorrente.nome} ${volontarioLoggatoCorrente.cognome} abilitato senza rieffettuare il login.`,
             'centrale'
@@ -13551,6 +13660,7 @@ export default function App() {
           localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
           localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
         } catch {}
+        void markExplicitLoginInPersistenceVault(APP_VERSION);
         aggiungiNotifica("Ritorno diretto ad Accesso Avanzato (Database e Sottosezioni Abilitate).", "centrale");
         return;
       }
@@ -13563,6 +13673,7 @@ export default function App() {
       try {
         localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'volontario');
       } catch {}
+      void markExplicitLoginInPersistenceVault(APP_VERSION);
       aggiungiNotifica("Passato ad Accesso Volontario (Terminale Bordo Mezzo).", "mezzo");
     }
   };
@@ -13585,6 +13696,7 @@ export default function App() {
       try {
         localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
       } catch {}
+      void markExplicitLoginInPersistenceVault(APP_VERSION);
       setModalAdminPass(false);
       setAdminPassInput('');
       setPassError(false);
@@ -13646,6 +13758,7 @@ export default function App() {
           localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
           localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
         } catch {}
+        void markExplicitLoginInPersistenceVault(APP_VERSION);
         setRuolo('admin');
         setProfiloScelto('admin');
         setAdminSection('dashboard');
@@ -14308,7 +14421,8 @@ export default function App() {
   // Avvio autonomo di un Servizio d'Istituto o di Protezione Civile da parte del Volontario
   const handleAvviaServizioAutonomo = (dati: DatiNuovoServizioAutonomo) => {
     try {
-      const mezzoEffettivo = (dati.mezzo || sessioneTurno.mezzoScelto || '').trim();
+      const sessCorr = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current : sessioneTurno;
+      const mezzoEffettivo = (dati.mezzo || sessCorr.mezzoScelto || '').trim();
       if (!mezzoEffettivo) {
         aggiungiNotifica('⚠️ Seleziona un mezzo prima di avviare il servizio autonomo!', 'allarme');
         return;
@@ -14323,10 +14437,12 @@ export default function App() {
 
       const orarioChiamata = itNow.timeShortIt;
 
-      const volNome = sessioneTurno.attivo && sessioneTurno.volontarioNome
-        ? sessioneTurno.volontarioNome
-        : (volontari.find(v => v.id === sessioneTurno.volontarioId)?.nome || 'Volontario');
-      const volId = sessioneTurno.volontarioId;
+      const volId = sessCorr.volontarioId;
+      const volObj = volId ? volontariRef.current.find(v => v.id === volId) : undefined;
+      const volNome = sessCorr.attivo && sessCorr.volontarioNome
+        ? sessCorr.volontarioNome
+        : (volObj ? `${volObj.nome} ${volObj.cognome || ''}`.trim() : 'Volontario');
+      const volTelefono = volObj?.telefono || '333 1234567';
 
       const prevKmFine = getUltimiKmMezzo(mezzoEffettivo);
       const kmPrecomp = dati.kmInizio?.trim() || (prevKmFine !== null ? String(prevKmFine) : '');
@@ -14340,7 +14456,7 @@ export default function App() {
         urgenza: dati.urgenza,
         orarioChiamata,
         chiamante: `Volontario a Bordo (${volNome})`,
-        telefono: sessioneTurno.attivo ? (volontari.find(v => v.id === sessioneTurno.volontarioId)?.telefono || '333 1234567') : '333 1234567',
+        telefono: volTelefono,
         indirizzo: dati.luogo || 'Sede Croce Oro Massa Carrara',
         destinazione: dati.destinazione?.trim() || undefined,
         codiceRientro: dati.codiceRientro?.trim() || 'B = Codice Bianco',
@@ -14362,11 +14478,49 @@ export default function App() {
 
       (nuovaMissione as any).kmInizio = kmPrecomp;
 
+      // Inserimento IMMEDIATO nell'Archivio Fogli di Viaggio & Database Servizi evidenziato in LILLA (inAttesaInizio: true)
+      // finché il volontario non clicca "1. PARTENZA DA SEDE" (o finché non viene dichiarato accettato in Centrale),
+      // garantendo coerenza con i servizi di Centrale e protezione anti-perdita sul cloud.
+      const schedaAutonomaArchivio: PdfArchiveItem = {
+        id: `DOC-${codiceGen}`,
+        codice: codiceGen,
+        anno: currentYear,
+        mezzo: mezzoEffettivo,
+        data: `${formatDateItaly()}, ${orarioChiamata}`,
+        kmInizio: parseFloat(kmPrecomp) || 0,
+        kmFine: 0,
+        kmTotali: 0,
+        inAttesaKm: false,
+        inAttesaInizio: true,
+        autonomoVolontario: true,
+        creatoDaVolontarioNome: volNome,
+        creatoDaVolontarioId: volId,
+        tempi: {},
+        testoCompleto: `SERVIZIO AUTONOMO BORDO MEZZO (${codiceGen}) - IN ATTESA PARTENZA DA SEDE\nAmbito: ${dati.ambito}\nTipologia: ${dati.tipologiaServizio}\nIndirizzo: ${nuovaMissione.indirizzo}\nDestinazione: ${nuovaMissione.destinazione || 'Da definire'}\nVolontario: ${volNome} (${volTelefono})\nNote: ${nuovaMissione.noteCritiche}`,
+        indirizzoIntervento: nuovaMissione.indirizzo,
+        destinazione: nuovaMissione.destinazione,
+        chiamante: nuovaMissione.chiamante,
+        telefono: volTelefono,
+        urgenza: dati.urgenza,
+        ambito: dati.ambito,
+        sottoAmbitoVet: dati.tipologiaServizio,
+        tipologiaServizio: dati.tipologiaServizio,
+        noteCritiche: nuovaMissione.noteCritiche,
+        volontarioNome: volNome,
+        volontarioId: volId,
+        volontarioTelefono: volTelefono,
+        qualificaTurno: sessCorr.qualificaTurno,
+        operatoreMittenteNome: `Volontario (${volNome})`,
+        numeroSegreteriaSoupRt: soupRtPulito,
+        allertaMeteo: allertaMeteoEffettiva,
+      };
+
       // Salvataggio sincrono immediato in localStorage prima dell'invio di rete (resiste a standby istantaneo)
       try {
         localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(nuovaMissione));
         localStorage.setItem('CROCE_ORO_LETTURA_CONFERMATA', 'true');
-        localStorage.setItem('CROCE_ORO_TEMPI', JSON.stringify({}));
+        localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
+        localStorage.removeItem('CROCE_ORO_TEMPI');
         if (kmPrecomp) {
           localStorage.setItem('CROCE_ORO_KM_INIZIO', kmPrecomp);
         } else {
@@ -14386,6 +14540,12 @@ export default function App() {
       setKmInizio(kmPrecomp);
       setKmFine('');
 
+      setArchivioPDF((prev) => [
+        schedaAutonomaArchivio,
+        ...prev.filter((x) => x.codice !== schedaAutonomaArchivio.codice),
+      ]);
+      realtime.archiveService(schedaAutonomaArchivio);
+
       // Associa il mezzo scelto dal volontario durante il servizio autonomo
       if (sessioneTurnoRef.current.attivo) {
         const sessioneConMezzo: SessioneTurno = {
@@ -14402,12 +14562,12 @@ export default function App() {
         aggiornaVolontari(aggiornatiVol);
       }
 
-      // Notifica alla centrale e broadcast via WebSocket
+      // Notifica alla centrale e broadcast via WebSocket / Cloud (con copia scheda lilla per Archivio)
       lastLocalDispatchAtRef.current = Date.now();
-      realtime.dispatchMission(nuovaMissione, true);
+      realtime.dispatchMission(nuovaMissione, true, schedaAutonomaArchivio);
 
       // Feedback vocale/sonoro e notifica locale per il volontario
-      aggiungiNotifica(`✅ SERVIZIO AUTONOMO AVVIATO: ${dati.ambito} (${codiceGen}) con mezzo ${mezzoEffettivo}. La Centrale Operativa è stata allertata che il mezzo si sta spostando!`, 'mezzo');
+      aggiungiNotifica(`✅ SERVIZIO AUTONOMO AVVIATO: ${dati.ambito} (${codiceGen}) con mezzo ${mezzoEffettivo}. Inserito in Archivio Fogli di Viaggio (in lilla) e segnalato alla Centrale!`, 'mezzo');
       playRadioChime();
 
       const dettagliPc = isServizioProtezioneCivile
@@ -14470,7 +14630,8 @@ export default function App() {
     // Validazione preventiva per FINE MISSIONE PRIMA di registrare e bloccare l'orario!
     if (tipo === 'fineMissione') {
       if (!missione.annullata) {
-        if (!tempi.arrivoDestinazione) {
+        const puoSaltareDestinazioneAutonomo = Boolean(missione.autonomoVolontario && !missione.destinazione && tempi.sulPosto);
+        if (!tempi.arrivoDestinazione && !puoSaltareDestinazioneAutonomo) {
           aggiungiNotifica("⚠️ ATTENZIONE: Devi prima registrare l'Arrivo a Destinazione / Clinica (tasto 4) prima di cliccare su Fine Missione!", "allarme");
           return;
         }
@@ -14575,8 +14736,9 @@ export default function App() {
       }
       return;
     } else if (tipo === 'rientro') {
-      // L'orario di rientro è ora registrato e bloccato (verde) per tutti; per chiudere serve convalida Capo Servizio + KM
-      if (!missione.convalidaCapoServizio?.convalidato) {
+      // L'orario di rientro è ora registrato e bloccato (verde) per tutti;
+      // per i servizi ordinari serve convalida Capo Servizio + KM, mentre per i Servizi Autonomi il volontario/dipendente chiude subito in autonomia!
+      if (!missione.autonomoVolontario && !missione.convalidaCapoServizio?.convalidato) {
         aggiungiNotifica(
           `🔒 Orario Rientro in Sede registrato alle ore ${timeStr}. Ora è obbligatoria la convalida del Capo Servizio${capoServizioAttivo?.nome ? ` (${capoServizioAttivo.nome})` : ''} prima di chiudere il foglio!`,
           'allarme'
@@ -14992,7 +15154,7 @@ export default function App() {
 
   const handleKmInizioBlur = (val: string) => {
     if (!val.trim()) return;
-    if (!isUtenteCapoServizio && missione?.campiCompilatiDa?.kmInizio) {
+    if (!missione?.autonomoVolontario && !isUtenteCapoServizio && missione?.campiCompilatiDa?.kmInizio) {
       aggiungiNotifica(`🔒 KM Inizio già compilato: solo il Capo Servizio può modificarlo.`, 'allarme');
       return;
     }
@@ -15015,7 +15177,7 @@ export default function App() {
 
   const handleKmFineBlur = (val: string) => {
     if (!val.trim()) return;
-    if (!isUtenteCapoServizio && missione?.campiCompilatiDa?.kmFine) {
+    if (!missione?.autonomoVolontario && !isUtenteCapoServizio && missione?.campiCompilatiDa?.kmFine) {
       aggiungiNotifica(`🔒 KM Fine già compilato: solo il Capo Servizio può modificarlo.`, 'allarme');
       return;
     }
@@ -15041,7 +15203,7 @@ export default function App() {
   const handleManovreNoteBlur = (val: string) => {
     if (!missione) return;
     if (!val.trim()) return;
-    if (!isUtenteCapoServizio && missione.campiCompilatiDa?.manovre) {
+    if (!missione.autonomoVolontario && !isUtenteCapoServizio && missione.campiCompilatiDa?.manovre) {
       return;
     }
     const campiPatch = {
@@ -15264,8 +15426,16 @@ KM TOTALI: ${kmTot} KM`;
         if (s.activeShift && s.activeShift.attivo) {
           lastAnnouncedShiftKeyRef.current = `1::${s.activeShift.volontarioId || ''}::${s.activeShift.volontarioNome || ''}::${s.activeShift.orarioInizio || ''}::${s.activeShift.mezzoScelto || ''}`;
           setSessioneTurno(prev => {
-            if (!prev.attivo) return s.activeShift;
-            if (prev.volontarioId === s.activeShift.volontarioId) return s.activeShift;
+            // La sessione locale è esclusiva di questo dispositivo: mai sovrascrivere un terminale non loggato o sloggare un altro account
+            if (!prev.attivo) return prev;
+            if (prev.volontarioId && s.activeShift.volontarioId === prev.volontarioId) {
+              const merged = {
+                ...prev,
+                mezzoScelto: prev.mezzoScelto || s.activeShift.mezzoScelto || '',
+              };
+              try { localStorage.setItem('CROCE_ORO_SESSIONE_TURNO', JSON.stringify(merged)); } catch {}
+              return merged;
+            }
             return prev;
           });
         }
@@ -16002,13 +16172,11 @@ KM TOTALI: ${kmTot} KM`;
           const cleanTel = normalizzaListaTelefoniServizio(payload.telefoni);
           setTelefoniServizio(cleanTel);
           salvaTelefoniServizio(cleanTel, payload.updatedAt, { dispatchEvent: false });
-          if (sessioneTelefonoServizioRef.current?.attivo) {
+          if (sessioneTelefonoServizioRef.current?.attivo && cleanTel.length > 0) {
             const found = cleanTel.find((t) => t.id === sessioneTelefonoServizioRef.current?.telefonoId);
-            if (!found || !found.attivo) {
-              salvaSessioneTelefonoServizio(null);
-              setSessioneTelefonoServizio(null);
+            if (found && !found.attivo) {
+              // Non esegue mai logout automatico: azzera solo la copia missione visibile ma resta connesso finché non si clicca Esci
               setCopiaMissioneTelefonoServizio(null);
-              setProfiloScelto(null);
             }
           }
         }
@@ -16861,15 +17029,19 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('SHIFT_UPDATED', (payload: any) => {
         setSessioneTurno(prev => {
           if (!payload.shift) return prev;
-          // Se il turno si disattiva per un altro volontario, non disattivare la sessione attiva su questo terminale
-          if (!payload.shift.attivo && prev.attivo && payload.shift.volontarioId && payload.shift.volontarioId !== prev.volontarioId) {
+          // REGOLA ANTI AUTO-LOGOUT: la sessione locale sul dispositivo del volontario NON deve MAI essere
+          // disattivata da un evento SHIFT_UPDATED remoto (es. activeShift globale vuoto, logout su un altro device o sync stantio),
+          // né un dispositivo non loggato deve ereditare il login di un altro volontario.
+          if (!prev.attivo) return prev;
+          if (!payload.shift.attivo) return prev;
+          if (!payload.shift.volontarioId || payload.shift.volontarioId !== prev.volontarioId) {
             return prev;
           }
-          // Se un altro volontario entra su un altro mezzo, non sovrascrivere la sessione attiva di questo terminale
-          if (payload.shift.attivo && prev.attivo && payload.shift.volontarioId && payload.shift.volontarioId !== prev.volontarioId) {
-            return prev;
-          }
-          return payload.shift;
+          const nextMezzo = payload.shift.mezzoScelto || prev.mezzoScelto || '';
+          if (nextMezzo === (prev.mezzoScelto || '')) return prev;
+          const merged = { ...prev, mezzoScelto: nextMezzo };
+          try { localStorage.setItem('CROCE_ORO_SESSIONE_TURNO', JSON.stringify(merged)); } catch {}
+          return merged;
         });
         if (payload.loggedSessions && typeof payload.loggedSessions === 'object') {
           setLoggedSessions(prev => mergeLoggedSessionsSafe(prev, payload.loggedSessions));
@@ -17442,7 +17614,7 @@ KM TOTALI: ${kmTot} KM`;
         }
 
         const isCentrale = ruoloRef.current === 'admin' || layoutViewRef.current === 'both' || layoutViewRef.current === 'centrale';
-        if (isCentrale && payload.servizio) {
+        if (isCentrale && payload.servizio && !payload.servizio.inAttesaInizio) {
           const serv = payload.servizio;
           setNotificaCentraleEventoAttiva({
             id: `archiviazione-${Date.now()}`,
@@ -23076,7 +23248,9 @@ KM TOTALI: ${kmTot} KM`;
                                     INVIATO SU NUOVO OBIETTIVO (SENZA RIENTRO IN SEDE)
                                   </div>
                                   <p className="text-[10.5px] text-slate-700 leading-tight">
-                                    Non devi inserire l'orario di rientro in sede né di chiusura. Inserisci i KM e fai convalidare dal Capo Servizio per completare questo servizio:
+                                    {missioneVisualizzata?.autonomoVolontario
+                                      ? "Non devi inserire l'orario di rientro in sede né di chiusura. Inserisci i KM per completare in autonomia questo servizio:"
+                                      : "Non devi inserire l'orario di rientro in sede né di chiusura. Inserisci i KM e fai convalidare dal Capo Servizio per completare questo servizio:"}
                                   </p>
                                 </div>
                               </div>
@@ -23086,7 +23260,7 @@ KM TOTALI: ${kmTot} KM`;
                                   <label className="block text-[10px] font-bold text-slate-700 uppercase mb-0.5">KM Inizio *</label>
                                   <input
                                     type="number"
-                                    disabled={!isUtenteCapoServizio && Boolean(missioneVisualizzata?.campiCompilatiDa?.kmInizio && kmInizio)}
+                                    disabled={!missioneVisualizzata?.autonomoVolontario && !isUtenteCapoServizio && Boolean(missioneVisualizzata?.campiCompilatiDa?.kmInizio && kmInizio)}
                                     value={kmInizio}
                                     onChange={(e) => setKmInizio(e.target.value)}
                                     onBlur={(e) => handleKmInizioBlur(e.target.value)}
@@ -23098,7 +23272,7 @@ KM TOTALI: ${kmTot} KM`;
                                   <label className="block text-[10px] font-bold text-slate-700 uppercase mb-0.5">KM Fine *</label>
                                   <input
                                     type="number"
-                                    disabled={!isUtenteCapoServizio && Boolean(missioneVisualizzata?.campiCompilatiDa?.kmFine && kmFine)}
+                                    disabled={!missioneVisualizzata?.autonomoVolontario && !isUtenteCapoServizio && Boolean(missioneVisualizzata?.campiCompilatiDa?.kmFine && kmFine)}
                                     value={kmFine}
                                     onChange={(e) => setKmFine(e.target.value)}
                                     onBlur={(e) => handleKmFineBlur(e.target.value)}
@@ -23221,8 +23395,8 @@ KM TOTALI: ${kmTot} KM`;
                             </div>
                             {(() => {
                               const campiMap = missioneVisualizzata?.campiCompilatiDa || {};
-                              const kmIniLock = Boolean(!isUtenteCapoServizio && campiMap.kmInizio && kmInizioVisualizzato);
-                              const kmFinLock = Boolean(!isUtenteCapoServizio && campiMap.kmFine && kmFineVisualizzato);
+                              const kmIniLock = Boolean(!missioneVisualizzata?.autonomoVolontario && !isUtenteCapoServizio && campiMap.kmInizio && kmInizioVisualizzato);
+                              const kmFinLock = Boolean(!missioneVisualizzata?.autonomoVolontario && !isUtenteCapoServizio && campiMap.kmFine && kmFineVisualizzato);
                               return (
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
@@ -23295,7 +23469,7 @@ KM TOTALI: ${kmTot} KM`;
                             {/* CAMPO MANOVRE EFFETTUATE/PATOLOGIE O NOTE NON-VET (Sincronizzato Live su tutti i device dell'equipaggio) */}
                             {(() => {
                               const manovreCompilatore = missioneVisualizzata?.campiCompilatiDa?.manovre;
-                              const isManovreLocked = Boolean(!isUtenteCapoServizio && manovreCompilatore && manovreVisualizzate.trim());
+                              const isManovreLocked = Boolean(!missioneVisualizzata?.autonomoVolontario && !isUtenteCapoServizio && manovreCompilatore && manovreVisualizzate.trim());
                               return isServizioIstitutoOProtezioneCivile ? (
                                 <div className="mt-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-300 shadow-sm space-y-1.5 text-left">
                                   <div className="flex items-center justify-between gap-1 flex-wrap">
@@ -23387,58 +23561,75 @@ KM TOTALI: ${kmTot} KM`;
                               );
                             })()}
 
-                            {/* CONVALIDA OBBLIGATORIA CAPO SERVIZIO (prima della chiusura del foglio di servizio) */}
+                            {/* CONVALIDA CAPO SERVIZIO: obbligatoria sui servizi ordinari, NON richiesta per i Servizi Autonomi */}
                             {!isSchedaBloccata && (
-                              <div
-                                className={`mt-2.5 p-2.5 rounded-xl border-2 text-left space-y-1.5 ${
-                                  missioneVisualizzata?.convalidaCapoServizio?.convalidato
-                                    ? 'bg-emerald-50 border-emerald-500 text-emerald-950'
-                                    : 'bg-amber-50 border-amber-400 text-amber-950'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-2 flex-wrap">
-                                  <span className="text-[11px] font-black uppercase flex items-center gap-1.5">
-                                    <Award className="w-4 h-4 text-amber-600 shrink-0" />
-                                    <span>Convalida Capo Servizio (Obbligatoria)</span>
-                                  </span>
-                                  <span
-                                    className={`text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full ${
-                                      missioneVisualizzata?.convalidaCapoServizio?.convalidato
-                                        ? 'bg-emerald-600 text-white'
-                                        : 'bg-amber-500 text-slate-950'
-                                    }`}
-                                  >
-                                    {missioneVisualizzata?.convalidaCapoServizio?.convalidato ? '✓ Convalidato' : 'In Attesa'}
-                                  </span>
+                              missioneVisualizzata?.autonomoVolontario && !missioneVisualizzata?.convalidaCapoServizio?.convalidato ? (
+                                <div className="mt-2.5 p-2.5 rounded-xl border-2 text-left space-y-1 bg-emerald-50 border-emerald-400 text-emerald-950">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="text-[11px] font-black uppercase flex items-center gap-1.5">
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                      <span>Servizio Autonomo — Chiusura Libera</span>
+                                    </span>
+                                    <span className="text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                                      Autonomo
+                                    </span>
+                                  </div>
+                                  <p className="text-[10.5px] leading-snug text-emerald-900">
+                                    Nessuna convalida di un responsabile richiesta: il volontario o dipendente può inserire orari finali e KM finali e chiudere direttamente il foglio di servizio.
+                                  </p>
                                 </div>
+                              ) : (
+                                <div
+                                  className={`mt-2.5 p-2.5 rounded-xl border-2 text-left space-y-1.5 ${
+                                    missioneVisualizzata?.convalidaCapoServizio?.convalidato
+                                      ? 'bg-emerald-50 border-emerald-500 text-emerald-950'
+                                      : 'bg-amber-50 border-amber-400 text-amber-950'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="text-[11px] font-black uppercase flex items-center gap-1.5">
+                                      <Award className="w-4 h-4 text-amber-600 shrink-0" />
+                                      <span>Convalida Capo Servizio (Obbligatoria)</span>
+                                    </span>
+                                    <span
+                                      className={`text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full ${
+                                        missioneVisualizzata?.convalidaCapoServizio?.convalidato
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-amber-500 text-slate-950'
+                                      }`}
+                                    >
+                                      {missioneVisualizzata?.convalidaCapoServizio?.convalidato ? '✓ Convalidato' : 'In Attesa'}
+                                    </span>
+                                  </div>
 
-                                <div className="text-[10.5px] leading-snug">
-                                  {missioneVisualizzata?.convalidaCapoServizio?.convalidato ? (
-                                    <p className="font-semibold text-emerald-900">
-                                      ✅ Convalidato dal Capo Servizio <strong>{missioneVisualizzata.convalidaCapoServizio.capoServizioNome}</strong> alle ore <strong>{missioneVisualizzata.convalidaCapoServizio.convalidatoAlle}</strong>. La sua firma verrà apposta automaticamente sul foglio di servizio PDF.
-                                    </p>
-                                  ) : capoServizioAttivo ? (
-                                    <p className="text-amber-900">
-                                      ⭐ Capo Servizio designato: <strong>{capoServizioAttivo.nome}</strong>. Ogni volontario di turno può compilare il foglio, ma la chiusura richiede la convalida obbligatoria del Capo Servizio (che apporrà la propria firma sul documento).
-                                    </p>
-                                  ) : (
-                                    <p className="text-red-800 font-semibold">
-                                      ⚠️ Nessun Capo Servizio assegnato sul turno nel Calendario Turni. Assegna il badge ⭐ Capo Servizio nel Calendario Turni per poter convalidare e chiudere il foglio di servizio.
-                                    </p>
+                                  <div className="text-[10.5px] leading-snug">
+                                    {missioneVisualizzata?.convalidaCapoServizio?.convalidato ? (
+                                      <p className="font-semibold text-emerald-900">
+                                        ✅ Convalidato dal Capo Servizio <strong>{missioneVisualizzata.convalidaCapoServizio.capoServizioNome}</strong> alle ore <strong>{missioneVisualizzata.convalidaCapoServizio.convalidatoAlle}</strong>. La sua firma verrà apposta automaticamente sul foglio di servizio PDF.
+                                      </p>
+                                    ) : capoServizioAttivo ? (
+                                      <p className="text-amber-900">
+                                        ⭐ Capo Servizio designato: <strong>{capoServizioAttivo.nome}</strong>. Ogni volontario di turno può compilare il foglio, ma la chiusura richiede la convalida obbligatoria del Capo Servizio (che apporrà la propria firma sul documento).
+                                      </p>
+                                    ) : (
+                                      <p className="text-red-800 font-semibold">
+                                        ⚠️ Nessun Capo Servizio assegnato sul turno nel Calendario Turni. Assegna il badge ⭐ Capo Servizio nel Calendario Turni per poter convalidare e chiudere il foglio di servizio.
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  {!missioneVisualizzata?.convalidaCapoServizio?.convalidato && isUtenteCapoServizio && (
+                                    <button
+                                      type="button"
+                                      onClick={handleConvalidaCapoServizio}
+                                      className="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs uppercase shadow-md flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                                    >
+                                      <Award className="w-4 h-4 shrink-0" />
+                                      <span>⭐ Convalida Foglio come Capo Servizio</span>
+                                    </button>
                                   )}
                                 </div>
-
-                                {!missioneVisualizzata?.convalidaCapoServizio?.convalidato && isUtenteCapoServizio && (
-                                  <button
-                                    type="button"
-                                    onClick={handleConvalidaCapoServizio}
-                                    className="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs uppercase shadow-md flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
-                                  >
-                                    <Award className="w-4 h-4 shrink-0" />
-                                    <span>⭐ Convalida Foglio come Capo Servizio</span>
-                                  </button>
-                                )}
-                              </div>
+                              )
                             )}
 
                             {/* Stato Bloccato di Sola Consultazione oppure Concludi Servizio */}
@@ -23449,42 +23640,51 @@ KM TOTALI: ${kmTot} KM`;
                                   <span>Servizio Concluso & Archiviato</span>
                                 </div>
                                 <p className="text-[11px] text-slate-700 font-medium">
-                                  Tutti i campi sono stati compilati e convalidati dal Capo Servizio. I dati restano visibili ma bloccati (non modificabili).
+                                  {missioneVisualizzata?.autonomoVolontario && !missioneVisualizzata?.convalidaCapoServizio?.convalidato
+                                    ? 'Tutti i campi del servizio autonomo sono stati compilati e archiviati. I dati restano visibili ma bloccati (non modificabili).'
+                                    : 'Tutti i campi sono stati compilati e convalidati dal Capo Servizio. I dati restano visibili ma bloccati (non modificabili).'}
                                 </p>
                               </div>
                             ) : (
-                              parseFloat(kmInizio) > 0 && parseFloat(kmFine) > 0 && parseFloat(kmFine) >= parseFloat(kmInizio) && (
-                                <div className={`mt-2.5 p-2 rounded-xl text-white shadow-md border text-center ${
-                                  missioneVisualizzata?.convalidaCapoServizio?.convalidato
-                                    ? 'bg-gradient-to-r from-emerald-600 to-emerald-700 border-emerald-400 animate-pulse'
-                                    : 'bg-slate-700 border-slate-500'
-                                }`}>
-                                  <div className="text-[11px] font-black uppercase mb-1 flex items-center justify-center gap-1">
-                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
-                                    <span>
-                                      {missioneVisualizzata?.convalidaCapoServizio?.convalidato
-                                        ? 'Foglio convalidato e KM completati!'
-                                        : 'KM completati — in attesa convalida Capo Servizio'}
-                                    </span>
+                              parseFloat(kmInizio) > 0 && parseFloat(kmFine) > 0 && parseFloat(kmFine) >= parseFloat(kmInizio) && (() => {
+                                const prontoPerChiusura = Boolean(
+                                  missioneVisualizzata?.autonomoVolontario || missioneVisualizzata?.convalidaCapoServizio?.convalidato
+                                );
+                                return (
+                                  <div className={`mt-2.5 p-2 rounded-xl text-white shadow-md border text-center ${
+                                    prontoPerChiusura
+                                      ? 'bg-gradient-to-r from-emerald-600 to-emerald-700 border-emerald-400 animate-pulse'
+                                      : 'bg-slate-700 border-slate-500'
+                                  }`}>
+                                    <div className="text-[11px] font-black uppercase mb-1 flex items-center justify-center gap-1">
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
+                                      <span>
+                                        {missioneVisualizzata?.autonomoVolontario && !missioneVisualizzata?.convalidaCapoServizio?.convalidato
+                                          ? 'KM completati — pronto per la chiusura!'
+                                          : missioneVisualizzata?.convalidaCapoServizio?.convalidato
+                                          ? 'Foglio convalidato e KM completati!'
+                                          : 'KM completati — in attesa convalida Capo Servizio'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!verificaConvalidaCapoServizioPerChiusura()) return;
+                                        const ini = parseFloat(kmInizio);
+                                        const fin = parseFloat(kmFine);
+                                        completaRientroConKm(ini, fin);
+                                      }}
+                                      className="w-full py-2 px-3 rounded-lg bg-white text-emerald-950 hover:bg-emerald-50 font-black text-xs uppercase shadow transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1"
+                                    >
+                                      <span>
+                                        {prontoPerChiusura
+                                          ? '🏁 Concludi Servizio & Blocca Scheda'
+                                          : '🔒 Concludi (Richiede Convalida Capo Servizio)'}
+                                      </span>
+                                    </button>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (!verificaConvalidaCapoServizioPerChiusura()) return;
-                                      const ini = parseFloat(kmInizio);
-                                      const fin = parseFloat(kmFine);
-                                      completaRientroConKm(ini, fin);
-                                    }}
-                                    className="w-full py-2 px-3 rounded-lg bg-white text-emerald-950 hover:bg-emerald-50 font-black text-xs uppercase shadow transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1"
-                                  >
-                                    <span>
-                                      {missioneVisualizzata?.convalidaCapoServizio?.convalidato
-                                        ? '🏁 Concludi Servizio & Blocca Scheda'
-                                        : '🔒 Concludi (Richiede Convalida Capo Servizio)'}
-                                    </span>
-                                  </button>
-                                </div>
-                              )
+                                );
+                              })()
                             )}
                           </div>
                         </div>
@@ -23705,7 +23905,11 @@ KM TOTALI: ${kmTot} KM`;
                             className="w-full py-2 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow active:scale-95 transition-all cursor-pointer border border-amber-600"
                             style={{ backgroundColor: '#f59e0b', color: '#020617' }}
                           >
-                            <span>➕ Avvia Servizio Autonomo</span>
+                            <span>
+                              {hasBozzaServizioAutonomo(sessioneTurno.volontarioId)
+                                ? '📝 Riprendi Bozza Servizio Autonomo'
+                                : '➕ Avvia Servizio Autonomo'}
+                            </span>
                           </button>
                         </div>
                       </div>
@@ -27995,7 +28199,9 @@ KM TOTALI: ${kmTot} KM`;
                                 </span>
                                 {isInAttesaInizio && (
                                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-600 text-white border border-purple-300 font-sans font-black uppercase">
-                                    🟣 Programmato • In attesa avvio volontario
+                                    {item.autonomoVolontario
+                                      ? '🟣 Autonomo • In attesa partenza'
+                                      : '🟣 Programmato • In attesa avvio volontario'}
                                   </span>
                                 )}
                                 {item.schedaDirettaArchivio && (
@@ -28291,7 +28497,9 @@ KM TOTALI: ${kmTot} KM`;
                                   </span>
                                   {isInAttesaInizio && (
                                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-600 text-white border border-purple-300 font-sans font-black uppercase">
-                                      🟣 In attesa avvio volontario
+                                      {item.autonomoVolontario
+                                        ? '🟣 Autonomo • In attesa partenza'
+                                        : '🟣 In attesa avvio volontario'}
                                     </span>
                                   )}
                                   {item.schedaDirettaArchivio && (
@@ -29554,7 +29762,7 @@ KM TOTALI: ${kmTot} KM`;
         initialManovre={manovreEffettuatePatologie || missione?.manovreEffettuatePatologie}
         onSalva={handleSalvaDatiDestinazioneEFirme}
         isArrivatoDestinazione={Boolean(tempi.arrivoDestinazione || tempiVisualizzati.arrivoDestinazione)}
-        isCapoServizio={isUtenteCapoServizio}
+        isCapoServizio={isUtenteCapoServizio || Boolean(missioneVisualizzata?.autonomoVolontario)}
         capoServizioNome={capoServizioAttivo?.nome || ''}
         chiamanteMissione={{
           nome: missione?.chiamante || formChiamante,
@@ -29790,8 +29998,9 @@ KM TOTALI: ${kmTot} KM`;
                       setModalChecklistPostTimbraturaAperta(true);
                     }
                   } else if (tipo === 'uscita' && sessioneTurnoRef.current.attivo) {
+                    // La timbratura in uscita chiude solo il turno, ma NON slogga mai l'account dall'app:
+                    // l'app resta sempre connessa finché l'utente non clicca esplicitamente su "Esci".
                     setModalTimbraturaVolontarioAperta(false);
-                    handleLogoutVolontario(false);
                   }
                 }}
               />

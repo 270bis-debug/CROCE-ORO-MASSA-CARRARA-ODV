@@ -136,6 +136,20 @@ export function pulisciBozzaServizioAutonomo(): void {
   } catch {}
 }
 
+export function hasBozzaServizioAutonomo(volontarioId?: string): boolean {
+  const b = leggiBozzaSalvata(volontarioId);
+  if (!b) return false;
+  return Boolean(
+    b.mezzo ||
+    b.note.trim() ||
+    b.destinazione?.trim() ||
+    b.tipologiaCustom.trim() ||
+    b.numeroSegreteriaSoupRt.trim() ||
+    b.ambito === 'PROTEZIONE CIVILE' ||
+    b.luogo !== 'Territorio Comunale Massa-Carrara'
+  );
+}
+
 export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProps> = ({
   isOpen,
   onClose,
@@ -355,7 +369,6 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
     const luogoFinale = luogo.trim() || 'Territorio Massa-Carrara';
     const isPc = ambito === 'PROTEZIONE CIVILE';
 
-    pulisciBozzaServizioAutonomo();
     setBozzaRecuperata(false);
 
     const codiceRientroObj = CODICI_RIENTRO_AUTONOMO.find((c) => c.codice === codiceRientro);

@@ -69,7 +69,7 @@ interface RosterIdentity {
 
 // Ephemeral fallback signing key when PIN_SYNC_SESSION_SECRET is not provided in process.env
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
-const SESSION_TOKEN_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+const SESSION_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 giorni: sessione sempre connessa finché l'utente non clicca Esci
 const MAX_PAYLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
 
 function getSessionSecret(): string {

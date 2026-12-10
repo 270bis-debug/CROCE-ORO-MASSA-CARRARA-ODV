@@ -1,13 +1,15 @@
 /**
- * Vault di Persistenza Automatica Anti-Perdita Dati tra Aggiornamenti App.
+ * Vault di Persistenza Automatica Anti-Perdita Dati tra Aggiornamenti App e Protezione Sessione Permanente.
  *
  * Protegge automaticamente TUTTI i dati inseriti dall'utente (archivi, anagrafiche,
- * turni, mezzi, indirizzi, contabilità, impostazioni, ecc.) in un database IndexedDB
+ * turni, mezzi, indirizzi, contabilità, impostazioni, sessione di accesso attiva, ecc.) in un database IndexedDB
  * separato da CacheStorage / Service Worker e dalle variabili temporanee di sessione:
  * - Prima di ogni aggiornamento PWA crea uno snapshot immutabile `pre_update_<version>` + `latest`.
+ * - Mantiene uno snapshot dedicato `active_session_lock` per la sessione account attiva:
+ *   l'app NON si disconnette MAI da sola (neanche dopo aggiornamenti, standby prolungati o pulizia parziale di localStorage);
+ *   la sessione viene rimossa ESCLUSIVAMENTE quando l'utente clicca esplicitamente sul pulsante "Esci".
  * - Ad ogni avvio (PRIMA del mount di React in `main.tsx`) controlla se eventuali chiavi
- *   di `localStorage` mancano o risultano azzerate dopo un aggiornamento e le ripristina
- *   automaticamente e silenziosamente senza richiedere mai export/import manuali di backup.
+ *   di `localStorage` mancano o risultano azzerate e le ripristina automaticamente e silenziosamente.
  * - Mantiene sincronizzato continuamente il vault su IndexedDB a ogni modifica.
  */
 
@@ -15,6 +17,31 @@ const VAULT_DB_NAME = 'CROCE_ORO_PERSISTENCE_VAULT_DB';
 const VAULT_DB_VERSION = 1;
 const VAULT_STORE_NAME = 'snapshots';
 const VERSION_TRACKER_KEY = 'CROCE_ORO_LAST_RUNNING_VERSION';
+const SESSION_LOCK_SNAPSHOT_ID = 'active_session_lock';
+export const EXPLICIT_LOGOUT_KEY = 'CROCE_ORO_EXPLICIT_LOGOUT';
+
+// Chiavi che compongono la sessione autenticata dell'account su questo dispositivo
+export const SESSION_STORAGE_KEYS = [
+  'CROCE_ORO_PROFILO_SCELTO',
+  'CROCE_ORO_SESSIONE_TURNO',
+  'CROCE_ORO_UTENTE_CENTRALE',
+  'CROCE_ORO_ADMIN_SECTION',
+  'CROCE_ORO_VOLONTARIO_LOGGATO',
+  'CROCE_ORO_VOL_PIN_HASH_CACHE_V1',
+  'CROCE_ORO_SUBSCRIBED_VOL_ID',
+  'CROCE_ORO_SUBSCRIBED_VOL_NOME',
+  'CROCE_ORO_SESSIONE_TELEFONO_SERVIZIO_V1',
+] as const;
+
+const SESSION_STORAGE_KEY_SET = new Set<string>(SESSION_STORAGE_KEYS);
+
+// Chiavi di sessione da rimuovere ESCLUSIVAMENTE su click esplicito "Esci"
+const CLEARABLE_LOGOUT_KEYS = [
+  'CROCE_ORO_PROFILO_SCELTO',
+  'CROCE_ORO_UTENTE_CENTRALE',
+  'CROCE_ORO_VOLONTARIO_LOGGATO',
+  'CROCE_ORO_SESSIONE_TELEFONO_SERVIZIO_V1',
+] as const;
 
 // Prefissi protetti: tutti i dati applicativi dell'associazione
 const PROTECTED_PREFIXES = ['CROCE_ORO_', 'croceoro_'];
@@ -24,7 +51,8 @@ const EXCLUDED_KEYS = new Set<string>([
   'CROCE_ORO_PWA_LAST_RELOAD_TIME',
   'CROCE_ORO_PWA_LAST_RELOAD_VERSION',
   'CROCE_ORO_PWA_LAST_APPLIED_BUILD',
-  VERSION_TRACKER_KEY
+  VERSION_TRACKER_KEY,
+  EXPLICIT_LOGOUT_KEY,
 ]);
 
 export interface PersistenceVaultSnapshot {
@@ -44,6 +72,7 @@ export interface VaultBootstrapResult {
 
 let vaultStarted = false;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSavedHash = '';
 
 function isProtectedStorageKey(key: string): boolean {
@@ -58,6 +87,88 @@ function isEffectivelyEmptyValue(raw: string | null | undefined): boolean {
   if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return true;
   if (trimmed === '[]' || trimmed === '{}') return true;
   return false;
+}
+
+function isActiveVolunteerSessionJson(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed && parsed.attivo === true && (parsed.volontarioId || parsed.volontarioNome));
+  } catch {
+    return false;
+  }
+}
+
+function isActiveAdminSessionJson(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed && (parsed.nome || parsed.id || parsed.pin));
+  } catch {
+    return false;
+  }
+}
+
+function isActiveServicePhoneSessionJson(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed && parsed.attivo === true && parsed.telefonoId);
+  } catch {
+    return false;
+  }
+}
+
+export function isExplicitlyLoggedOut(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return window.localStorage.getItem(EXPLICIT_LOGOUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Risolve e ripara automaticamente il profilo attivo all'avvio dell'app.
+ * Se l'utente NON ha cliccato esplicitamente "Esci" ma `CROCE_ORO_PROFILO_SCELTO` risulta mancante,
+ * ricostruisce automaticamente 'volontario' o 'admin' dalla sessione salvata.
+ */
+export function resolveStoredActiveProfile(): 'volontario' | 'admin' | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    if (window.localStorage.getItem(EXPLICIT_LOGOUT_KEY) === '1') {
+      return null;
+    }
+    const saved = window.localStorage.getItem('CROCE_ORO_PROFILO_SCELTO');
+    if (saved === 'volontario' || saved === 'admin') {
+      return saved;
+    }
+    // Auto-riparazione se CROCE_ORO_PROFILO_SCELTO manca ma la sessione account è ancora valida
+    if (
+      isActiveVolunteerSessionJson(window.localStorage.getItem('CROCE_ORO_SESSIONE_TURNO')) ||
+      isActiveServicePhoneSessionJson(window.localStorage.getItem('CROCE_ORO_SESSIONE_TELEFONO_SERVIZIO_V1'))
+    ) {
+      window.localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'volontario');
+      return 'volontario';
+    }
+    if (isActiveAdminSessionJson(window.localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE'))) {
+      window.localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
+      return 'admin';
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return null;
+}
+
+function requestPersistentBrowserStorage(): void {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
 }
 
 function quickHashEntries(entries: Record<string, string>): string {
@@ -98,14 +209,43 @@ export function collectProtectedLocalStorageEntries(): Record<string, string> {
   return entries;
 }
 
+function collectSessionStorageEntries(): Record<string, string> {
+  const entries: Record<string, string> = {};
+  if (typeof window === 'undefined' || !window.localStorage) return entries;
+  try {
+    for (const k of SESSION_STORAGE_KEYS) {
+      const val = window.localStorage.getItem(k);
+      if (val !== null) {
+        entries[k] = val;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return entries;
+}
+
+function hasAnyActiveSessionInEntries(entries: Record<string, string> | null | undefined): boolean {
+  if (!entries) return false;
+  return (
+    entries['CROCE_ORO_PROFILO_SCELTO'] === 'volontario' ||
+    entries['CROCE_ORO_PROFILO_SCELTO'] === 'admin' ||
+    isActiveVolunteerSessionJson(entries['CROCE_ORO_SESSIONE_TURNO']) ||
+    isActiveAdminSessionJson(entries['CROCE_ORO_UTENTE_CENTRALE']) ||
+    isActiveServicePhoneSessionJson(entries['CROCE_ORO_SESSIONE_TELEFONO_SERVIZIO_V1'])
+  );
+}
+
 export function restoreProtectedLocalStorageEntries(
   entries: Record<string, string>,
-  overwriteExisting = false
+  overwriteExisting = false,
+  skipSessionKeys = false
 ): number {
   if (typeof window === 'undefined' || !window.localStorage || !entries) return 0;
   let restored = 0;
   for (const [k, v] of Object.entries(entries)) {
     if (!isProtectedStorageKey(k) || typeof v !== 'string') continue;
+    if (skipSessionKeys && SESSION_STORAGE_KEY_SET.has(k)) continue;
     try {
       const existing = window.localStorage.getItem(k);
       const shouldRestore =
@@ -120,6 +260,40 @@ export function restoreProtectedLocalStorageEntries(
       // ignore quota error on individual key
     }
   }
+  return restored;
+}
+
+function restoreSessionEntriesFromSnapshot(entries: Record<string, string>): number {
+  if (typeof window === 'undefined' || !window.localStorage || !entries) return 0;
+  if (isExplicitlyLoggedOut()) return 0;
+  let restored = 0;
+  for (const k of SESSION_STORAGE_KEYS) {
+    const v = entries[k];
+    if (typeof v !== 'string' || isEffectivelyEmptyValue(v)) continue;
+    try {
+      const existing = window.localStorage.getItem(k);
+      let shouldRestore =
+        existing === null ||
+        isEffectivelyEmptyValue(existing);
+      // Protezione specifica per CROCE_ORO_SESSIONE_TURNO: se localStorage è stato azzerato a {attivo:false}
+      // senza logout esplicito ma il vault ha una sessione attiva, ripristinala!
+      if (
+        k === 'CROCE_ORO_SESSIONE_TURNO' &&
+        !isActiveVolunteerSessionJson(existing) &&
+        isActiveVolunteerSessionJson(v)
+      ) {
+        shouldRestore = true;
+      }
+      if (shouldRestore) {
+        window.localStorage.setItem(k, v);
+        restored++;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  // Auto-riparazione profilo scelto se mancante dopo il ripristino
+  resolveStoredActiveProfile();
   return restored;
 }
 
@@ -200,6 +374,91 @@ async function writeSnapshotToDb(snapshot: PersistenceVaultSnapshot): Promise<bo
   });
 }
 
+async function syncActiveSessionLockSnapshot(reason: string, appVersion: string): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  if (isExplicitlyLoggedOut()) return false;
+  const sessionEntries = collectSessionStorageEntries();
+  if (!hasAnyActiveSessionInEntries(sessionEntries)) return false;
+
+  const snapshot: PersistenceVaultSnapshot = {
+    id: SESSION_LOCK_SNAPSHOT_ID,
+    appVersion,
+    savedAt: Date.now(),
+    reason,
+    entries: sessionEntries,
+    keyCount: Object.keys(sessionEntries).length,
+  };
+  return writeSnapshotToDb(snapshot);
+}
+
+/**
+ * Da chiamare su OGNI accesso esplicito di un account (Volontario, Operatore, Presidente, Amministratore, Passkey, Telefono di Servizio).
+ * Rimuove il flag di logout esplicito, richiede storage persistente al browser e congela
+ * immediatamente la sessione in IndexedDB (`active_session_lock` + `latest`) a latenza 0.
+ */
+export async function markExplicitLoginInPersistenceVault(appVersion: string): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
+  } catch {}
+  requestPersistentBrowserStorage();
+  const [lockOk, vaultOk] = await Promise.all([
+    syncActiveSessionLockSnapshot('active_session', appVersion),
+    saveLocalPersistenceVault('explicit_login', appVersion),
+  ]);
+  return lockOk || vaultOk;
+}
+
+/**
+ * Da chiamare ESCLUSIVAMENTE quando l'utente clicca sul pulsante "Esci".
+ * Rimuove le chiavi di sessione sia da `latest` che da `active_session_lock` in IndexedDB
+ * e imposta il marker `CROCE_ORO_EXPLICIT_LOGOUT = '1'` così al riavvio non viene ripristinato il vecchio login.
+ */
+export async function clearSessionKeysFromPersistenceVault(appVersion: string): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  if (sessionDebounceTimer) {
+    clearTimeout(sessionDebounceTimer);
+    sessionDebounceTimer = null;
+  }
+  try {
+    window.localStorage.setItem(EXPLICIT_LOGOUT_KEY, '1');
+  } catch {}
+
+  const now = Date.now();
+  const lockCleared = await writeSnapshotToDb({
+    id: SESSION_LOCK_SNAPSHOT_ID,
+    appVersion,
+    savedAt: now,
+    reason: 'explicit_logout',
+    entries: {},
+    keyCount: 0,
+  });
+
+  const previousLatest = await readSnapshotFromDb('latest');
+  if (previousLatest && previousLatest.entries) {
+    const cleanedEntries: Record<string, string> = { ...previousLatest.entries };
+    for (const k of CLEARABLE_LOGOUT_KEYS) {
+      delete cleanedEntries[k];
+    }
+    cleanedEntries['CROCE_ORO_SESSIONE_TURNO'] = JSON.stringify({ attivo: false });
+    await writeSnapshotToDb({
+      ...previousLatest,
+      appVersion,
+      savedAt: now,
+      reason: 'explicit_logout',
+      entries: cleanedEntries,
+      keyCount: Object.keys(cleanedEntries).length,
+    });
+    lastSavedHash = '';
+  }
+
+  return lockCleared;
+}
+
 /**
  * Salva in IndexedDB uno snapshot completo di tutti i dati locali.
  * Non distrugge mai dati non-vuoti già presenti nel vault se localStorage risulta momentaneamente vuoto.
@@ -218,13 +477,22 @@ export async function saveLocalPersistenceVault(
     return true;
   }
 
+  const explicitlyOut = isExplicitlyLoggedOut();
+
   // Fusione protettiva con l'ultimo snapshot: se una chiave era piena nel vault e oggi manca in localStorage
   // prima di una modifica esplicita, la preserviamo nello snapshot di sicurezza.
   const previousLatest = await readSnapshotFromDb('latest');
   const mergedEntries: Record<string, string> = {
     ...(previousLatest?.entries || {}),
-    ...currentEntries
+    ...currentEntries,
   };
+
+  if (explicitlyOut) {
+    for (const k of CLEARABLE_LOGOUT_KEYS) {
+      delete mergedEntries[k];
+    }
+    mergedEntries['CROCE_ORO_SESSIONE_TURNO'] = JSON.stringify({ attivo: false });
+  }
 
   const now = Date.now();
   const latestSnapshot: PersistenceVaultSnapshot = {
@@ -233,7 +501,7 @@ export async function saveLocalPersistenceVault(
     savedAt: now,
     reason,
     entries: mergedEntries,
-    keyCount: Object.keys(mergedEntries).length
+    keyCount: Object.keys(mergedEntries).length,
   };
 
   const ok = await writeSnapshotToDb(latestSnapshot);
@@ -241,10 +509,14 @@ export async function saveLocalPersistenceVault(
     lastSavedHash = hash;
   }
 
+  if (!explicitlyOut) {
+    await syncActiveSessionLockSnapshot(reason, appVersion);
+  }
+
   if (extraSnapshotId) {
     await writeSnapshotToDb({
       ...latestSnapshot,
-      id: extraSnapshotId
+      id: extraSnapshotId,
     });
   }
 
@@ -254,7 +526,8 @@ export async function saveLocalPersistenceVault(
 /**
  * Da eseguire in `main.tsx` PRIMA di `createRoot().render(<App />)`.
  * Ripristina istantaneamente dal Vault IndexedDB qualsiasi chiave `CROCE_ORO_*` mancante
- * o svuotata in seguito a un aggiornamento dell'app/PWA, con timeout di sicurezza (1200ms).
+ * o svuotata (incluse le chiavi di sessione se l'utente NON ha cliccato Esci),
+ * con timeout di sicurezza (1200ms).
  */
 export async function bootstrapPersistenceVaultBeforeRender(
   currentVersion: string
@@ -262,10 +535,12 @@ export async function bootstrapPersistenceVaultBeforeRender(
   const fallbackResult: VaultBootstrapResult = {
     restoredKeys: 0,
     upgradedFromVersion: null,
-    currentVersion
+    currentVersion,
   };
 
   if (typeof window === 'undefined') return fallbackResult;
+
+  requestPersistentBrowserStorage();
 
   const runBootstrap = async (): Promise<VaultBootstrapResult> => {
     let prevVersion: string | null = null;
@@ -273,16 +548,37 @@ export async function bootstrapPersistenceVaultBeforeRender(
       prevVersion = window.localStorage.getItem(VERSION_TRACKER_KEY);
     } catch {}
 
-    const latest = await readSnapshotFromDb('latest');
+    const [latest, sessionLock] = await Promise.all([
+      readSnapshotFromDb('latest'),
+      readSnapshotFromDb(SESSION_LOCK_SNAPSHOT_ID),
+    ]);
+
+    const currentLocalSession = collectSessionStorageEntries();
+    const localHasActiveSession = hasAnyActiveSessionInEntries(currentLocalSession);
+    const explicitlyLoggedOut =
+      isExplicitlyLoggedOut() ||
+      (sessionLock?.reason === 'explicit_logout' && !localHasActiveSession);
+
     let restoredKeys = 0;
 
     if (latest && latest.entries && Object.keys(latest.entries).length > 0) {
-      restoredKeys = restoreProtectedLocalStorageEntries(latest.entries, false);
-      if (restoredKeys > 0) {
-        console.log(
-          `[Persistence Vault] Ripristinate automaticamente ${restoredKeys} sezioni dati dal vault IndexedDB (v${latest.appVersion} -> v${currentVersion}).`
-        );
+      restoredKeys += restoreProtectedLocalStorageEntries(latest.entries, false, explicitlyLoggedOut);
+    }
+
+    // Se l'utente NON ha cliccato esplicitamente "Esci", ripristina tassativamente la sessione salvata
+    if (!explicitlyLoggedOut) {
+      if (sessionLock && sessionLock.entries && hasAnyActiveSessionInEntries(sessionLock.entries)) {
+        restoredKeys += restoreSessionEntriesFromSnapshot(sessionLock.entries);
+      } else if (latest && latest.entries && hasAnyActiveSessionInEntries(latest.entries)) {
+        restoredKeys += restoreSessionEntriesFromSnapshot(latest.entries);
       }
+      resolveStoredActiveProfile();
+    }
+
+    if (restoredKeys > 0) {
+      console.log(
+        `[Persistence Vault] Ripristinate automaticamente ${restoredKeys} sezioni dati dal vault IndexedDB (v${latest?.appVersion || currentVersion} -> v${currentVersion}).`
+      );
     }
 
     const upgradedFromVersion =
@@ -297,7 +593,7 @@ export async function bootstrapPersistenceVaultBeforeRender(
         from: upgradedFromVersion,
         to: currentVersion,
         restoredKeys,
-        at: Date.now()
+        at: Date.now(),
       };
       // Crea un punto di ripristino immutabile per la versione precedente prima di proseguire
       await saveLocalPersistenceVault(
@@ -316,18 +612,42 @@ export async function bootstrapPersistenceVaultBeforeRender(
     return {
       restoredKeys,
       upgradedFromVersion,
-      currentVersion
+      currentVersion,
     };
   };
 
   try {
     return await Promise.race([
       runBootstrap(),
-      new Promise<VaultBootstrapResult>((resolve) => setTimeout(() => resolve(fallbackResult), 1200))
+      new Promise<VaultBootstrapResult>((resolve) => setTimeout(() => resolve(fallbackResult), 1200)),
     ]);
   } catch {
     return fallbackResult;
   }
+}
+
+/**
+ * Verifica in background (al risveglio dallo standby / cambio scheda) che la sessione in localStorage
+ * non sia stata parzialmente evaporata dal browser e la ripristina silenziosamente se manca.
+ */
+export async function ensureActiveSessionIntegrityFromVault(): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  if (isExplicitlyLoggedOut()) return false;
+  const currentLocal = collectSessionStorageEntries();
+  if (
+    currentLocal['CROCE_ORO_PROFILO_SCELTO'] &&
+    (isActiveVolunteerSessionJson(currentLocal['CROCE_ORO_SESSIONE_TURNO']) ||
+      isActiveAdminSessionJson(currentLocal['CROCE_ORO_UTENTE_CENTRALE']) ||
+      isActiveServicePhoneSessionJson(currentLocal['CROCE_ORO_SESSIONE_TELEFONO_SERVIZIO_V1']))
+  ) {
+    return false;
+  }
+  const sessionLock = await readSnapshotFromDb(SESSION_LOCK_SNAPSHOT_ID);
+  if (sessionLock && sessionLock.reason !== 'explicit_logout' && hasAnyActiveSessionInEntries(sessionLock.entries)) {
+    const count = restoreSessionEntriesFromSnapshot(sessionLock.entries);
+    return count > 0;
+  }
+  return false;
 }
 
 /**
@@ -339,12 +659,20 @@ export function startAutoPersistenceVault(appVersion: string): () => void {
     return () => {};
   }
   vaultStarted = true;
+  requestPersistentBrowserStorage();
 
   const scheduleSave = (reason: string) => {
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       void saveLocalPersistenceVault(reason, appVersion);
     }, 1500);
+  };
+
+  const scheduleFastSessionSave = (reason: string) => {
+    if (sessionDebounceTimer) clearTimeout(sessionDebounceTimer);
+    sessionDebounceTimer = setTimeout(() => {
+      void syncActiveSessionLockSnapshot(reason, appVersion);
+    }, 150);
   };
 
   // Intercetta in modo sicuro le scritture su localStorage per mantenere il vault sempre aggiornato
@@ -355,7 +683,11 @@ export function startAutoPersistenceVault(appVersion: string): () => void {
       const rawProtoSetItem = proto.setItem;
       proto.setItem = function (key: string, value: string) {
         rawProtoSetItem.call(this, key, value);
-        if (this === window.localStorage && isProtectedStorageKey(String(key))) {
+        const kStr = String(key);
+        if (this === window.localStorage && isProtectedStorageKey(kStr)) {
+          if (SESSION_STORAGE_KEY_SET.has(kStr)) {
+            scheduleFastSessionSave('session_storage_write');
+          }
           scheduleSave('storage_write');
         }
       };
@@ -370,14 +702,20 @@ export function startAutoPersistenceVault(appVersion: string): () => void {
   const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') {
       void saveLocalPersistenceVault('visibility_hidden', appVersion);
+    } else if (document.visibilityState === 'visible') {
+      void ensureActiveSessionIntegrityFromVault();
     }
   };
   const onPageHide = () => {
     void saveLocalPersistenceVault('pagehide', appVersion);
   };
+  const onPageShow = () => {
+    void ensureActiveSessionIntegrityFromVault();
+  };
 
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pageshow', onPageShow);
 
   const periodicTimer = setInterval(() => {
     void saveLocalPersistenceVault('periodic_autosave', appVersion);
@@ -389,8 +727,10 @@ export function startAutoPersistenceVault(appVersion: string): () => void {
   return () => {
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onPageShow);
     clearInterval(periodicTimer);
     if (debounceTimer) clearTimeout(debounceTimer);
+    if (sessionDebounceTimer) clearTimeout(sessionDebounceTimer);
     vaultStarted = false;
   };
 }
