@@ -570,8 +570,8 @@ class VhfRadioEngine {
       if (this.bgKeepAliveAudio && this.bgKeepAliveAudio.paused) {
         this.bgKeepAliveAudio.play().catch(() => {});
       }
-      if (this.audioCtx && this.audioCtx.state === 'suspended') {
-        this.audioCtx.resume().catch(() => {});
+      if (this.isAudioContextPaused(this.audioCtx)) {
+        this.audioCtx!.resume().catch(() => {});
       }
     }, 15000);
 
@@ -657,6 +657,14 @@ class VhfRadioEngine {
     return this.opusSupportedCache;
   }
 
+  // Su Apple iPhone/iPad (iOS WebKit) una chiamata, Siri, blocco schermo o cambio app porta
+  // AudioContext.state in 'interrupted' (non 'suspended'): trattiamo entrambi come pausa riprendibile.
+  private isAudioContextPaused(ctx: AudioContext | null): boolean {
+    if (!ctx) return false;
+    const st = ctx.state as string;
+    return st === 'suspended' || st === 'interrupted';
+  }
+
   private ensureAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext;
@@ -683,13 +691,13 @@ class VhfRadioEngine {
             if (typeof document === 'undefined' || !document.hidden) {
               this.flushBackgroundVoiceQueue();
             }
-          } else if (createdCtx.state === 'suspended' && this.bgReceptionArmed) {
+          } else if (this.isAudioContextPaused(createdCtx) && this.bgReceptionArmed) {
             createdCtx.resume().catch(() => {});
           }
         };
       }
     }
-    if (this.audioCtx.state === 'suspended') {
+    if (this.isAudioContextPaused(this.audioCtx)) {
       this.audioCtx
         .resume()
         .then(() => {
@@ -1121,7 +1129,7 @@ class VhfRadioEngine {
 
     const ctx = this.ensureAudioContext();
     if (ctx) {
-      if (ctx.state === 'suspended') {
+      if (this.isAudioContextPaused(ctx)) {
         try {
           await ctx.resume();
         } catch {}
@@ -1131,24 +1139,7 @@ class VhfRadioEngine {
       this.ensureWorkletsLoaded(ctx).catch(() => {});
     }
 
-    if (!this.bgVisibilityHooked && typeof document !== 'undefined') {
-      this.bgVisibilityHooked = true;
-      document.addEventListener('visibilitychange', () => {
-        if (!this.bgReceptionArmed) return;
-        if (document.visibilityState === 'visible') {
-          const c = this.ensureAudioContext();
-          if (c && c.state === 'suspended') {
-            c.resume().catch(() => {});
-          }
-          if (this.continuousShiftListen) {
-            this.requestShiftWakeLock().catch(() => {});
-            if (this.bgKeepAliveAudio && this.bgKeepAliveAudio.paused) {
-              this.bgKeepAliveAudio.play().catch(() => {});
-            }
-          }
-        }
-      });
-    }
+    this.ensureVisibilityRecoveryHook();
 
     // In modalità standard (default) assicura che nessun vecchio loop keep-alive resti attivo (zero fruscio e nessuna scheda player fissa)
     if (!this.continuousShiftListen) {
@@ -1212,18 +1203,93 @@ class VhfRadioEngine {
     }
   }
 
+  private primeBgVoicePlayerSync() {
+    if (this.bgVoicePlayerPrimed || this.bgWavPlaying) return;
+    const voiceEl = this.ensureBgVoicePlayerElement();
+    if (!voiceEl) return;
+    const tinyUrl = this.createTinySilentWavDataUrl();
+    try {
+      voiceEl.muted = true;
+      voiceEl.volume = 0;
+      voiceEl.src = tinyUrl;
+      const playPromise = voiceEl.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            try {
+              voiceEl.pause();
+              voiceEl.removeAttribute('src');
+              voiceEl.load();
+            } catch {}
+            voiceEl.muted = false;
+            voiceEl.volume = 1.0;
+            this.bgVoicePlayerPrimed = true;
+            this.notifyBackgroundArmed();
+            try {
+              URL.revokeObjectURL(tinyUrl);
+            } catch {}
+          })
+          .catch(() => {
+            voiceEl.muted = false;
+            voiceEl.volume = 1.0;
+            try {
+              URL.revokeObjectURL(tinyUrl);
+            } catch {}
+          });
+      } else {
+        voiceEl.muted = false;
+        voiceEl.volume = 1.0;
+        this.bgVoicePlayerPrimed = true;
+        try {
+          URL.revokeObjectURL(tinyUrl);
+        } catch {}
+      }
+    } catch {
+      voiceEl.muted = false;
+      voiceEl.volume = 1.0;
+      try {
+        URL.revokeObjectURL(tinyUrl);
+      } catch {}
+    }
+  }
+
+  private ensureVisibilityRecoveryHook() {
+    if (this.bgVisibilityHooked || typeof document === 'undefined') return;
+    this.bgVisibilityHooked = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!this.bgReceptionArmed) return;
+      if (document.visibilityState === 'visible') {
+        const c = this.ensureAudioContext();
+        if (this.isAudioContextPaused(c)) {
+          c!.resume().catch(() => {});
+        }
+        if (this.continuousShiftListen) {
+          this.requestShiftWakeLock().catch(() => {});
+          if (this.bgKeepAliveAudio && this.bgKeepAliveAudio.paused) {
+            this.bgKeepAliveAudio.play().catch(() => {});
+          }
+        }
+      }
+    });
+  }
+
   public enableAutoArmOnUserGesture() {
     if (typeof window === 'undefined' || this.bgGestureHooked) return;
     this.bgGestureHooked = true;
+    this.ensureVisibilityRecoveryHook();
     let scheduled = false;
     const armOnce = () => {
       if (this.isBackgroundReceptionArmed() && this.bgVoicePlayerPrimed) return;
-      // Sblocco leggerissimo immediato su AudioContext senza bloccare il click/tap del pulsante
+      // Sblocco SINCRONO dentro il gesture utente (obbligatorio su Apple iPhone/iPad Safari e macOS Safari:
+      // un setTimeout interrompe la catena di user-activation e causa NotAllowedError su <audio>.play())
       try {
+        this.bgReceptionArmed = true;
+        this.ensureVisibilityRecoveryHook();
         const ctx = this.ensureAudioContext();
-        if (ctx && ctx.state === 'suspended') {
-          ctx.resume().catch(() => {});
+        if (this.isAudioContextPaused(ctx)) {
+          ctx!.resume().catch(() => {});
         }
+        this.primeBgVoicePlayerSync();
       } catch {}
       if (scheduled) return;
       scheduled = true;
@@ -1309,9 +1375,9 @@ class VhfRadioEngine {
         : `📻 RADIO: ${options?.speakerName || 'Trasmissione'}`
     );
     const ctx = this.ensureAudioContext();
-    if (ctx && ctx.state === 'suspended') {
+    if (this.isAudioContextPaused(ctx)) {
       try {
-        await ctx.resume();
+        await ctx!.resume();
       } catch {}
     }
 
@@ -1381,7 +1447,7 @@ class VhfRadioEngine {
   public async unlockAudio(): Promise<void> {
     const ctx = this.ensureAudioContext();
     if (!ctx) return;
-    if (ctx.state === 'suspended') {
+    if (this.isAudioContextPaused(ctx)) {
       try {
         // Non bloccare mai oltre 120ms se l'OS sospende temporaneamente l'audio
         await Promise.race([
@@ -1390,6 +1456,7 @@ class VhfRadioEngine {
         ]);
       } catch {}
     }
+    this.primeBgVoicePlayerSync();
     // Precaricamenti asincroni non bloccanti per evitare ritardi sui pulsanti radio
     this.preloadEmergencyAnnouncement().catch(() => {});
     this.ensureWorkletsLoaded(ctx).catch(() => {});
@@ -1913,7 +1980,7 @@ class VhfRadioEngine {
         if (cancelled) return;
 
         if (ctx && buf) {
-          if (ctx.state === 'suspended') {
+          if (this.isAudioContextPaused(ctx)) {
             try {
               await ctx.resume();
             } catch {}
@@ -1939,10 +2006,20 @@ class VhfRadioEngine {
 
       if (cancelled) return;
 
-      // Fallback HTMLAudioElement su /annuncio_emergenza.wav
+      // Fallback HTMLAudioElement su /annuncio_emergenza.wav: riusa il player pre-sbloccato
+      // per rispettare l'Autoplay Policy di iOS Safari / macOS Safari / Chrome Desktop
       try {
-        const audio = new Audio('/annuncio_emergenza.wav');
+        const primed = this.bgVoicePlayerPrimed && !this.bgWavPlaying ? this.ensureBgVoicePlayerElement() : null;
+        const audio = primed || new Audio('/annuncio_emergenza.wav');
+        if (primed) {
+          audio.src = '/annuncio_emergenza.wav';
+          audio.currentTime = 0;
+        }
+        (audio as any).playsInline = true;
+        audio.setAttribute('playsinline', 'true');
+        audio.setAttribute('webkit-playsinline', 'true');
         activeHtmlAudio = audio;
+        audio.muted = false;
         audio.volume = 1.0;
         audio.onloadedmetadata = () => {
           if (!cancelled && audio.duration && isFinite(audio.duration)) {
@@ -2108,7 +2185,7 @@ class VhfRadioEngine {
         return false;
       }
 
-      if (ctx.state === 'suspended') {
+      if (this.isAudioContextPaused(ctx)) {
         ctx.resume().catch(() => {});
       }
 
@@ -2161,7 +2238,7 @@ class VhfRadioEngine {
       }
 
       // Assicura che AudioContext sia effettivamente in stato 'running' dopo getUserMedia (evita cattura muta su Chrome/iOS/Android)
-      if (ctx.state === 'suspended') {
+      if (this.isAudioContextPaused(ctx)) {
         try {
           await Promise.race([
             ctx.resume(),
@@ -2274,7 +2351,7 @@ class VhfRadioEngine {
           if (!this.isCapturing || this.captureWorkletNode !== workletNode) return;
           if (workletBlocksReceived > 0) return;
           try {
-            if (ctx.state === 'suspended') {
+            if (this.isAudioContextPaused(ctx)) {
               ctx.resume().catch(() => {});
             }
             workletNode.port.onmessage = null;
@@ -2494,8 +2571,8 @@ class VhfRadioEngine {
       // Se la scheda è nascosta o AudioContext è sospeso dall'OS mobile, accoda in segmenti WAV fluidi da ~640ms
       // sul player <audio> pre-sbloccato (FIFO senza mai tagliare le sillabe!)
       if (!ctx || ctx.state !== 'running' || isHiddenBg) {
-        if (ctx && ctx.state === 'suspended') {
-          ctx.resume().catch(() => {});
+        if (this.isAudioContextPaused(ctx)) {
+          ctx!.resume().catch(() => {});
         }
         this.bgStreamChunks.push(packet);
         if (this.bgStreamChunks.length >= 16) {
@@ -2618,12 +2695,15 @@ class VhfRadioEngine {
       const arr = await blob.arrayBuffer();
       const decoded = await ctx.decodeAudioData(arr.slice(0));
       const mono = decoded.getChannelData(0);
-      // 12kHz per clip brevi (<=12s), 8kHz per clip più lunghe così restano sempre sotto ~380 KB
+      // 12kHz 16-bit per clip brevi (<=12s), 8kHz 16-bit per 13-22s, 8kHz 8-bit unsigned PCM per 23-45s:
+      // resta SEMPRE sotto ~360 KB binari (~480 KB base64) evitando tagli sul limite 520 KB di Firestore chat_feed
+      // mantenendo 100% compatibilità nativa su Apple iPhone Safari, macOS Safari, Android Chrome e Windows.
       const targetRate = durationSec <= 12 ? 12000 : 8000;
+      const use8Bit = durationSec > 22;
       const resampled =
         decoded.sampleRate === targetRate ? mono : resampleFloat32(mono, decoded.sampleRate, targetRate);
-      const pcm16 = float32ToInt16(resampled);
-      const dataSize = pcm16.length * 2;
+      const bytesPerSample = use8Bit ? 1 : 2;
+      const dataSize = resampled.length * bytesPerSample;
       const wavBuf = new ArrayBuffer(44 + dataSize);
       const view = new DataView(wavBuf);
       const writeStr = (offset: number, s: string) => {
@@ -2637,12 +2717,21 @@ class VhfRadioEngine {
       view.setUint16(20, 1, true); // PCM
       view.setUint16(22, 1, true); // mono
       view.setUint32(24, targetRate, true);
-      view.setUint32(28, targetRate * 2, true);
-      view.setUint16(32, 2, true);
-      view.setUint16(34, 16, true);
+      view.setUint32(28, targetRate * bytesPerSample, true);
+      view.setUint16(32, bytesPerSample, true);
+      view.setUint16(34, bytesPerSample * 8, true);
       writeStr(36, 'data');
       view.setUint32(40, dataSize, true);
-      new Int16Array(wavBuf, 44).set(pcm16);
+      if (use8Bit) {
+        const out8 = new Uint8Array(wavBuf, 44);
+        for (let i = 0; i < resampled.length; i++) {
+          const s = Math.max(-1, Math.min(1, resampled[i]));
+          out8[i] = Math.max(0, Math.min(255, Math.round((s + 1) * 127.5)));
+        }
+      } else {
+        const pcm16 = float32ToInt16(resampled);
+        new Int16Array(wavBuf, 44).set(pcm16);
+      }
       return new Blob([wavBuf], { type: 'audio/wav' });
     } catch {
       return null;

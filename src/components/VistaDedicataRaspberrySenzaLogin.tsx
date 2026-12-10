@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ComunicazioneBacheca,
   SedeAssociativaCompleta,
@@ -16,7 +16,13 @@ import {
   sanitizeRaspberryDisplayConfig,
   saveRaspberryDisplayConfigLocal,
 } from '../utils/raspberryDisplayConfig';
+import {
+  EsitoTimbraturaNfc,
+  getRaspberryCodeFromUrlOrStorage,
+  riconosciSedeDaCodiceRaspberry,
+} from '../utils/raspberryNfc';
 import { VistaDisplayRaspberrySezione } from './VistaDisplayRaspberrySezione';
+import { RaspberryNfcKioskBar } from './RaspberryNfcKioskBar';
 
 interface VistaDedicataRaspberrySenzaLoginProps {
   initialSedi: SedeAssociativaCompleta[];
@@ -56,13 +62,66 @@ export const VistaDedicataRaspberrySenzaLogin: React.FC<VistaDedicataRaspberrySe
     return Array.isArray(initialTimbrature) ? initialTimbrature : [];
   });
 
+  const [optimisticNfcRecords, setOptimisticNfcRecords] = useState<
+    Array<{ record: TimbraturaVolontario; createdAt: number }>
+  >([]);
+  const [autoSedeIdDaRaspberry, setAutoSedeIdDaRaspberry] = useState<string | null>(null);
+
   const [config, setConfig] = useState<RaspberryDisplayConfig>(() =>
     loadRaspberryDisplayConfig(initialSedi[0]?.id)
   );
   const [ultimoAggiornamento, setUltimoAggiornamento] = useState<Date>(() => new Date());
 
+  const rpiCode = useMemo(() => getRaspberryCodeFromUrlOrStorage(), []);
+  const sedeDaRpi = useMemo(
+    () => (rpiCode ? riconosciSedeDaCodiceRaspberry(rpiCode, sedi) : null),
+    [rpiCode, sedi]
+  );
+
   const urlSedeId = getRaspberrySedeIdFromUrl();
-  const sezioneEffettivaId = urlSedeId || config.sezionePredefinitaId || sedi[0]?.id || '';
+  const sezioneEffettivaId =
+    sedeDaRpi?.id ||
+    autoSedeIdDaRaspberry ||
+    urlSedeId ||
+    config.sezionePredefinitaId ||
+    sedi[0]?.id ||
+    '';
+
+  const timbratureMerged = useMemo(() => {
+    const now = Date.now();
+    const validOptimistic = optimisticNfcRecords.filter((o) => now - o.createdAt < 10 * 60 * 1000);
+    if (validOptimistic.length === 0) return timbrature;
+    const base = [...timbrature];
+    for (const item of validOptimistic) {
+      const rec = item.record;
+      const idx = base.findIndex((t) => t && String(t.id) === String(rec.id));
+      if (idx >= 0) {
+        // Se la versione locale ha già chiuso l'uscita e il cloud non ancora, mantieni l'uscita
+        if (rec.orarioUscita && !base[idx].orarioUscita) {
+          base[idx] = { ...base[idx], ...rec };
+        }
+      } else {
+        base.unshift(rec);
+      }
+    }
+    return base;
+  }, [timbrature, optimisticNfcRecords]);
+
+  const handleTimbraturaNfcLocale = useCallback((esito: EsitoTimbraturaNfc) => {
+    setOptimisticNfcRecords((prev) => {
+      const filtered = prev.filter((p) => String(p.record.id) !== String(esito.record.id));
+      return [{ record: esito.record, createdAt: Date.now() }, ...filtered].slice(0, 30);
+    });
+    setTimbrature(esito.listaAggiornata);
+    try {
+      localStorage.setItem('CROCE_ORO_TIMBRATURE_VOLONTARI', JSON.stringify(esito.listaAggiornata));
+    } catch {}
+    setUltimoAggiornamento(new Date());
+  }, []);
+
+  const handleSedeRiconosciutaAuto = useCallback((sede: SedeAssociativaCompleta) => {
+    setAutoSedeIdDaRaspberry(sede.id);
+  }, []);
 
   const ricaricaDati = useCallback(() => {
     realtime.refreshPublicRaspberryBoard().catch(() => {});
@@ -203,15 +262,24 @@ export const VistaDedicataRaspberrySenzaLogin: React.FC<VistaDedicataRaspberrySe
   }, [config.refreshSecondi, ricaricaDati]);
 
   return (
-    <VistaDisplayRaspberrySezione
-      sedi={sedi}
-      sezioneSelezionataId={sezioneEffettivaId}
-      comunicazioni={comunicazioni}
-      timbrature={timbrature}
-      config={config}
-      isPreview={false}
-      onRefreshManuale={ricaricaDati}
-      ultimoAggiornamento={ultimoAggiornamento}
-    />
+    <>
+      <VistaDisplayRaspberrySezione
+        sedi={sedi}
+        sezioneSelezionataId={sezioneEffettivaId}
+        comunicazioni={comunicazioni}
+        timbrature={timbratureMerged}
+        config={config}
+        isPreview={false}
+        onRefreshManuale={ricaricaDati}
+        ultimoAggiornamento={ultimoAggiornamento}
+      />
+      <RaspberryNfcKioskBar
+        sedi={sedi}
+        sezioneCorrenteId={sezioneEffettivaId}
+        timbrature={timbratureMerged}
+        onSedeRiconosciutaAuto={handleSedeRiconosciutaAuto}
+        onTimbraturaNfcLocale={handleTimbraturaNfcLocale}
+      />
+    </>
   );
 };

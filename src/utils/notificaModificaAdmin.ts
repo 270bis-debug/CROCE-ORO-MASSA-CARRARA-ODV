@@ -5,6 +5,7 @@
  * Mittente: CROCE ORO MASSA CARRARA OdV - Sistemi Automatizzati (sistemiautomatizzati@croceoro.org)
  */
 import { formatDateTimeItaly } from './italianTime';
+import { authFetch } from './apiAuthFetch';
 
 export interface DatiNotificaModifica {
   operatoreNome?: string;
@@ -13,6 +14,7 @@ export interface DatiNotificaModifica {
   azione: 'Modifica Scheda' | 'Nuovo Inserimento' | 'Aggiornamento Dati' | string;
   dettaglio: string;
   elementoNome?: string;
+  destinatariEmails?: string[];
 }
 
 export function inviaNotificaModificaAdmin(dati: DatiNotificaModifica): Promise<boolean>;
@@ -47,7 +49,7 @@ export async function inviaNotificaModificaAdmin(
   }
 
   try {
-    const res = await fetch('/api/notifica-modifica-admin', {
+    const res = await authFetch('/api/notifica-modifica-admin', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'

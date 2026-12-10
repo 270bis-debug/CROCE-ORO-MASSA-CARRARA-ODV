@@ -298,11 +298,20 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
       if (isHoldingEmergRef.current) stopHoldingEmergencyPtt(true);
     };
 
+    const handleVisibilityOrPageHide = () => {
+      if (typeof document === 'undefined' || document.hidden) {
+        if (isHoldingPttRef.current) stopHoldingPtt(true);
+        if (isHoldingEmergRef.current) stopHoldingEmergencyPtt(true);
+      }
+    };
+
     window.addEventListener('pointerup', handleWindowPointerUp, true);
     window.addEventListener('pointercancel', handleWindowPointerUp, true);
     window.addEventListener('touchend', handleWindowTouchEnd, true);
     window.addEventListener('touchcancel', handleWindowTouchEnd, true);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('pagehide', handleVisibilityOrPageHide);
+    document.addEventListener('visibilitychange', handleVisibilityOrPageHide);
 
     const unsubVu = vhfRadioEngine.subscribeTxLevel((lvl) => {
       if (vuBarRef.current) {
@@ -325,6 +334,8 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
       window.removeEventListener('touchend', handleWindowTouchEnd, true);
       window.removeEventListener('touchcancel', handleWindowTouchEnd, true);
       window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('pagehide', handleVisibilityOrPageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityOrPageHide);
       if (timerRef.current) clearInterval(timerRef.current);
       vhfRadioEngine.cancelAudioMessageRecording();
       if (isHoldingPttRef.current) {
@@ -1139,9 +1150,7 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
             onPointerDown={handlePointerDownPtt}
             onPointerUp={handlePointerEndPtt}
             onPointerCancel={handlePointerEndPtt}
-            onTouchMove={(e) => {
-              if (isHoldingPttRef.current) e.preventDefault();
-            }}
+            onLostPointerCapture={handlePointerEndPtt}
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -1202,9 +1211,7 @@ export const RadioPttPanel: React.FC<RadioPttPanelProps> = React.memo(({
               onPointerDown={handlePointerDownEmerg}
               onPointerUp={handlePointerEndEmerg}
               onPointerCancel={handlePointerEndEmerg}
-              onTouchMove={(e) => {
-                if (isHoldingEmergRef.current) e.preventDefault();
-              }}
+              onLostPointerCapture={handlePointerEndEmerg}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();

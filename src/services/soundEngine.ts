@@ -53,9 +53,22 @@ class SoundEngine {
     });
   }
 
+  private isAudioContextPaused(ctx: AudioContext | null): boolean {
+    if (!ctx) return false;
+    const st = ctx.state as string;
+    return st === 'suspended' || st === 'interrupted';
+  }
+
   public clearMediaSession() {
     if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
     try {
+      // Non sovrascrivere la sessione attiva del motore Radio Walkie-Talkie in ascolto continuo di turno
+      const currentTitle = String(navigator.mediaSession.metadata?.title || '');
+      if (currentTitle.includes('Ascolto') || currentTitle.includes('RADIO') || currentTitle.includes('EMERGENZA')) {
+        if (!this.isCurrentlyRinging && !this.isBeeperActive) {
+          return;
+        }
+      }
       navigator.mediaSession.playbackState = 'none';
       navigator.mediaSession.metadata = null;
     } catch {}
@@ -100,7 +113,7 @@ class SoundEngine {
         if (!this.audioCtx || this.audioCtx.state === 'closed') {
           this.audioCtx = new AudioCtxClass();
         }
-        if (this.audioCtx.state === 'suspended') {
+        if (this.isAudioContextPaused(this.audioCtx)) {
           await this.audioCtx.resume().catch(() => {});
         }
       }
@@ -249,7 +262,7 @@ class SoundEngine {
         if (!this.audioCtx || this.audioCtx.state === 'closed') {
           this.audioCtx = new AudioCtxClass();
         }
-        if (this.audioCtx.state === 'suspended') {
+        if (this.isAudioContextPaused(this.audioCtx)) {
           this.audioCtx.resume().catch(() => {});
         }
       }
@@ -261,7 +274,7 @@ class SoundEngine {
       if (!this.isBeeperActive) return;
       try {
         if (!this.audioCtx || this.audioCtx.state === 'closed') return;
-        if (this.audioCtx.state === 'suspended') {
+        if (this.isAudioContextPaused(this.audioCtx)) {
           this.audioCtx.resume().catch(() => {});
         }
 
@@ -359,7 +372,7 @@ class SoundEngine {
       if (!this.audioCtx || this.audioCtx.state === 'closed') {
         this.audioCtx = new AudioCtxClass();
       }
-      if (this.audioCtx.state === 'suspended') {
+      if (this.isAudioContextPaused(this.audioCtx)) {
         this.audioCtx.resume().catch(() => {});
       }
 
@@ -475,7 +488,7 @@ class SoundEngine {
         if (!this.audioCtx || this.audioCtx.state === 'closed') {
           this.audioCtx = new AudioCtxClass();
         }
-        if (this.audioCtx.state === 'suspended') {
+        if (this.isAudioContextPaused(this.audioCtx)) {
           this.audioCtx.resume().catch(() => {});
         }
 
@@ -542,7 +555,7 @@ class SoundEngine {
         if (!this.audioCtx || this.audioCtx.state === 'closed') {
           this.audioCtx = new AudioCtxClass();
         }
-        if (this.audioCtx.state === 'suspended') {
+        if (this.isAudioContextPaused(this.audioCtx)) {
           this.audioCtx.resume().catch(() => {});
         }
 

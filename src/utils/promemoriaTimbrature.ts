@@ -10,7 +10,7 @@ export interface PromemoriaTimbraturaDue {
   tipo: TipoEventoPromemoriaTimb;
   fase: FasePromemoriaTimb;
   azioneRichiesta: 'entrata' | 'uscita';
-  isRitardo: boolean; // false = -10 min (notifica standard device), true = +10 min (notifica diversa non sirena)
+  isRitardo: boolean; // false = -10 min (notifica standard device), true = +20 min (notifica diversa non sirena)
   titolo: string;
   messaggio: string;
   dettaglioOrario: string;
@@ -147,15 +147,17 @@ export interface ValutaPromemoriaParams {
   turni: TurnoSedeOperativa[];
   corsi: CorsoFormazione[];
   timbrature: TimbraturaVolontario[];
+  minutiRitardoPromemoria?: number; // Default: 20 minuti dopo inizio/fine turno
+  promemoriaRitardoAttivo?: boolean; // Default: true (letto dalle Impostazioni Macro Categoria)
+  oreMaxFinestraUscita?: number; // Default: 12 ore dopo fine turno (coerente con auto-uscita 12h)
 }
 
 const TEN_MIN_MS = 10 * 60 * 1000;
-const TWO_HOURS_MS = 120 * 60 * 1000;
 const ENTRY_MATCH_EARLY_MS = 30 * 60 * 1000;
 
 /**
- * Calcola tutti i promemoria timbratura attivi nell'istante corrente per il volontario:
- * - Turni di servizio: -10m entrata, +10m entrata se non timbrato, -10m uscita se entrata aperta, +10m uscita se ancora aperta
+ * Calcola tutti i promemoria timbratura attivi nell'istante corrente per il volontario/dipendente:
+ * - Turni di servizio: -10m entrata, +20m (configurabile) entrata se non timbrato, -10m uscita se entrata aperta, +20m (configurabile) uscita se ancora aperta
  * - Corsi/Formazione (lezioni o sessione singola): stesse finestre e notifiche
  */
 export function valutaPromemoriaTimbratureAttivi(params: ValutaPromemoriaParams): PromemoriaTimbraturaDue[] {
@@ -166,6 +168,22 @@ export function valutaPromemoriaTimbratureAttivi(params: ValutaPromemoriaParams)
   if ((!volId && !volNomeNorm) || volId === 'vol-admin') {
     return [];
   }
+
+  const minutiRitardo =
+    typeof params.minutiRitardoPromemoria === 'number' &&
+    Number.isFinite(params.minutiRitardoPromemoria) &&
+    params.minutiRitardoPromemoria >= 1
+      ? Math.round(params.minutiRitardoPromemoria)
+      : 20;
+  const promemoriaRitardoAttivo = params.promemoriaRitardoAttivo !== false;
+  const lateReminderMs = minutiRitardo * 60 * 1000;
+  const oreMaxFinestraUscita =
+    typeof params.oreMaxFinestraUscita === 'number' &&
+    Number.isFinite(params.oreMaxFinestraUscita) &&
+    params.oreMaxFinestraUscita >= 1
+      ? params.oreMaxFinestraUscita
+      : 12;
+  const maxExitReminderWindowMs = oreMaxFinestraUscita * 60 * 60 * 1000;
 
   const nowMs = params.nowMs ?? Date.now();
   const nowDate = new Date(nowMs);
@@ -197,16 +215,18 @@ export function valutaPromemoriaTimbratureAttivi(params: ValutaPromemoriaParams)
       if (t.corsoId) return false;
       const tEntryMs = parseLocalDateTimeMs(t.data, t.orarioIngresso);
       if (tEntryMs !== null) {
-        if (tEntryMs >= startMs - ENTRY_MATCH_EARLY_MS && tEntryMs <= endMs + TWO_HOURS_MS) {
+        if (tEntryMs >= startMs - ENTRY_MATCH_EARLY_MS && tEntryMs <= endMs + maxExitReminderWindowMs) {
           return true;
         }
       }
       // In alternativa timbratura aperta sullo stesso giorno del turno
-      return !t.orarioUscita && (t.data === turno.data || t.data === todayStr);
+      return !t.orarioUscita && !t.autoChiusuraNfc24h && !t.autoChiusuraUscita12h && (t.data === turno.data || t.data === todayStr);
     });
 
     const haTimbratoEntrata = timbServizioCorrispondenti.length > 0;
-    const timbApertaUscita = timbServizioCorrispondenti.find((t) => !t.orarioUscita || t.orarioUscita.trim() === '');
+    const timbApertaUscita = timbServizioCorrispondenti.find(
+      (t) => (!t.orarioUscita || t.orarioUscita.trim() === '') && !t.autoChiusuraNfc24h && !t.autoChiusuraUscita12h
+    );
 
     // A) 10 min prima inizio turno (entrata mancante) -> Notifica standard device
     if (!haTimbratoEntrata && nowMs >= startMs - TEN_MIN_MS && nowMs < startMs) {
@@ -224,17 +244,17 @@ export function valutaPromemoriaTimbratureAttivi(params: ValutaPromemoriaParams)
       });
     }
 
-    // B) 10 min dopo inizio turno (entrata ancora mancante) -> Notifica diversa (NO sirena)
-    if (!haTimbratoEntrata && nowMs >= startMs + TEN_MIN_MS && nowMs < endMs) {
+    // B) +20 min (configurabile) dopo inizio turno (entrata ancora mancante) -> Notifica diversa (NO sirena)
+    if (promemoriaRitardoAttivo && !haTimbratoEntrata && nowMs >= startMs + lateReminderMs && nowMs < endMs) {
       risultati.push({
-        dedupKey: `turno:${turno.id}:${turno.data}:entry_after:${volId || volNomeNorm}`,
+        dedupKey: `turno:${turno.id}:${turno.data}:entry_after_${minutiRitardo}:${volId || volNomeNorm}`,
         eventId: turno.id,
         tipo: 'turno',
         fase: 'entry_after',
         azioneRichiesta: 'entrata',
         isRitardo: true,
-        titolo: '⚠️ Timbratura Ingresso Non Ancora Effettuata',
-        messaggio: `Sono passati oltre 10 minuti dall'inizio del turno (${orari.start}) presso ${sedeLabel} ma non risulta la timbratura in entrata. Effettua subito la timbratura GPS.`,
+        titolo: `⚠️ Timbratura Ingresso Non Ancora Effettuata (+${minutiRitardo} min)`,
+        messaggio: `Sono passati oltre ${minutiRitardo} minuti dall'inizio del turno (${orari.start}) presso ${sedeLabel} ma non risulta la timbratura in entrata. Effettua subito la timbratura GPS.`,
         dettaglioOrario: fasciaLabel,
         luogo: sedeLabel
       });
@@ -256,17 +276,22 @@ export function valutaPromemoriaTimbratureAttivi(params: ValutaPromemoriaParams)
       });
     }
 
-    // D) 10 min dopo fine turno (entrata ancora aperta senza uscita) -> Notifica diversa (NO sirena)
-    if (timbApertaUscita && nowMs >= endMs + TEN_MIN_MS && nowMs <= endMs + TWO_HOURS_MS) {
+    // D) +20 min (configurabile) dopo fine turno (entrata ancora aperta senza uscita) -> Notifica diversa (NO sirena)
+    if (
+      promemoriaRitardoAttivo &&
+      timbApertaUscita &&
+      nowMs >= endMs + lateReminderMs &&
+      nowMs < endMs + maxExitReminderWindowMs
+    ) {
       risultati.push({
-        dedupKey: `turno:${turno.id}:${turno.data}:exit_after:${volId || volNomeNorm}`,
+        dedupKey: `turno:${turno.id}:${turno.data}:exit_after_${minutiRitardo}:${volId || volNomeNorm}`,
         eventId: turno.id,
         tipo: 'turno',
         fase: 'exit_after',
         azioneRichiesta: 'uscita',
         isRitardo: true,
-        titolo: '🔔 Timbratura Uscita Non Effettuata (+10 min)',
-        messaggio: `Il turno presso ${sedeLabel} è terminato da oltre 10 minuti (fine ore ${orari.end}) e la tua timbratura è ancora aperta. Ricorda di timbrare l'uscita.`,
+        titolo: `🔔 Timbratura Uscita Non Effettuata (+${minutiRitardo} min)`,
+        messaggio: `Il turno presso ${sedeLabel} è terminato da oltre ${minutiRitardo} minuti (fine ore ${orari.end}) e la tua timbratura è ancora aperta. Ricorda di timbrare l'uscita (dopo ${oreMaxFinestraUscita} ore dalla fine del turno l'uscita viene chiusa in automatico e la timbratura non sarà idonea al conteggio ore).`,
         dettaglioOrario: fasciaLabel,
         luogo: sedeLabel
       });
@@ -365,7 +390,7 @@ export function valutaPromemoriaTimbratureAttivi(params: ValutaPromemoriaParams)
         if (t.corsoId !== corso.id) return false;
         if (sess.lezioneId && t.lezioneId && t.lezioneId !== sess.lezioneId) return false;
         const tEntryMs = parseLocalDateTimeMs(t.data, t.orarioIngresso);
-        if (tEntryMs !== null && tEntryMs >= startMs - ENTRY_MATCH_EARLY_MS && tEntryMs <= endMs + TWO_HOURS_MS) {
+        if (tEntryMs !== null && tEntryMs >= startMs - ENTRY_MATCH_EARLY_MS && tEntryMs <= endMs + maxExitReminderWindowMs) {
           return true;
         }
         return t.data === sess.data;
@@ -394,17 +419,17 @@ export function valutaPromemoriaTimbratureAttivi(params: ValutaPromemoriaParams)
         });
       }
 
-      // B) +10 min inizio corso/lezione -> Notifica diversa (NO sirena)
-      if (!haEntrataCorso && nowMs >= startMs + TEN_MIN_MS && nowMs < endMs) {
+      // B) +20 min (configurabile) inizio corso/lezione -> Notifica diversa (NO sirena)
+      if (promemoriaRitardoAttivo && !haEntrataCorso && nowMs >= startMs + lateReminderMs && nowMs < endMs) {
         risultati.push({
-          dedupKey: `corso:${corso.id}:${sess.sessionId}:${sess.data}:entry_after:${volId || volNomeNorm}`,
+          dedupKey: `corso:${corso.id}:${sess.sessionId}:${sess.data}:entry_after_${minutiRitardo}:${volId || volNomeNorm}`,
           eventId: corso.id,
           tipo: 'corso',
           fase: 'entry_after',
           azioneRichiesta: 'entrata',
           isRitardo: true,
-          titolo: '⚠️ Timbratura Ingresso Corso Mancante (+10 min)',
-          messaggio: `"${sess.label}" è iniziato da oltre 10 minuti (ore ${sess.orarioInizio}) presso ${sess.luogo} ma non risulta la timbratura in entrata. Timbra ora la presenza.`,
+          titolo: `⚠️ Timbratura Ingresso Corso Mancante (+${minutiRitardo} min)`,
+          messaggio: `"${sess.label}" è iniziato da oltre ${minutiRitardo} minuti (ore ${sess.orarioInizio}) presso ${sess.luogo} ma non risulta la timbratura in entrata. Timbra ora la presenza.`,
           dettaglioOrario: fasciaLabel,
           luogo: sess.luogo,
           corsoId: corso.id
@@ -428,17 +453,22 @@ export function valutaPromemoriaTimbratureAttivi(params: ValutaPromemoriaParams)
         });
       }
 
-      // D) +10 min fine corso/lezione -> Notifica diversa (NO sirena)
-      if (entrataApertaCorso && nowMs >= endMs + TEN_MIN_MS && nowMs <= endMs + TWO_HOURS_MS) {
+      // D) +20 min (configurabile) fine corso/lezione -> Notifica diversa (NO sirena)
+      if (
+        promemoriaRitardoAttivo &&
+        entrataApertaCorso &&
+        nowMs >= endMs + lateReminderMs &&
+        nowMs < endMs + maxExitReminderWindowMs
+      ) {
         risultati.push({
-          dedupKey: `corso:${corso.id}:${sess.sessionId}:${sess.data}:exit_after:${volId || volNomeNorm}`,
+          dedupKey: `corso:${corso.id}:${sess.sessionId}:${sess.data}:exit_after_${minutiRitardo}:${volId || volNomeNorm}`,
           eventId: corso.id,
           tipo: 'corso',
           fase: 'exit_after',
           azioneRichiesta: 'uscita',
           isRitardo: true,
-          titolo: '🔔 Timbratura Uscita Corso Non Effettuata (+10 min)',
-          messaggio: `La lezione "${sess.label}" presso ${sess.luogo} è terminata da oltre 10 minuti (fine ore ${sess.orarioFine}) ma non risulta ancora la timbratura in uscita.`,
+          titolo: `🔔 Timbratura Uscita Corso Non Effettuata (+${minutiRitardo} min)`,
+          messaggio: `La lezione "${sess.label}" presso ${sess.luogo} è terminata da oltre ${minutiRitardo} minuti (fine ore ${sess.orarioFine}) ma non risulta ancora la timbratura in uscita.`,
           dettaglioOrario: fasciaLabel,
           luogo: sess.luogo,
           corsoId: corso.id

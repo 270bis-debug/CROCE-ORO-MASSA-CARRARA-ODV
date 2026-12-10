@@ -97,12 +97,20 @@ export function calcolaRiepilogoOreVolontari(params: {
     .map((v) => {
       const nomeCompleto = `${v.nome || ''} ${v.cognome || ''}`.trim() || v.matricola || 'Volontario';
 
-      // 1. Ore da Timbrature valide (esclude autoChiusa24h / validaPerConteggio === false!)
+      // 1. Ore da Timbrature valide (esclude autoChiusuraNfc24h / autoChiusuraUscita12h / nonIdoneaConteggioOre!)
       let oreTimbrature = 0;
       let conteggioTimbratureValide = 0;
       for (const t of timbrature || []) {
         if (!t) continue;
-        if (t.autoChiusa24h === true || t.validaPerConteggio === false) continue;
+        if (
+          t.autoChiusa24h === true ||
+          t.autoChiusuraNfc24h === true ||
+          t.autoChiusuraUscita12h === true ||
+          t.nonIdoneaConteggioOre === true ||
+          t.validaPerConteggio === false
+        ) {
+          continue;
+        }
         const belongs =
           (t.volontarioId && t.volontarioId === v.id) ||
           matchVolontarioNome(v, t.volontarioNome);
@@ -111,8 +119,12 @@ export function calcolaRiepilogoOreVolontari(params: {
         if (!isInPeriodo(dIso, dataDa, dataA)) continue;
 
         let oreSessione = 0;
-        if (typeof t.durataMinuti === 'number' && t.durataMinuti > 0 && t.durataMinuti <= 1440) {
+        if (typeof t.oreTotali === 'number' && t.oreTotali > 0 && t.oreTotali <= 24 && t.orarioUscita) {
+          oreSessione = t.oreTotali;
+        } else if (typeof t.durataMinuti === 'number' && t.durataMinuti > 0 && t.durataMinuti <= 1440) {
           oreSessione = t.durataMinuti / 60;
+        } else if (t.orarioIngresso && t.orarioUscita) {
+          oreSessione = calcolaOreFascia(t.orarioIngresso, t.orarioUscita);
         } else if (t.oraEntrata && t.oraUscita && !t.autoChiusa24h) {
           const tIn = Date.parse(t.oraEntrata);
           const tOut = Date.parse(t.oraUscita);

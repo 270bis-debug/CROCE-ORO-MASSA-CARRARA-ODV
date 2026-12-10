@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Radio, Car, Lock, ChevronRight, KeyRound, UserPlus, Clock, ShieldCheck, CheckCircle2, AlertTriangle, Users, Globe, Fingerprint, Smartphone, Truck, Building2, MapPin } from 'lucide-react';
+import { Radio, Car, Lock, ChevronRight, KeyRound, UserPlus, Clock, ShieldCheck, CheckCircle2, AlertTriangle, Users, Globe, Fingerprint, Smartphone, Truck, Building2, MapPin, Link2 } from 'lucide-react';
 import { CroceOroLogo } from './CroceOroLogo';
 import { realtime, ConnectionInfo } from '../services/realtime';
 import { APP_VERSION_LABEL } from '../version';
@@ -37,6 +37,7 @@ interface SchermataSceltaRuoloProps {
   onApriConnessione?: () => void;
   telefoniServizio?: TelefonoServizioProfile[];
   onSelectTelefonoServizio?: (telefono: TelefonoServizioProfile) => void;
+  onApriLinkPubblici?: () => void;
 }
 
 export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
@@ -53,6 +54,7 @@ export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
   onApriConnessione,
   telefoniServizio = [],
   onSelectTelefonoServizio,
+  onApriLinkPubblici,
 }) => {
   const [modalitaCentrale, setModalitaCentrale] = useState<'chiuso' | 'admin' | 'operatore'>('chiuso');
   const [adminTentativiErrati, setAdminTentativiErrati] = useState<number>(0);
@@ -1113,6 +1115,51 @@ export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
                 )}
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Accesso libero senza credenziali ai Link & Materiali Pubblici */}
+      {onApriLinkPubblici && (
+        <div className="relative z-10 max-w-4xl mx-auto w-full mb-3">
+          <div
+            className={
+              isWeb
+                ? 'rounded-2xl p-3 sm:p-3.5 border-2 border-emerald-500/70 bg-emerald-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm'
+                : 'rounded-2xl p-3 sm:p-3.5 border border-emerald-500/40 bg-slate-900/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-lg'
+            }
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={
+                  isWeb
+                    ? 'w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0'
+                    : 'w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center shrink-0'
+                }
+              >
+                <Link2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className={`text-xs sm:text-sm font-black flex items-center gap-1.5 flex-wrap ${isWeb ? 'text-slate-900' : 'text-white'}`}>
+                  <span>Link &amp; Materiali Pubblici dell&apos;Associazione</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${isWeb ? 'bg-emerald-200 text-emerald-950' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'}`}>
+                    Senza Credenziali
+                  </span>
+                </div>
+                <p className={`text-[11px] truncate ${isWeb ? 'text-slate-700' : 'text-slate-400'}`}>
+                  Consulta siti pubblici, CFR Toscana, cartelle aperte e risorse pubblicate dal Direttivo senza effettuare l&apos;accesso.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onApriLinkPubblici}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow shrink-0 cursor-pointer active:scale-95 transition-all"
+            >
+              <Globe className="w-4 h-4" />
+              <span>Apri Link Pubblici</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
           </div>
         </div>
       )}

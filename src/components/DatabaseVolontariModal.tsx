@@ -49,7 +49,9 @@ import {
   Save,
   Copy,
   Briefcase,
-  HeartHandshake
+  HeartHandshake,
+  GraduationCap,
+  CheckCircle2
 } from 'lucide-react';
 import { CroceOroLogo } from './CroceOroLogo';
 import { SignaturePad } from './SignaturePad';
@@ -141,12 +143,15 @@ import { ModalCompilaDomandaIscrizione } from './ModalCompilaDomandaIscrizione';
 import { scaricaPDFDomandaIscrizione } from '../utils/pdfDomandaIscrizione';
 import { MappaGeolocalizzazioneResidenza, DatiResidenzaMultiCampo } from './MappaGeolocalizzazioneResidenza';
 import { calcolaCodiceFiscale, decodificaCodiceFiscale } from '../utils/codiceFiscale';
+import { normalizzaTokenNfc } from '../utils/raspberryNfc';
 import {
   TimbraturaVolontario,
   ArticoloVestiarioMagazzino,
   MovimentoMagazzino,
   ChiaveVestiarioAccount,
-  ContattoEsterno
+  ContattoEsterno,
+  CorsoFormazione,
+  PartecipanteCorso
 } from '../types/adminTypes';
 import {
   isTimbraturaAttualmentePresente,
@@ -229,12 +234,13 @@ export interface Volontario {
   datoreLavoroTipo?: 'associazione' | 'ente_esterno'; // Per personale dipendente: dipendente associazione o di altro soggetto giuridico
   datoreLavoroEnteId?: string; // ID dell'Ente di Collaborazione collegato (da Contatti)
   datoreLavoroEnteNome?: string; // Denominazione editabile del soggetto giuridico / datore di lavoro
+  codiceNfcBadge?: string; // UID o codice NFC opzionale smartphone/tessera per timbratura su lettore NFC Raspberry di sede
 }
 
 export interface DatabaseVolontariModalInitialAction {
   mode: 'nuovo' | 'fascicolo';
   volontario?: Volontario;
-  tab?: 'anagrafica' | 'tesseramento' | 'documenti' | 'vestiario' | 'domanda_iscrizione';
+  tab?: 'anagrafica' | 'tesseramento' | 'documenti' | 'vestiario' | 'domanda_iscrizione' | 'formazione';
   directOnly?: boolean;
   isDipendente?: boolean;
 }
@@ -255,6 +261,7 @@ interface DatabaseVolontariModalProps {
   movimentiMagazzino?: MovimentoMagazzino[];
   onAggiornaMovimentiMagazzino?: (nuovi: MovimentoMagazzino[]) => void;
   contatti?: ContattoEsterno[];
+  corsiFormazione?: CorsoFormazione[];
   initialAction?: DatabaseVolontariModalInitialAction | null;
 }
 
@@ -274,6 +281,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   movimentiMagazzino = [],
   onAggiornaMovimentiMagazzino,
   contatti = [],
+  corsiFormazione = [],
   initialAction = null
 }) => {
   const [adminSbloccato, setAdminSbloccato] = useState(false);
@@ -334,7 +342,55 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   // Modale Aggiungi / Modifica
   const [modaleEditAperta, setModaleEditAperta] = useState(false);
   const [volontarioInModifica, setVolontarioInModifica] = useState<Volontario | null>(null);
-  const [tabModaleEdit, setTabModaleEdit] = useState<'anagrafica' | 'tesseramento' | 'documenti' | 'vestiario' | 'domanda_iscrizione'>('anagrafica');
+  const [tabModaleEdit, setTabModaleEdit] = useState<'anagrafica' | 'tesseramento' | 'documenti' | 'vestiario' | 'domanda_iscrizione' | 'formazione'>('anagrafica');
+  const [filtroCorsiScheda, setFiltroCorsiScheda] = useState<'tutti' | 'superati' | 'in_corso' | 'scadenze'>('tutti');
+
+  const corsiVolontarioInModifica = React.useMemo(() => {
+    if (!volontarioInModifica || !Array.isArray(corsiFormazione) || corsiFormazione.length === 0) {
+      return [] as Array<{ corso: CorsoFormazione; partecipante: PartecipanteCorso }>;
+    }
+    const volId = (volontarioInModifica.id || '').trim();
+    const normNomeCognome = `${volontarioInModifica.nome || ''} ${volontarioInModifica.cognome || ''}`
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+    const normCognomeNome = `${volontarioInModifica.cognome || ''} ${volontarioInModifica.nome || ''}`
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+
+    const rows: Array<{ corso: CorsoFormazione; partecipante: PartecipanteCorso }> = [];
+    for (const corso of corsiFormazione) {
+      if (!corso || !Array.isArray(corso.iscritti)) continue;
+      const part = corso.iscritti.find((isc) => {
+        if (!isc) return false;
+        if (volId && isc.volontarioId && isc.volontarioId.trim() === volId) return true;
+        const n = (isc.volontarioNome || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        return Boolean(n && (n === normNomeCognome || n === normCognomeNome));
+      });
+      if (part) {
+        rows.push({ corso, partecipante: part });
+      }
+    }
+
+    rows.sort((a, b) => {
+      const da = a.corso.dataInizio || a.partecipante.dataRilascioAttestato || '';
+      const db = b.corso.dataInizio || b.partecipante.dataRilascioAttestato || '';
+      return db.localeCompare(da);
+    });
+    return rows;
+  }, [volontarioInModifica, corsiFormazione]);
+
+  const haBrevettoInScadenzaOScaduto = React.useMemo(() => {
+    const oggiMs = new Date().setHours(0, 0, 0, 0);
+    return corsiVolontarioInModifica.some(({ partecipante }) => {
+      if (!partecipante.scadenzaBrevetto) return false;
+      const scadMs = new Date(`${partecipante.scadenzaBrevetto.slice(0, 10)}T00:00:00`).getTime();
+      if (Number.isNaN(scadMs)) return false;
+      const diffGiorni = Math.ceil((scadMs - oggiMs) / 86400000);
+      return diffGiorni <= 60;
+    });
+  }, [corsiVolontarioInModifica]);
   const [formMacroCategorie, setFormMacroCategorie] = useState<MacroCategoriaId[]>([]);
   const [formDomandaIscrizioneDati, setFormDomandaIscrizioneDati] = useState<any>(undefined);
   const [formDomandaIscrizioneFirmata, setFormDomandaIscrizioneFirmata] = useState<DocumentoFirmatoArchiviato | undefined>(undefined);
@@ -367,6 +423,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   const [feedbackCF, setFeedbackCF] = useState<{ tipo: 'success' | 'error'; testo: string } | null>(null);
 
   const [formMatricola, setFormMatricola] = useState('');
+  const [formCodiceNfcBadge, setFormCodiceNfcBadge] = useState('');
   const [formQualifica, setFormQualifica] = useState<Volontario['qualifica']>('Autista');
   // Mansioni multiple assegnate contemporaneamente (nuova gestione dinamica)
   const [formMansioni, setFormMansioni] = useState<string[]>(['Autista Soccorritore 118']);
@@ -535,6 +592,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       comuneNascita: formComuneNascita.trim() || undefined,
       provinciaNascita: formProvinciaNascita.trim().toUpperCase() || undefined,
       matricola: formMatricola.trim() || (formProfiloCentrale ? 'OP' : 'VOL'),
+      codiceNfcBadge: normalizzaTokenNfc(formCodiceNfcBadge) || undefined,
       qualifica: formQualifica,
       mansione: formQualifica,
       mansioni: formMansioni.length > 0 ? formMansioni : [formQualifica],
@@ -2072,6 +2130,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
         ? `DIP-${Math.floor(100 + Math.random() * 900)}`
         : `VOL-${Math.floor(100 + Math.random() * 900)}`
     );
+    setFormCodiceNfcBadge('');
     setFormQualifica('Autista');
     setFormCaricaDirettivo('Nessuna');
     setFormTelefono('');
@@ -2185,6 +2244,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     }
 
     setFormMatricola(volontario.matricola || '');
+    setFormCodiceNfcBadge(volontario.codiceNfcBadge || '');
     const mList = getMansioniVolontario(volontario);
     setFormMansioni(mList);
     setFormQualifica(volontario.mansione || mList[0] || volontario.qualifica || 'Autista');
@@ -2496,6 +2556,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
               comuneNascita: formComuneNascita.trim() || undefined,
               provinciaNascita: formProvinciaNascita.trim().toUpperCase() || undefined,
               matricola: formMatricola.trim(),
+              codiceNfcBadge: normalizzaTokenNfc(formCodiceNfcBadge) || undefined,
               qualifica: formQualifica,
               mansione: formQualifica,
               mansioni: formMansioni.length > 0 ? formMansioni : [formQualifica],
@@ -2586,6 +2647,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
         matricola:
           formMatricola.trim() ||
           (formIsDipendente ? `DIP-${Math.floor(100 + Math.random() * 900)}` : calcolaProssimaMatricola(formProfiloCentrale)),
+        codiceNfcBadge: normalizzaTokenNfc(formCodiceNfcBadge) || undefined,
         qualifica: formQualifica,
         mansione: formQualifica,
         mansioni: formMansioni.length > 0 ? formMansioni : [formQualifica],
@@ -5351,6 +5413,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                     <Users className="w-5 h-5 text-amber-400" />
                   ) : tabModaleEdit === 'documenti' || tabModaleEdit === 'domanda_iscrizione' ? (
                     <FileText className="w-5 h-5 text-amber-400" />
+                  ) : tabModaleEdit === 'formazione' ? (
+                    <GraduationCap className="w-5 h-5 text-amber-400" />
                   ) : (
                     <Shirt className="w-5 h-5 text-amber-400" />
                   )}
@@ -5373,7 +5437,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                   <p className="text-xs text-slate-400">
                     {formIsDipendente
                       ? 'Anagrafica dipendente, sezioni territoriali, credenziali, documenti, patente, corsi e vestiario DPI'
-                      : 'Gestione anagrafica, credenziali, documenti, patente e vestiario DPI'}
+                      : 'Gestione anagrafica, credenziali, documenti, patente, corsi e vestiario DPI'}
                   </p>
                 </div>
               </div>
@@ -5458,6 +5522,30 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>Domanda Iscrizione</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTabModaleEdit('formazione')}
+                className={`px-3.5 py-2 font-bold text-xs rounded-t-xl border-b-2 flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  tabModaleEdit === 'formazione'
+                    ? 'border-amber-400 text-amber-300 bg-slate-900/90'
+                    : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>4. Corsi & Formazione</span>
+                {corsiVolontarioInModifica.length > 0 && (
+                  <span className="ml-1 px-1.5 py-0.2 bg-indigo-500 text-white font-black rounded-full text-[10px]">
+                    {corsiVolontarioInModifica.length}
+                  </span>
+                )}
+                {haBrevettoInScadenzaOScaduto && (
+                  <span
+                    className="w-2 h-2 rounded-full bg-red-500 animate-ping ml-0.5"
+                    title="Presente almeno un brevetto scaduto o in scadenza entro 60 giorni"
+                  />
+                )}
               </button>
             </div>
 
@@ -5770,6 +5858,20 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                           className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none font-mono"
                         />
                       </div>
+                    </div>
+
+                    {/* Abbinamento NFC Smartphone / Badge per timbratura su lettore NFC Raspberry di Sede */}
+                    <div className="p-2.5 rounded-xl bg-cyan-950/25 border border-cyan-500/35 space-y-1.5">
+                      <label className="block text-[11px] font-bold text-cyan-200">
+                        UID NFC Smartphone o Badge (Opzionale — Abbinamento Lettore Raspberry Sede)
+                      </label>
+                      <input
+                        type="text"
+                        value={formCodiceNfcBadge}
+                        onChange={(e) => setFormCodiceNfcBadge(e.target.value)}
+                        placeholder="Opzionale: UID esadecimale del chip NFC smartphone/tessera (es. 04A12B3C)"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-cyan-800/60 text-cyan-100 text-xs focus:ring-1 focus:ring-cyan-400 focus:outline-none font-mono placeholder-slate-500"
+                      />
                     </div>
 
                     {/* Modulo Rapido per Creare una Nuova Mansione direttamente nel Fascicolo */}
@@ -7245,6 +7347,366 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                   onNotificaRadio={onNotificaRadio}
                 />
               )}
+
+              {/* TAB 4: CORSI & FORMAZIONE PERSONALE (RIEPILOGO COMPLETO) */}
+              {tabModaleEdit === 'formazione' && (() => {
+                const oggiMs = new Date().setHours(0, 0, 0, 0);
+                const calcolaStatoScadenzaBrevetto = (iso?: string) => {
+                  if (!iso) return null;
+                  const clean = iso.slice(0, 10);
+                  const ms = new Date(`${clean}T00:00:00`).getTime();
+                  if (Number.isNaN(ms)) return null;
+                  const giorni = Math.ceil((ms - oggiMs) / 86400000);
+                  if (giorni < 0) return { label: `Scaduto da ${Math.abs(giorni)} gg`, tone: 'red' as const, giorni };
+                  if (giorni <= 60) return { label: `Scade tra ${giorni} gg`, tone: 'amber' as const, giorni };
+                  return { label: `Valido fino al ${formatDateItaly(clean)}`, tone: 'emerald' as const, giorni };
+                };
+
+                const totaleCorsi = corsiVolontarioInModifica.length;
+                const corsiSuperati = corsiVolontarioInModifica.filter(
+                  (r) => r.partecipante.esito === 'Idoneo / Superato'
+                ).length;
+                const totaleMinuti = corsiVolontarioInModifica.reduce((acc, r) => {
+                  if (typeof r.partecipante.minutiFrequentatiTotali === 'number' && r.partecipante.minutiFrequentatiTotali > 0) {
+                    return acc + r.partecipante.minutiFrequentatiTotali;
+                  }
+                  return acc + Math.round((r.partecipante.oreFrequentate || 0) * 60);
+                }, 0);
+                const oreFormativeLabel =
+                  totaleMinuti > 0
+                    ? `${Math.floor(totaleMinuti / 60)}h ${String(totaleMinuti % 60).padStart(2, '0')}m`
+                    : '0h 00m';
+                const attestatiEmessi = corsiVolontarioInModifica.filter(
+                  (r) => Boolean(r.partecipante.numeroAttestato || r.partecipante.dataRilascioAttestato)
+                ).length;
+                const brevettiConScadenza = corsiVolontarioInModifica.filter((r) => Boolean(r.partecipante.scadenzaBrevetto));
+
+                const corsiFiltrati = corsiVolontarioInModifica.filter(({ corso, partecipante }) => {
+                  if (filtroCorsiScheda === 'superati') return partecipante.esito === 'Idoneo / Superato';
+                  if (filtroCorsiScheda === 'in_corso') {
+                    return (
+                      partecipante.esito === 'Iscritto' ||
+                      partecipante.esito === 'In Frequenza' ||
+                      corso.stato === 'In Corso' ||
+                      corso.stato === 'Programmato'
+                    );
+                  }
+                  if (filtroCorsiScheda === 'scadenze') return Boolean(partecipante.scadenzaBrevetto);
+                  return true;
+                });
+
+                const mansioniAcquisite = Array.from(
+                  new Set(
+                    corsiVolontarioInModifica
+                      .filter((r) => r.partecipante.esito === 'Idoneo / Superato' && r.corso.mansioneRilasciata)
+                      .map((r) => r.corso.mansioneRilasciata as string)
+                  )
+                );
+
+                return (
+                  <div className="space-y-4">
+                    {/* Intestazione Fascicolo Formativo */}
+                    <div className="p-4 rounded-2xl bg-indigo-950/30 border border-indigo-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center shrink-0">
+                          <GraduationCap className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h5 className="text-sm font-black text-white uppercase tracking-wide">
+                            Libretto Formativo &amp; Corsi Frequentati
+                          </h5>
+                          <p className="text-xs text-slate-300 mt-0.5">
+                            Riepilogo automatico di tutti i corsi, seminari, ore di frequenza, esami, attestati e scadenze brevetti registrati per{' '}
+                            <strong className="text-white">
+                              {volontarioInModifica
+                                ? `${volontarioInModifica.nome} ${volontarioInModifica.cognome}`
+                                : 'questo profilo'}
+                            </strong>
+                            .
+                          </p>
+                        </div>
+                      </div>
+                      {mansioniAcquisite.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 sm:justify-end">
+                          {mansioniAcquisite.map((m) => (
+                            <span
+                              key={m}
+                              className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-black uppercase flex items-center gap-1"
+                            >
+                              <Award className="w-3 h-3" />
+                              {m}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* KPI Formazione */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="p-3 rounded-2xl bg-slate-950/70 border border-slate-800">
+                        <div className="text-[10px] font-bold uppercase text-slate-400">Corsi Totali</div>
+                        <div className="text-xl font-black text-white mt-0.5">{totaleCorsi}</div>
+                        <div className="text-[10px] text-slate-500">Iscrizioni in archivio</div>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-950/70 border border-emerald-500/30">
+                        <div className="text-[10px] font-bold uppercase text-emerald-400">Superati / Idonei</div>
+                        <div className="text-xl font-black text-emerald-300 mt-0.5">{corsiSuperati}</div>
+                        <div className="text-[10px] text-slate-400">Corsi completati</div>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-950/70 border border-indigo-500/30">
+                        <div className="text-[10px] font-bold uppercase text-indigo-300">Ore Formative</div>
+                        <div className="text-xl font-black text-indigo-200 mt-0.5 font-mono">{oreFormativeLabel}</div>
+                        <div className="text-[10px] text-slate-400">Frequenza cumulata</div>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-950/70 border border-amber-500/30">
+                        <div className="text-[10px] font-bold uppercase text-amber-300">Attestati / Brevetti</div>
+                        <div className="text-xl font-black text-amber-200 mt-0.5">{attestatiEmessi}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {brevettiConScadenza.length > 0
+                            ? `${brevettiConScadenza.length} con scadenza`
+                            : 'Nessuna scadenza attiva'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {!volontarioInModifica ? (
+                      <div className="p-6 rounded-2xl bg-slate-950/60 border border-dashed border-slate-700 text-center space-y-1.5">
+                        <GraduationCap className="w-8 h-8 text-slate-500 mx-auto" />
+                        <p className="text-xs font-bold text-slate-300">
+                          Salva prima la nuova scheda anagrafica per collegare i corsi di formazione.
+                        </p>
+                      </div>
+                    ) : totaleCorsi === 0 ? (
+                      <div className="p-6 rounded-2xl bg-slate-950/60 border border-dashed border-slate-700 text-center space-y-2">
+                        <GraduationCap className="w-9 h-9 text-slate-500 mx-auto" />
+                        <div className="text-sm font-bold text-slate-200">
+                          Nessun corso o formazione registrato per {volontarioInModifica.nome} {volontarioInModifica.cognome}
+                        </div>
+                        <p className="text-xs text-slate-400 max-w-md mx-auto">
+                          Appena la persona viene iscritta a un corso o seminario nella sezione <strong>Corsi &amp; Formazione</strong>, tutti i corsi, le ore di presenza, gli esami e gli attestati compariranno automaticamente qui.
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        {/* Filtri rapidi */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              { id: 'tutti', label: `Tutti (${totaleCorsi})` },
+                              { id: 'superati', label: `Idoneo / Superato (${corsiSuperati})` },
+                              {
+                                id: 'in_corso',
+                                label: `In Corso / Programmati (${
+                                  corsiVolontarioInModifica.filter(
+                                    (r) =>
+                                      r.partecipante.esito === 'Iscritto' ||
+                                      r.partecipante.esito === 'In Frequenza' ||
+                                      r.corso.stato === 'In Corso' ||
+                                      r.corso.stato === 'Programmato'
+                                  ).length
+                                })`,
+                              },
+                              { id: 'scadenze', label: `Con Scadenza Brevetto (${brevettiConScadenza.length})` },
+                            ] as const
+                          ).map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setFiltroCorsiScheda(f.id)}
+                              className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                                filtroCorsiScheda === f.id
+                                  ? 'bg-indigo-600 text-white border-indigo-400 shadow'
+                                  : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Elenco Corsi */}
+                        {corsiFiltrati.length === 0 ? (
+                          <div className="p-5 rounded-2xl bg-slate-950/60 border border-slate-800 text-center text-xs text-slate-400">
+                            Nessun corso corrisponde al filtro selezionato.
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {corsiFiltrati.map(({ corso, partecipante }) => {
+                              const scadenzaInfo = calcolaStatoScadenzaBrevetto(partecipante.scadenzaBrevetto);
+                              const percFrequenza =
+                                corso.oreTotali > 0
+                                  ? Math.min(100, Math.round(((partecipante.oreFrequentate || 0) / corso.oreTotali) * 100))
+                                  : 0;
+                              const esitoColor =
+                                partecipante.esito === 'Idoneo / Superato'
+                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                  : partecipante.esito === 'Non Idoneo' || partecipante.esito === 'Ritirato'
+                                  ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                  : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+                              const statoCorsoColor =
+                                corso.stato === 'Concluso'
+                                  ? 'bg-slate-800 text-slate-300 border-slate-700'
+                                  : corso.stato === 'In Corso'
+                                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                                  : corso.stato === 'Annullato'
+                                  ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                  : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40';
+                              const numLezioniTimbrate = Array.isArray(partecipante.timbratureLezioni)
+                                ? partecipante.timbratureLezioni.filter(
+                                    (tl) => Boolean(tl.timbraturaEntrata || tl.timbraturaUscita || (tl.oreFrequentate || 0) > 0)
+                                  ).length
+                                : 0;
+
+                              return (
+                                <div
+                                  key={`${corso.id}-${partecipante.volontarioId || partecipante.volontarioNome}`}
+                                  className="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 hover:border-indigo-500/40 transition-colors space-y-2.5"
+                                >
+                                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                                    <div className="min-w-0 space-y-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {corso.codiceCorso && (
+                                          <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-mono font-bold text-amber-300">
+                                            {corso.codiceCorso}
+                                          </span>
+                                        )}
+                                        <span className="px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-bold text-indigo-200">
+                                          {corso.tipologia}
+                                        </span>
+                                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${statoCorsoColor}`}>
+                                          Corso: {corso.stato}
+                                        </span>
+                                      </div>
+                                      <h6 className="text-sm font-black text-white leading-snug">
+                                        {corso.titolo}
+                                      </h6>
+                                      {corso.sottotitolo && (
+                                        <p className="text-[11px] text-slate-400 italic">{corso.sottotitolo}</p>
+                                      )}
+                                    </div>
+
+                                    <div className="flex flex-wrap sm:flex-col items-end gap-1.5 shrink-0">
+                                      <span className={`px-2.5 py-1 rounded-xl border text-[11px] font-black flex items-center gap-1 ${esitoColor}`}>
+                                        {partecipante.esito === 'Idoneo / Superato' && <CheckCircle2 className="w-3.5 h-3.5" />}
+                                        <span>{partecipante.esito}</span>
+                                      </span>
+                                      {scadenzaInfo && (
+                                        <span
+                                          className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${
+                                            scadenzaInfo.tone === 'red'
+                                              ? 'bg-red-500/20 text-red-200 border-red-500/50'
+                                              : scadenzaInfo.tone === 'amber'
+                                              ? 'bg-amber-500/20 text-amber-200 border-amber-500/50'
+                                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                          }`}
+                                        >
+                                          {scadenzaInfo.tone === 'red' ? '⚠️ ' : scadenzaInfo.tone === 'amber' ? '⏳ ' : '✓ '}
+                                          Brevetto: {scadenzaInfo.label}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Dettagli corso */}
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-300 bg-slate-900/70 rounded-xl p-2.5 border border-slate-800/80">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                      <span className="truncate">
+                                        {corso.dataInizio ? formatDateItaly(corso.dataInizio) : '—'}
+                                        {corso.dataFine && corso.dataFine !== corso.dataInizio
+                                          ? ` → ${formatDateItaly(corso.dataFine)}`
+                                          : ''}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <MapPin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                      <span className="truncate" title={corso.sedeCorso || corso.aulaFormazioneNome || ''}>
+                                        {corso.aulaFormazioneNome || corso.sedeCorso || 'Sede associativa'}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <Users className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                                      <span className="truncate" title={corso.docenteFormatore || corso.enteAccreditato || ''}>
+                                        {corso.docenteFormatore || corso.enteAccreditato || 'Formatore interno'}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  {/* Barra frequenza + attestato/esame */}
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center pt-0.5">
+                                    <div className="space-y-1">
+                                      <div className="flex items-center justify-between text-[11px]">
+                                        <span className="text-slate-400 font-semibold flex items-center gap-1">
+                                          <Clock className="w-3 h-3 text-indigo-400" />
+                                          Frequenza registrata
+                                        </span>
+                                        <span className="font-mono font-bold text-white">
+                                          {partecipante.oreEMinutiTesto || `${partecipante.oreFrequentate || 0}h`} / {corso.oreTotali || 0}h ({percFrequenza}%)
+                                        </span>
+                                      </div>
+                                      <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                        <div
+                                          className={`h-full rounded-full transition-all ${
+                                            percFrequenza >= 80 ? 'bg-emerald-500' : percFrequenza >= 50 ? 'bg-amber-500' : 'bg-indigo-500'
+                                          }`}
+                                          style={{ width: `${percFrequenza}%` }}
+                                        />
+                                      </div>
+                                      {numLezioniTimbrate > 0 && (
+                                        <div className="text-[10px] text-slate-400">
+                                          Lezioni timbrate: <strong className="text-slate-200">{numLezioniTimbrate}</strong>
+                                          {Array.isArray(corso.lezioni) && corso.lezioni.length > 0
+                                            ? ` / ${corso.lezioni.length}`
+                                            : ''}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center sm:justify-end gap-1.5 text-[10.5px]">
+                                      {partecipante.numeroAttestato && (
+                                        <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 font-bold flex items-center gap-1">
+                                          <Award className="w-3.5 h-3.5 text-amber-400" />
+                                          Attestato n. {partecipante.numeroAttestato}
+                                        </span>
+                                      )}
+                                      {partecipante.dataRilascioAttestato && (
+                                        <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300">
+                                          Rilasciato: {formatDateItaly(partecipante.dataRilascioAttestato)}
+                                        </span>
+                                      )}
+                                      {corso.prevedeEsame && partecipante.esitoEsame && partecipante.esitoEsame !== 'Non Previsto' && (
+                                        <span
+                                          className={`px-2 py-1 rounded-lg border font-bold ${
+                                            partecipante.esitoEsame === 'Superato'
+                                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                              : partecipante.esitoEsame === 'Non Superato'
+                                              ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                                              : 'bg-slate-900 border-slate-700 text-slate-300'
+                                          }`}
+                                        >
+                                          Esame: {partecipante.esitoEsame}
+                                          {partecipante.votoEsame !== undefined && partecipante.votoEsame !== ''
+                                            ? ` (${partecipante.votoEsame})`
+                                            : ''}
+                                        </span>
+                                      )}
+                                      {corso.mansioneRilasciata && (
+                                        <span className="px-2 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 font-semibold">
+                                          Mansione: {corso.mansioneRilasciata}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Footer Modale Fisso su Riga Unica */}

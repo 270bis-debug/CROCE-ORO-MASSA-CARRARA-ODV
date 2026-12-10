@@ -20,11 +20,14 @@ import {
   Sparkles,
   MapPin,
   Tag,
-  Truck
+  Truck,
+  Bell
 } from 'lucide-react';
 import { ArticoloVestiarioMagazzino, AttrezzaturaOperativa, MovimentoMagazzino, ContattoEsterno, ChiaveVestiarioAccount } from '../../types/adminTypes';
+import type { Volontario } from '../DatabaseVolontariModal';
 import { TAGLIE_DISPONIBILI } from '../../data/vestiarioDocumenti';
 import { inviaNotificaModificaAdmin } from '../../utils/notificaModificaAdmin';
+import { getRegolaNotificaModificaMovimentiMagazzino } from '../../utils/impostazioniMacroCategorieStore';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
 import { realtime } from '../../services/realtime';
@@ -48,6 +51,7 @@ interface SezioneMagazzinoProps {
   isAdmin?: boolean;
   onNotificaRadio?: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
   contatti?: ContattoEsterno[];
+  volontari?: Volontario[];
   allowedSubtabs?: string[] | null;
 }
 
@@ -62,6 +66,7 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
   isAdmin = true,
   onNotificaRadio,
   contatti = [],
+  volontari = [],
   allowedSubtabs = null
 }) => {
   const nomiSubCustom = useNomiSottosezioniCustom();
@@ -110,13 +115,16 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
   const [formAttrRevisione, setFormAttrRevisione] = useState('2027-06-30');
   const [formAttrNote, setFormAttrNote] = useState('');
 
-  // Modale Registrazione Carico / Scarico Rapido
+  // Modale Registrazione / Modifica Carico / Scarico Rapido
   const [modaleMovimentoAperta, setModaleMovimentoAperta] = useState(false);
+  const [movInModifica, setMovInModifica] = useState<MovimentoMagazzino | null>(null);
+  const [formMovData, setFormMovData] = useState('');
   const [formMovTipo, setFormMovTipo] = useState<MovimentoMagazzino['tipo']>('Carico Fornitore');
   const [formMovArticolo, setFormMovArticolo] = useState('');
   const [formMovQuantita, setFormMovQuantita] = useState(1);
   const [formMovDestinatario, setFormMovDestinatario] = useState('');
   const [formMovNote, setFormMovNote] = useState('');
+  const [formMovMotivoModifica, setFormMovMotivoModifica] = useState('');
 
   // Notifiche
   const [avviso, setAvviso] = useState<string | null>(null);
@@ -324,12 +332,199 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
     setAttrInModifica(null);
   };
 
-  // Registra Movimento Magazzino
+  const apriModificaMovimento = (m: MovimentoMagazzino) => {
+    setMovInModifica(m);
+    setFormMovData(m.data || formatDateTimeItaly());
+    setFormMovTipo(m.tipo);
+    setFormMovArticolo(m.articoloNome || '');
+    setFormMovQuantita(Number(m.quantita) || 1);
+    setFormMovDestinatario(m.destinatarioOOrigine || '');
+    setFormMovNote(m.note || '');
+    setFormMovMotivoModifica('');
+    setModaleMovimentoAperta(true);
+  };
+
+  // Risolve ID ed email del/dei Presidente/i dall'archivio anagrafiche
+  const risolviDestinatariPresidente = () => {
+    const lista = Array.isArray(volontari) ? volontari : [];
+    const matchStrict = lista.filter((v) => {
+      if (!v || v.approvato === false || v.bloccatoPerTentativi) return false;
+      const text = `${v.caricaConsiglioDirettivo || ''} ${v.qualifica || ''}`.toLowerCase();
+      return /\bpresidente\b/.test(text) && !/vice[\s-]*presidente/.test(text);
+    });
+    const presidenti =
+      matchStrict.length > 0
+        ? matchStrict
+        : lista.filter((v) => {
+            if (!v || v.approvato === false || v.bloccatoPerTentativi) return false;
+            const text = `${v.caricaConsiglioDirettivo || ''} ${v.qualifica || ''}`.toLowerCase();
+            return text.includes('presidente');
+          });
+    const ids = Array.from(new Set(presidenti.map((p) => String(p.id || '').trim()).filter(Boolean)));
+    const emails = Array.from(
+      new Set([
+        'presidenza@croceoro.org',
+        ...presidenti
+          .map((p) => String((p as any).emailNotifiche || p.email || '').trim().toLowerCase())
+          .filter((em) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)),
+      ])
+    );
+    return { ids, emails };
+  };
+
+  // Registra o Modifica Movimento Magazzino
   const handleRegistraMovimento = (e: React.FormEvent) => {
     e.preventDefault();
+    const isCaricoTipo = (tipo: MovimentoMagazzino['tipo']) =>
+      tipo === 'Carico Fornitore' || tipo === 'Reso a Magazzino';
+    const trovaArticoloVestiario = (nomeArt: string) =>
+      vestiarioMagazzino.find(
+        (v) => v.nome === nomeArt || `${v.nome} (Taglia ${v.taglia})` === nomeArt
+      );
+
+    if (movInModifica) {
+      const nowTs = Date.now();
+      const dataOraModifica = formatDateTimeItaly();
+      const nuovaQta = Math.max(1, Number(formMovQuantita) || 1);
+      const nuovoArticolo = formMovArticolo.trim();
+      const nuovoDest = formMovDestinatario.trim();
+      const nuovaData = formMovData.trim() || movInModifica.data;
+      const nuoveNote = formMovNote.trim();
+      const motivoModifica = formMovMotivoModifica.trim();
+
+      const movAggiornato: MovimentoMagazzino = {
+        ...movInModifica,
+        data: nuovaData,
+        tipo: formMovTipo,
+        articoloNome: nuovoArticolo,
+        quantita: nuovaQta,
+        destinatarioOOrigine: nuovoDest,
+        note: nuoveNote || undefined,
+        ultimaModificaDa: operatoreCorrente,
+        ultimaModificaIl: dataOraModifica,
+        motivoModifica: motivoModifica || movInModifica.motivoModifica,
+      };
+
+      const movimentiAggiornati = movimenti.map((item) =>
+        item.id === movInModifica.id ? movAggiornato : item
+      );
+      onAggiornaMovimenti(movimentiAggiornati);
+
+      // Riconciliazione automatica giacenze se l'articolo corrisponde al magazzino vestiario
+      const vecchioArt = trovaArticoloVestiario(movInModifica.articoloNome);
+      const nuovoArt = trovaArticoloVestiario(nuovoArticolo);
+      const vecchioDelta = (isCaricoTipo(movInModifica.tipo) ? 1 : -1) * (Number(movInModifica.quantita) || 0);
+      const nuovoDelta = (isCaricoTipo(formMovTipo) ? 1 : -1) * nuovaQta;
+      if (vecchioArt || nuovoArt) {
+        const vestAgg = vestiarioMagazzino.map((v) => {
+          let deltaTot = 0;
+          if (vecchioArt && v.id === vecchioArt.id) deltaTot -= vecchioDelta;
+          if (nuovoArt && v.id === nuovoArt.id) deltaTot += nuovoDelta;
+          if (deltaTot === 0) return v;
+          return { ...v, giacenzaAttuale: Math.max(0, v.giacenzaAttuale + deltaTot) };
+        });
+        onAggiornaVestiario(vestAgg);
+      }
+
+      // Costruisce riepilogo puntuale delle variazioni per audit email & push al Presidente
+      const variazioni: string[] = [];
+      if (movInModifica.data !== movAggiornato.data) {
+        variazioni.push(`Data/Ora: "${movInModifica.data}" → "${movAggiornato.data}"`);
+      }
+      if (movInModifica.tipo !== movAggiornato.tipo) {
+        variazioni.push(`Tipologia: "${movInModifica.tipo}" → "${movAggiornato.tipo}"`);
+      }
+      if (movInModifica.articoloNome !== movAggiornato.articoloNome) {
+        variazioni.push(`Articolo: "${movInModifica.articoloNome}" → "${movAggiornato.articoloNome}"`);
+      }
+      if (Number(movInModifica.quantita) !== Number(movAggiornato.quantita)) {
+        variazioni.push(`Quantità: ${movInModifica.quantita} pz → ${movAggiornato.quantita} pz`);
+      }
+      if ((movInModifica.destinatarioOOrigine || '') !== (movAggiornato.destinatarioOOrigine || '')) {
+        variazioni.push(
+          `Destinatario/Origine: "${movInModifica.destinatarioOOrigine || '—'}" → "${movAggiornato.destinatarioOOrigine || '—'}"`
+        );
+      }
+      if ((movInModifica.note || '') !== (movAggiornato.note || '')) {
+        variazioni.push(`Note: "${movInModifica.note || '—'}" → "${movAggiornato.note || '—'}"`);
+      }
+      if (motivoModifica) {
+        variazioni.push(`Motivo modifica: ${motivoModifica}`);
+      }
+      const riepilogoVariazioni =
+        variazioni.length > 0
+          ? variazioni.join('\n')
+          : 'Conferma salvataggio movimentazione senza variazione dei campi principali.';
+
+      const dettaglioEmail =
+        `Operatore che ha modificato: ${operatoreCorrente}\n` +
+        `Data/Ora modifica: ${dataOraModifica}\n` +
+        `ID Movimento: ${movAggiornato.id}\n` +
+        `Articolo: ${movAggiornato.articoloNome} (${movAggiornato.tipo}, ${movAggiornato.quantita} pz)\n` +
+        `Destinatario/Provenienza: ${movAggiornato.destinatarioOOrigine}\n\n` +
+        `VARIAZIONI APPORTATE:\n${riepilogoVariazioni}`;
+
+      const messaggioBreve = `${operatoreCorrente} ha modificato una movimentazione in Vestiario & DPI ("${movAggiornato.articoloNome}", ${movAggiornato.tipo}, ${movAggiornato.quantita} pz). ${
+        variazioni.length > 0 ? variazioni.slice(0, 3).join(' • ') : ''
+      }`.trim();
+
+      const regolaNotifica = getRegolaNotificaModificaMovimentiMagazzino();
+      const { ids: presidentiIds, emails: presidentiEmails } = risolviDestinatariPresidente();
+
+      if (regolaNotifica.attiva) {
+        if (regolaNotifica.inviaEmail) {
+          inviaNotificaModificaAdmin({
+            macroCategoria: 'Vestiario & DPI — Registro Movimentazioni',
+            azione: 'Modifica Movimentazione Magazzino',
+            elementoNome: movAggiornato.articoloNome,
+            dettaglio: dettaglioEmail,
+            operatoreNome: operatoreCorrente,
+            operatoreRuolo: isAdmin ? 'Amministratore / Operatore Abilitato' : 'Operatore Registro Movimentazioni',
+            destinatariEmails: presidentiEmails,
+          });
+        }
+        if (regolaNotifica.inviaInApp) {
+          realtime.sendNotificaBacheca({
+            id: `mov-mag-mod-${movAggiornato.id}-${nowTs}`,
+            tipo: 'modifica_movimento_magazzino',
+            postId: movAggiornato.id,
+            postTitolo: `Modifica Movimentazione Vestiario & DPI: ${movAggiornato.articoloNome}`,
+            autoreCommento: operatoreCorrente,
+            destinatariVolontariIds: presidentiIds,
+            messaggio: messaggioBreve,
+            priorita: 'Importante',
+            soloInApp: false,
+            createdAt: nowTs,
+          });
+        }
+        if (regolaNotifica.inviaPush) {
+          realtime.sendNotificaPresidenteWebPush({
+            id: `mov-mag-mod-${movAggiornato.id}-${nowTs}`,
+            title: '📦 Modifica Registro Movimentazioni Vestiario & DPI',
+            body: messaggioBreve,
+            targetVolontariIds: presidentiIds,
+            tipo: 'modifica_movimento_magazzino',
+          });
+        }
+      }
+
+      onNotificaRadio?.(
+        `✏️ MOVIMENTO MAGAZZINO MODIFICATO da ${operatoreCorrente}: ${movAggiornato.tipo} — ${movAggiornato.articoloNome} (${movAggiornato.quantita} pz)`,
+        'sistema'
+      );
+      setModaleMovimentoAperta(false);
+      setMovInModifica(null);
+      mostraAvviso(
+        regolaNotifica.attiva
+          ? 'Movimentazione aggiornata. Notifica email e push in app inviata al Presidente.'
+          : 'Movimentazione aggiornata.'
+      );
+      return;
+    }
+
     const nuovoMov: MovimentoMagazzino = {
       id: `mov-${Date.now()}`,
-      data: new Date().toISOString().replace('T', ' ').slice(0, 16),
+      data: formatDateTimeItaly(),
       tipo: formMovTipo,
       articoloNome: formMovArticolo,
       quantita: Number(formMovQuantita),
@@ -341,9 +536,9 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
     onAggiornaMovimenti([nuovoMov, ...movimenti]);
 
     // Se l'articolo corrisponde a uno di vestiario, aggiorna automaticamente la giacenza!
-    const artVestiario = vestiarioMagazzino.find((v) => v.nome === formMovArticolo || `${v.nome} (Taglia ${v.taglia})` === formMovArticolo);
+    const artVestiario = trovaArticoloVestiario(formMovArticolo);
     if (artVestiario) {
-      const delta = formMovTipo === 'Carico Fornitore' || formMovTipo === 'Reso a Magazzino' ? Number(formMovQuantita) : -Number(formMovQuantita);
+      const delta = isCaricoTipo(formMovTipo) ? Number(formMovQuantita) : -Number(formMovQuantita);
       const nuovaGiacenza = Math.max(0, artVestiario.giacenzaAttuale + delta);
       const vestAgg = vestiarioMagazzino.map((v) => v.id === artVestiario.id ? { ...v, giacenzaAttuale: nuovaGiacenza } : v);
       onAggiornaVestiario(vestAgg);
@@ -421,11 +616,14 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
           <button
             type="button"
             onClick={() => {
+              setMovInModifica(null);
+              setFormMovData(formatDateTimeItaly());
               setFormMovArticolo(vestiarioMagazzino[0]?.nome || '');
               setFormMovQuantita(1);
               setFormMovTipo('Carico Fornitore');
               setFormMovDestinatario('');
               setFormMovNote('');
+              setFormMovMotivoModifica('');
               setModaleMovimentoAperta(true);
             }}
             className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer"
@@ -941,14 +1139,14 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
       {/* ===================================================================== */}
       {sottoTab === 'movimenti' && (
         <div className="space-y-4">
-          <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 flex items-center justify-between gap-3">
+          <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-black text-white uppercase flex items-center gap-2">
                 <Layers className="w-4 h-4 text-cyan-400" />
                 <span>Registro Storico Movimentazioni Carico & Scarico Magazzino</span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Tracciamento carichi merci da fornitori esterni e scarichi / assegnazioni a volontari o mezzi della flotta.
+                Tracciamento carichi merci da fornitori esterni e scarichi / assegnazioni a volontari o mezzi della flotta. Chi ha accesso a questa sezione può modificare le movimentazioni: ogni modifica invia automaticamente notifica Email e Push in app al Presidente.
               </p>
             </div>
           </div>
@@ -963,7 +1161,8 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
                     <th className="py-3 px-4">Articolo</th>
                     <th className="py-3 px-4 font-mono">Quantità</th>
                     <th className="py-3 px-4">Destinatario / Provenienza</th>
-                    <th className="py-3 px-4 text-right">Operatore</th>
+                    <th className="py-3 px-4">Operatore</th>
+                    <th className="py-3 px-4 text-right">Azioni</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -971,8 +1170,13 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
                     const isCarico = m.tipo === 'Carico Fornitore' || m.tipo === 'Reso a Magazzino';
                     return (
                       <tr key={m.id} className="hover:bg-slate-900/50 transition-colors">
-                        <td className="py-3 px-4 font-mono text-slate-400">
-                          {m.data}
+                        <td className="py-3 px-4 font-mono text-slate-400 whitespace-nowrap">
+                          <div>{m.data}</div>
+                          {m.ultimaModificaIl && (
+                            <div className="text-[10px] text-amber-400 font-sans mt-0.5">
+                              Mod. {m.ultimaModificaIl}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <span className={`px-2.5 py-1 rounded-lg text-xs font-bold border flex items-center gap-1 w-fit ${
@@ -984,17 +1188,37 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
                             {m.tipo}
                           </span>
                         </td>
-                        <td className="py-3 px-4 font-bold text-white">
-                          {m.articoloNome}
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-white">{m.articoloNome}</div>
+                          {m.note && (
+                            <div className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">{m.note}</div>
+                          )}
+                          {m.ultimaModificaDa && (
+                            <div className="text-[10px] text-amber-300/90 mt-0.5">
+                              ✏️ Modificato da {m.ultimaModificaDa}
+                              {m.motivoModifica ? ` — ${m.motivoModifica}` : ''}
+                            </div>
+                          )}
                         </td>
-                        <td className="py-3 px-4 font-mono font-black text-cyan-400 text-sm">
+                        <td className="py-3 px-4 font-mono font-black text-cyan-400 text-sm whitespace-nowrap">
                           {isCarico ? `+${m.quantita}` : `-${m.quantita}`} Pz
                         </td>
                         <td className="py-3 px-4 text-slate-300">
                           {m.destinatarioOOrigine}
                         </td>
-                        <td className="py-3 px-4 text-right text-slate-400">
+                        <td className="py-3 px-4 text-slate-400">
                           {m.operatore}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => apriModificaMovimento(m)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-bold text-[11px] transition-colors cursor-pointer"
+                            title="Modifica movimentazione (invia notifica Email e Push al Presidente)"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>Modifica</span>
+                          </button>
                         </td>
                       </tr>
                     );
@@ -1318,27 +1542,53 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
         </div>
       )}
 
-      {/* MODALE REGISTRA MOVIMENTO CARICO / SCARICO */}
+      {/* MODALE REGISTRA / MODIFICA MOVIMENTO CARICO / SCARICO */}
       {modaleMovimentoAperta && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-slate-900 border-2 border-cyan-500/50 rounded-3xl max-w-lg w-full p-5 shadow-2xl text-slate-200 space-y-4">
+          <div className="bg-slate-900 border-2 border-cyan-500/50 rounded-3xl max-w-lg w-full p-5 shadow-2xl text-slate-200 space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
-                <Truck className="w-5 h-5 text-cyan-400" />
+                {movInModifica ? <Edit2 className="w-5 h-5 text-amber-400" /> : <Truck className="w-5 h-5 text-cyan-400" />}
                 <h3 className="text-base font-black text-white uppercase">
-                  Registra Carico / Scarico Magazzino
+                  {movInModifica ? 'Modifica Movimentazione Magazzino' : 'Registra Carico / Scarico Magazzino'}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setModaleMovimentoAperta(false)}
-                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+                onClick={() => {
+                  setModaleMovimentoAperta(false);
+                  setMovInModifica(null);
+                }}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            {movInModifica && (
+              <div className="p-3 rounded-xl bg-amber-950/50 border border-amber-500/40 text-amber-200 text-[11px] flex items-start gap-2">
+                <Bell className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-amber-300">Notifica automatica al Presidente:</strong> il salvataggio della modifica aggiorna il registro (e le giacenze collegate) e invia subito una notifica via <strong>Email</strong> e <strong>Push in app</strong> al Presidente con il riepilogo delle variazioni.
+                </span>
+              </div>
+            )}
+
             <form onSubmit={handleRegistraMovimento} className="space-y-3 text-xs">
+              {movInModifica && (
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Data & Ora Movimentazione</label>
+                  <input
+                    type="text"
+                    required
+                    value={formMovData}
+                    onChange={(e) => setFormMovData(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                    placeholder="es. 09/12/2026, 14:30 oppure 2026-12-09 14:30"
+                  />
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-400 font-bold mb-1">Tipo Movimentazione</label>
@@ -1420,20 +1670,38 @@ export const SezioneMagazzino: React.FC<SezioneMagazzinoProps> = ({
                 />
               </div>
 
+              {movInModifica && (
+                <div>
+                  <label className="block text-amber-300 font-bold mb-1">Motivo della Modifica (opzionale)</label>
+                  <input
+                    type="text"
+                    value={formMovMotivoModifica}
+                    onChange={(e) => setFormMovMotivoModifica(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-amber-500/40 text-white"
+                    placeholder="es. Rettifica quantità / correzione nominativo"
+                  />
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setModaleMovimentoAperta(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold"
+                  onClick={() => {
+                    setModaleMovimentoAperta(false);
+                    setMovInModifica(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
                 >
                   Annulla
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95"
+                  className={`px-4 py-2 rounded-xl text-white font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer ${
+                    movInModifica ? 'bg-amber-600 hover:bg-amber-500' : 'bg-cyan-600 hover:bg-cyan-500'
+                  }`}
                 >
                   <Check className="w-4 h-4" />
-                  <span>Registra Movimento</span>
+                  <span>{movInModifica ? 'Salva Modifica & Notifica Presidente' : 'Registra Movimento'}</span>
                 </button>
               </div>
             </form>

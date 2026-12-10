@@ -52,6 +52,46 @@ export interface AccountReleaseContext {
  */
 export const APP_RELEASE_NOTES: AppReleaseNoteEntry[] = [
   {
+    version: '5.8.5',
+    dataPubblicazione: '2026-12-09',
+    oraPubblicazione: '16:55',
+    updatedAt: 1796835300000,
+    titolo: 'Novità Aggiornamento App v5.8.5 — Timbrature NFC & Auto-Uscita 12h, Tab Formazione in Scheda, Link Risorse ODV & Miglioramenti Radio',
+    priorita: 'Importante',
+    changes: [
+      {
+        gruppoLabel: 'Timbrature, Promemoria 20 min & Chiusura Automatica 12h',
+        testo: 'Risolto l’abbinamento della timbratura manuale in uscita su turni aperti, aggiunto il promemoria automatico dopo 20 minuti dalla fine del turno per chi dimentica l’uscita e la chiusura automatica dopo 12 ore (segnata come non idonea al conteggio ore), configurabili nelle impostazioni di Gestione Volontari.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo', 'turni'],
+      },
+      {
+        gruppoLabel: 'Timbratura NFC in Sede (Raspberry Pi)',
+        testo: 'Aggiunto il supporto alla timbratura NFC avvicinando il cellulare al lettore collegato al Raspberry Pi della sede, con riconoscimento automatico della sede, geolocalizzazione certificata e identificativo NFC protetto in background.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo', 'turni'],
+      },
+      {
+        gruppoLabel: 'Scheda Anagrafica — Tab Corsi & Formazione',
+        testo: 'Inserita in ogni scheda anagrafica di volontari e dipendenti la nuova tab dedicata che raggruppa tutti i corsi e le qualifiche formative conseguite dal singolo operatore.',
+        scopes: ['admin', 'direttivo', 'formazione', 'soci'],
+      },
+      {
+        gruppoLabel: 'Centro Direttivo ODV & RUNTS — Link & Risorse Esterne',
+        testo: 'Creata la nuova sezione per pubblicare link a portali e archivi esterni (DropBox, CFR Toscana, ecc.) con visibilità differenziata per Direttivo, Volontari abilitati e accesso pubblico.',
+        scopes: ['tutti', 'volontario', 'admin', 'direttivo'],
+      },
+      {
+        gruppoLabel: 'Notifica Presidente su Modifiche Movimentazioni Vestiario & DPI',
+        testo: 'Ogni modifica effettuata nel Registro Movimentazioni di Vestiario & DPI invia ora notifica Email e Push in app al Presidente (regola gestibile nelle impostazioni della macrocategoria).',
+        scopes: ['admin', 'direttivo', 'magazzino'],
+      },
+      {
+        gruppoLabel: 'Radio VHF — Affidabilità Multi-Piattaforma (iPhone, Android, Web & PC)',
+        testo: 'Migliorata la ripresa audio su iOS dopo chiamate/blocco schermo, risolti i blocchi del tasto PTT al cambio finestra, ottimizzata la compressione dei vocali lunghi, estese le notifiche Push Radio anche a volontari PIN e Telefoni di Servizio e rafforzata la compatibilità WebKit/APNs.',
+        scopes: ['tutti', 'volontario', 'centrale', 'admin', 'direttivo'],
+      },
+    ],
+  },
+  {
     version: '5.8.4',
     dataPubblicazione: '2026-12-07',
     oraPubblicazione: '16:00',

@@ -46,7 +46,8 @@ import {
   ChevronRight,
   Upload,
   Briefcase,
-  HeartHandshake
+  HeartHandshake,
+  LogOut
 } from 'lucide-react';
 import { DatabaseVolontariModal, DatabaseVolontariModalInitialAction, Volontario, SEDI_TURNI_DISPONIBILI } from '../DatabaseVolontariModal';
 import { isFirmaMancante, isPinEmergenza } from '../ModalObbligoFirmaEPin';
@@ -56,7 +57,8 @@ import {
   TipoLuogoTimbratura,
   ArticoloVestiarioMagazzino,
   MovimentoMagazzino,
-  ContattoEsterno
+  ContattoEsterno,
+  CorsoFormazione
 } from '../../types/adminTypes';
 import { SEDI_ASSOCIATIVE_INIZIALI, LUOGHI_TIMBRATURA_DEFAULT } from '../../data/adminMockData';
 import {
@@ -79,7 +81,9 @@ import { realtime } from '../../services/realtime';
 import {
   isTimbraturaConUscitaValida,
   isTimbraturaNfc,
-  isTimbraturaNfcScaduta24h
+  isTimbraturaNfcScaduta24h,
+  isTimbraturaAutoChiusa12hNonIdonea,
+  inferDataUscitaTimbratura
 } from '../../utils/raspberryDisplayConfig';
 import {
   ModalitaPeriodoTimbrature,
@@ -143,6 +147,7 @@ interface SezioneVolontariProps {
   movimentiMagazzino?: MovimentoMagazzino[];
   onAggiornaMovimentiMagazzino?: (nuovi: MovimentoMagazzino[]) => void;
   contatti?: ContattoEsterno[];
+  corsiFormazione?: CorsoFormazione[];
 }
 
 export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
@@ -162,7 +167,8 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
   onAggiornaMagazzinoVestiario,
   movimentiMagazzino = [],
   onAggiornaMovimentiMagazzino,
-  contatti = []
+  contatti = [],
+  corsiFormazione = []
 }) => {
   // Privilegi effettivi amministrativi (condivisi tra Amministratore e Presidente)
   const isEffettivoAdmin = Boolean(isAdmin || isPresidente);
@@ -385,7 +391,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
 
   // Form Timbratura
   const [formTimbVolontarioId, setFormTimbVolontarioId] = useState('');
+  const [formTimbModo, setFormTimbModo] = useState<'completa' | 'solo_uscita'>('completa');
+  const [formTimbTargetApertaId, setFormTimbTargetApertaId] = useState('');
   const [formTimbData, setFormTimbData] = useState(() => formatISODateItaly());
+  const [formTimbDataUscita, setFormTimbDataUscita] = useState(() => formatISODateItaly());
   const [formTimbIngresso, setFormTimbIngresso] = useState('08:00:00');
   const [formTimbUscita, setFormTimbUscita] = useState('14:00:00');
   const [formTimbSede, setFormTimbSede] = useState('Sede Operativa Massa (Le Jare)');
@@ -766,18 +775,86 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
     [calcolaStatisticheOreGruppo, personaleDipendente]
   );
 
+  const normalizzaOrarioInputTime = (raw?: string, fallback = '14:00:00'): string => {
+    const clean = String(raw || '').trim();
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(clean);
+    if (!m) return fallback;
+    return `${m[1].padStart(2, '0')}:${m[2]}:${(m[3] || '00').padStart(2, '0')}`;
+  };
+
+  const trovaTimbratureChiudibiliVolontario = (volId: string): TimbraturaVolontario[] => {
+    if (!volId) return [];
+    const vol = volontari.find((v) => v.id === volId);
+    const full1 = vol ? `${vol.nome || ''} ${vol.cognome || ''}`.trim().toLowerCase() : '';
+    const full2 = vol ? `${vol.cognome || ''} ${vol.nome || ''}`.trim().toLowerCase() : '';
+    return (timbrature || []).filter((t) => {
+      if (!t) return false;
+      const matchVol =
+        t.volontarioId === volId ||
+        (Boolean(full1) && (t.volontarioNome || '').trim().toLowerCase() === full1) ||
+        (Boolean(full2) && (t.volontarioNome || '').trim().toLowerCase() === full2);
+      if (!matchVol) return false;
+      const aperta = !t.orarioUscita || String(t.orarioUscita).trim() === '';
+      return aperta || isTimbraturaAutoChiusa12hNonIdonea(t) || isTimbraturaNfcScaduta24h(t);
+    });
+  };
+
+  const apriRegistraUscitaPerRiga = (t: TimbraturaVolontario) => {
+    const matchedVol = volontari.find(
+      (v) =>
+        (t.volontarioId && v.id === t.volontarioId) ||
+        `${v.nome} ${v.cognome}`.trim().toLowerCase() === (t.volontarioNome || '').trim().toLowerCase()
+    );
+    const dataOggi = formatISODateItaly();
+    const oraAdesso = formatTimeItaly(undefined, true);
+    setFormTimbVolontarioId(matchedVol?.id || t.volontarioId || '');
+    setFormTimbModo('solo_uscita');
+    setFormTimbTargetApertaId(t.id);
+    setFormTimbData(t.data || dataOggi);
+    setFormTimbDataUscita(
+      t.dataUscita && !isTimbraturaAutoChiusa12hNonIdonea(t) ? t.dataUscita : t.data || dataOggi
+    );
+    setFormTimbIngresso(normalizzaOrarioInputTime(t.orarioIngresso, '08:00:00'));
+    setFormTimbUscita(
+      t.orarioUscita && !isTimbraturaAutoChiusa12hNonIdonea(t)
+        ? normalizzaOrarioInputTime(t.orarioUscita, oraAdesso)
+        : oraAdesso
+    );
+    setFormTimbSede(t.sede || 'Sede Operativa Massa (Le Jare)');
+    setFormTimbSedeUscita(
+      t.sedeUscita && !isTimbraturaAutoChiusa12hNonIdonea(t) ? t.sedeUscita : t.sede || ''
+    );
+    setFormTimbAttivita(t.attivitaSvolta || '');
+    setFormTimbNote('');
+    setModaleNuovaTimbraturaAperta(true);
+  };
+
   // Salvataggio Modifica Timbratura da Amministratore
   const handleSalvaModificaTimbratura = (e: React.FormEvent) => {
     e.preventDefault();
     if (!timbraturaInModifica) return;
 
+    const ingressoNorm = normalizzaOrarioInputTime(formTimbIngresso, '08:00:00');
+    const uscitaNorm = formTimbUscita.trim() ? normalizzaOrarioInputTime(formTimbUscita, '') : '';
+    const dataUscitaEff = uscitaNorm
+      ? formTimbDataUscita.trim() ||
+        inferDataUscitaTimbratura({
+          data: formTimbData,
+          orarioIngresso: ingressoNorm,
+          orarioUscita: uscitaNorm,
+        })
+      : undefined;
+
     // Calcolo ore totali e durata esatta fino ai secondi
-    let oreTotali = timbraturaInModifica.oreTotali || 0;
-    let oreEMinuti = timbraturaInModifica.oreEMinuti;
-    if (formTimbIngresso && formTimbUscita) {
-      const durata = calcolaDurataTimbratura(formTimbIngresso, formTimbUscita);
+    let oreTotali: number | undefined = timbraturaInModifica.oreTotali || 0;
+    let oreEMinuti: string | undefined = timbraturaInModifica.oreEMinuti;
+    if (ingressoNorm && uscitaNorm) {
+      const durata = calcolaDurataTimbratura(ingressoNorm, uscitaNorm, formTimbData, dataUscitaEff);
       oreTotali = durata.oreDecimali;
       oreEMinuti = durata.durataTesto;
+    } else if (!uscitaNorm) {
+      oreTotali = undefined;
+      oreEMinuti = undefined;
     }
 
     const aggiornate = timbrature.map((t) => {
@@ -785,14 +862,18 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         return {
           ...t,
           data: formTimbData,
-          orarioIngresso: formTimbIngresso,
-          orarioUscita: formTimbUscita,
+          dataUscita: dataUscitaEff,
+          orarioIngresso: ingressoNorm,
+          orarioUscita: uscitaNorm || undefined,
           oreTotali,
           oreEMinuti,
           sede: formTimbSede,
-          sedeUscita: formTimbSedeUscita.trim() || formTimbSede,
+          sedeUscita: uscitaNorm ? formTimbSedeUscita.trim() || formTimbSede : undefined,
           attivitaSvolta: formTimbAttivita.trim() || undefined,
           note: formTimbNote,
+          autoChiusuraNfc24h: uscitaNorm ? false : t.autoChiusuraNfc24h,
+          autoChiusuraUscita12h: uscitaNorm ? false : t.autoChiusuraUscita12h,
+          nonIdoneaConteggioOre: uscitaNorm ? false : t.nonIdoneaConteggioOre,
           modificataDaAdmin: true,
           dataUltimaModifica: `${formatISODateItaly()} ${formatTimeItaly(undefined, true)}`,
           operatoreModifica: operatoreCorrente
@@ -807,37 +888,161 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
     mostraAvviso(`Timbratura di ${timbraturaInModifica.volontarioNome} modificata con successo.`);
   };
 
-  // Inserimento Nuova Timbratura Manuale da Amministratore
+  // Inserimento Nuova Timbratura Manuale o Chiusura Solo Uscita da Operatore Abilitato
   const handleAggiungiNuovaTimbratura = (e: React.FormEvent) => {
     e.preventDefault();
     const vol = volontari.find((v) => v.id === formTimbVolontarioId);
-    if (!vol) {
-      mostraAvviso('Seleziona un volontario valido.');
+    const timbTargetAperta = formTimbTargetApertaId
+      ? timbrature.find((t) => t.id === formTimbTargetApertaId)
+      : undefined;
+
+    if (!vol && !timbTargetAperta) {
+      mostraAvviso('Seleziona un volontario o dipendente valido.');
       return;
     }
 
-    let oreTotali = 0;
-    let oreEMinuti = '0s';
-    if (formTimbIngresso && formTimbUscita) {
-      const durata = calcolaDurataTimbratura(formTimbIngresso, formTimbUscita);
-      oreTotali = durata.oreDecimali;
-      oreEMinuti = durata.durataTesto;
+    const uscitaNorm = normalizzaOrarioInputTime(formTimbUscita, '');
+    if (!uscitaNorm) {
+      mostraAvviso('Inserisci un orario di uscita valido.');
+      return;
+    }
+
+    // MODALITÀ 1: SOLO USCITA — chiude la timbratura di ingresso aperta (o rettifica un'auto-chiusura 12h/24h)
+    if (formTimbModo === 'solo_uscita') {
+      const candidateAperte = vol ? trovaTimbratureChiudibiliVolontario(vol.id) : [];
+      const target = timbTargetAperta || candidateAperte[0];
+      if (!target) {
+        mostraAvviso('Nessuna timbratura aperta trovata per questo nominativo. Passa a "Timbratura Completa (Entrata + Uscita)".');
+        return;
+      }
+      const ingressoOrig = normalizzaOrarioInputTime(target.orarioIngresso, '08:00:00');
+      const dataUscitaEff =
+        formTimbDataUscita.trim() ||
+        inferDataUscitaTimbratura({
+          data: target.data,
+          orarioIngresso: ingressoOrig,
+          orarioUscita: uscitaNorm,
+        });
+      const durata = calcolaDurataTimbratura(ingressoOrig, uscitaNorm, target.data, dataUscitaEff);
+      const sedeUscitaEff = formTimbSedeUscita.trim() || target.sede || formTimbSede;
+      const notaExtra = formTimbNote.trim()
+        ? formTimbNote.trim()
+        : `Uscita manuale registrata alle ${uscitaNorm} (${dataUscitaEff}) da ${operatoreCorrente}`;
+      const noteRipulite = (target.note || '')
+        .split(/\s*•\s*/)
+        .filter((p) => p && !p.toLowerCase().includes('uscita automatica'))
+        .join(' • ');
+      const noteFinali = noteRipulite ? `${noteRipulite} • ${notaExtra}` : notaExtra;
+
+      const aggiornate = timbrature.map((t) => {
+        if (t.id === target.id) {
+          return {
+            ...t,
+            dataUscita: dataUscitaEff,
+            orarioUscita: uscitaNorm,
+            sedeUscita: sedeUscitaEff,
+            oreTotali: durata.oreDecimali,
+            oreEMinuti: durata.durataTesto,
+            autoChiusuraNfc24h: false,
+            autoChiusuraUscita12h: false,
+            nonIdoneaConteggioOre: false,
+            modificataDaAdmin: true,
+            dataUltimaModifica: `${formatISODateItaly()} ${formatTimeItaly(undefined, true)}`,
+            operatoreModifica: operatoreCorrente,
+            note: noteFinali,
+          };
+        }
+        return t;
+      });
+
+      onAggiornaTimbrature(aggiornate);
+      setModaleNuovaTimbraturaAperta(false);
+      onNotificaRadio?.(
+        `🏁 USCITA MANUALE: Chiusa timbratura di ${target.volontarioNome} (${target.data} ${ingressoOrig} ➔ ${uscitaNorm}) da ${operatoreCorrente}`,
+        'sistema'
+      );
+      mostraAvviso(
+        `Uscita manuale registrata per ${target.volontarioNome} (${ingressoOrig} ➔ ${uscitaNorm} • ${durata.durataTesto}). La timbratura è ora regolarmente chiusa.`
+      );
+      return;
+    }
+
+    // MODALITÀ 2: TIMBRATURA COMPLETA (ENTRATA + USCITA)
+    if (!vol) {
+      mostraAvviso('Seleziona un volontario o dipendente valido.');
+      return;
+    }
+
+    const ingressoNorm = normalizzaOrarioInputTime(formTimbIngresso, '08:00:00');
+    const dataUscitaEff =
+      formTimbDataUscita.trim() ||
+      inferDataUscitaTimbratura({
+        data: formTimbData,
+        orarioIngresso: ingressoNorm,
+        orarioUscita: uscitaNorm,
+      });
+    const durata = calcolaDurataTimbratura(ingressoNorm, uscitaNorm, formTimbData, dataUscitaEff);
+
+    // Protezione anti-duplicato: se esiste già una timbratura aperta per lo stesso nominativo nella stessa data, chiudila invece di lasciarla "In Turno..."
+    const apertaStessaData = timbrature.find((t) => {
+      if (!t || (t.orarioUscita && String(t.orarioUscita).trim() !== '')) return false;
+      const sameVol =
+        t.volontarioId === vol.id ||
+        (t.volontarioNome || '').trim().toLowerCase() === `${vol.nome} ${vol.cognome}`.trim().toLowerCase();
+      return sameVol && normalizzaDataISO(t.data) === normalizzaDataISO(formTimbData);
+    });
+
+    if (apertaStessaData) {
+      const aggiornate = timbrature.map((t) => {
+        if (t.id === apertaStessaData.id) {
+          return {
+            ...t,
+            data: formTimbData,
+            dataUscita: dataUscitaEff,
+            orarioIngresso: ingressoNorm,
+            orarioUscita: uscitaNorm,
+            oreTotali: durata.oreDecimali,
+            oreEMinuti: durata.durataTesto,
+            sede: formTimbSede || t.sede,
+            sedeUscita: formTimbSedeUscita.trim() || formTimbSede || t.sede,
+            attivitaSvolta: formTimbAttivita.trim() || t.attivitaSvolta,
+            autoChiusuraNfc24h: false,
+            autoChiusuraUscita12h: false,
+            nonIdoneaConteggioOre: false,
+            modificataDaAdmin: true,
+            dataUltimaModifica: `${formatISODateItaly()} ${formatTimeItaly(undefined, true)}`,
+            operatoreModifica: operatoreCorrente,
+            note: formTimbNote.trim() || t.note || 'Chiusura manuale registrata da Amministrazione',
+          };
+        }
+        return t;
+      });
+      onAggiornaTimbrature(aggiornate);
+      setModaleNuovaTimbraturaAperta(false);
+      onNotificaRadio?.(
+        `🕒 TIMBRATURA MANUALE: Chiusa e aggiornata la presenza aperta di ${vol.nome} ${vol.cognome} (${formTimbData})`,
+        'sistema'
+      );
+      mostraAvviso(`Timbratura aperta di ${vol.nome} ${vol.cognome} del ${formTimbData} chiusa e aggiornata con successo.`);
+      return;
     }
 
     const nuovaTimb: TimbraturaVolontario = {
       id: `timb-${Date.now()}`,
       volontarioId: vol.id,
       volontarioNome: `${vol.nome} ${vol.cognome}`,
-      qualifica: vol.qualifica || 'Volontario',
+      qualifica: vol.qualifica || (vol.isDipendente ? 'Personale Dipendente' : 'Volontario'),
       data: formTimbData,
-      orarioIngresso: formTimbIngresso,
-      orarioUscita: formTimbUscita,
-      oreTotali,
-      oreEMinuti,
+      dataUscita: dataUscitaEff,
+      orarioIngresso: ingressoNorm,
+      orarioUscita: uscitaNorm,
+      oreTotali: durata.oreDecimali,
+      oreEMinuti: durata.durataTesto,
       sede: formTimbSede,
       sedeUscita: formTimbSedeUscita.trim() || formTimbSede,
       attivitaSvolta: formTimbAttivita.trim() || undefined,
       tipoAttivita: formTimbAttivita.trim() ? 'manuale' : undefined,
+      metodoTimbratura: 'manuale',
       modificataDaAdmin: true,
       dataUltimaModifica: `${formatISODateItaly()} ${formatTimeItaly(undefined, true)}`,
       operatoreModifica: operatoreCorrente,
@@ -1377,8 +1582,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
     }
   };
 
-  // Totale ore e presenze valide filtrate (esclude chiusure automatiche NFC >24h)
-  const presenzeValideFiltrate = timbratureFiltrate.filter((t) => !isTimbraturaNfcScaduta24h(t));
+  // Totale ore e presenze valide filtrate (esclude chiusure automatiche NFC >24h e auto-uscite +12h non idonee)
+  const presenzeValideFiltrate = timbratureFiltrate.filter(
+    (t) => !isTimbraturaNfcScaduta24h(t) && !isTimbraturaAutoChiusa12hNonIdonea(t)
+  );
   const totaleOreFiltrate = presenzeValideFiltrate.reduce(
     (acc, curr) => acc + (isTimbraturaConUscitaValida(curr) ? curr.oreTotali || 0 : 0),
     0
@@ -2600,25 +2807,43 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setFormTimbVolontarioId(
-                    filtroTimbVolontario !== 'tutti' ? filtroTimbVolontario : (volontari[0]?.id || '')
-                  );
-                  setFormTimbData(
+                  const defaultVolId =
+                    filtroTimbVolontario !== 'tutti' ? filtroTimbVolontario : (volontari[0]?.id || '');
+                  const chiudibili = trovaTimbratureChiudibiliVolontario(defaultVolId);
+                  const dataDefault =
                     filtroTimbPeriodo === 'giornaliero' && filtroTimbGiorno
                       ? filtroTimbGiorno
-                      : formatLocalISODate()
-                  );
-                  setFormTimbIngresso('08:00:00');
-                  setFormTimbUscita('14:00:00');
-                  setFormTimbSede('Sede Operativa Massa (Le Jare)');
-                  setFormTimbSedeUscita('');
+                      : formatLocalISODate();
+                  setFormTimbVolontarioId(defaultVolId);
+                  if (chiudibili.length > 0) {
+                    const firstOpen = chiudibili[0];
+                    setFormTimbModo('solo_uscita');
+                    setFormTimbTargetApertaId(firstOpen.id);
+                    setFormTimbData(firstOpen.data || dataDefault);
+                    setFormTimbDataUscita(firstOpen.data || formatISODateItaly());
+                    setFormTimbIngresso(normalizzaOrarioInputTime(firstOpen.orarioIngresso, '08:00:00'));
+                    setFormTimbUscita(formatTimeItaly(undefined, true));
+                    setFormTimbSede(firstOpen.sede || 'Sede Operativa Massa (Le Jare)');
+                    setFormTimbSedeUscita(firstOpen.sede || '');
+                    setFormTimbAttivita(firstOpen.attivitaSvolta || '');
+                  } else {
+                    setFormTimbModo('completa');
+                    setFormTimbTargetApertaId('');
+                    setFormTimbData(dataDefault);
+                    setFormTimbDataUscita(dataDefault);
+                    setFormTimbIngresso('08:00:00');
+                    setFormTimbUscita('14:00:00');
+                    setFormTimbSede('Sede Operativa Massa (Le Jare)');
+                    setFormTimbSedeUscita('');
+                    setFormTimbAttivita('');
+                  }
                   setFormTimbNote('');
                   setModaleNuovaTimbraturaAperta(true);
                 }}
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
               >
                 <PlusCircle className="w-4 h-4" />
-                <span>Nuova Timbratura Manuale</span>
+                <span>Nuova Timbratura / Uscita Manuale</span>
               </button>
             </div>
           </div>
@@ -3046,7 +3271,11 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    timbratureFiltrate.map((t) => (
+                    timbratureFiltrate.map((t) => {
+                      const isAuto12h = isTimbraturaAutoChiusa12hNonIdonea(t);
+                      const isScadutaNfc = isTimbraturaNfcScaduta24h(t);
+                      const isAperta = !isScadutaNfc && (!t.orarioUscita || String(t.orarioUscita).trim() === '');
+                      return (
                       <tr key={t.id} className="hover:bg-slate-900/50 transition-colors">
                         <td className="py-3 px-4">
                           <div className="font-bold text-white text-sm">{t.volontarioNome}</div>
@@ -3058,9 +3287,13 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                         <td className="py-3 px-4 font-mono">
                           <span className="text-emerald-400 font-bold">{t.orarioIngresso}</span>
                           <span className="text-slate-500 mx-1.5">➔</span>
-                          {isTimbraturaNfcScaduta24h(t) ? (
+                          {isScadutaNfc ? (
                             <span className="text-slate-500 italic" title="Ingresso NFC senza uscita oltre 24h: chiuso automaticamente dal display senza uscita sul file timbrature">
                               —
+                            </span>
+                          ) : isAuto12h ? (
+                            <span className="text-rose-400 font-bold" title="Uscita registrata in automatico dal sistema oltre 12 ore dalla fine del turno (non idonea al conteggio ore)">
+                              {t.orarioUscita} (Auto)
                             </span>
                           ) : (
                             <span className={t.orarioUscita ? 'text-amber-400 font-bold' : 'text-slate-500 italic'}>
@@ -3069,9 +3302,18 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-4 font-mono font-black text-amber-400 text-sm">
-                          <div>{!isTimbraturaNfcScaduta24h(t) && isTimbraturaConUscitaValida(t) && t.oreTotali !== undefined ? `${t.oreTotali}h` : '—'}</div>
-                          {!isTimbraturaNfcScaduta24h(t) && t.orarioUscita && (
-                            <div className="text-[10px] font-normal text-slate-400">{formatDurataTimbratura(t)}</div>
+                          {isAuto12h ? (
+                            <div>
+                              <div className="text-rose-400 text-xs font-black">0h</div>
+                              <div className="text-[10px] font-bold text-rose-300/90">Non idonea</div>
+                            </div>
+                          ) : (
+                            <>
+                              <div>{!isScadutaNfc && isTimbraturaConUscitaValida(t) && t.oreTotali !== undefined ? `${t.oreTotali}h` : '—'}</div>
+                              {!isScadutaNfc && t.orarioUscita && (
+                                <div className="text-[10px] font-normal text-slate-400">{formatDurataTimbratura(t)}</div>
+                              )}
+                            </>
                           )}
                         </td>
                         <td className="py-3 px-4">
@@ -3079,7 +3321,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                             {t.sedeUscita && t.sedeUscita !== t.sede ? `Entrata: ${t.sede}` : t.sede}
                           </div>
                           {t.sedeUscita && t.sedeUscita !== t.sede && (
-                            <div className="text-[11px] text-amber-300 font-semibold mt-0.5">
+                            <div className={`text-[11px] font-semibold mt-0.5 ${isAuto12h ? 'text-rose-300' : 'text-amber-300'}`}>
                               Uscita: {t.sedeUscita}
                             </div>
                           )}
@@ -3094,9 +3336,13 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-4">
-                          {isTimbraturaNfcScaduta24h(t) ? (
+                          {isScadutaNfc ? (
                             <span className="px-2 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-700 text-[10px] font-bold block w-fit" title="Auto-uscita NFC dopo 24h: esclusa da tutti i conteggi presenze e senza orario di uscita sul file timbrature">
                               Solo Entrata NFC (non valida)
+                            </span>
+                          ) : isAuto12h ? (
+                            <span className="px-2 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-700/60 text-[10px] font-bold block w-fit" title="Uscita timbrata in automatico dal sistema oltre 12 ore dalla fine del turno: esclusa dal conteggio delle ore regolarmente timbrate. Puoi rettificare l'uscita manualmente.">
+                              ⏱️ Auto-uscita (+12h) • Non idonea
                             </span>
                           ) : t.modificataDaAdmin ? (
                             <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700/50 text-[10px] font-bold block w-fit" title={`Modificato da ${t.operatoreModifica || 'Admin'} il ${t.dataUltimaModifica || ''}`}>
@@ -3115,19 +3361,44 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5">
+                            {(isAperta || isAuto12h || isScadutaNfc) && (
+                              <button
+                                type="button"
+                                onClick={() => apriRegistraUscitaPerRiga(t)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/50 text-[10px] font-black uppercase flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                title={isAperta ? 'Registra timbratura manuale di sola uscita per chiudere questo turno' : 'Rettifica manualmente l’uscita per convalidare le ore'}
+                              >
+                                <LogOut className="w-3 h-3" />
+                                <span>{isAperta ? 'Registra Uscita' : 'Rettifica Uscita'}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
+                                const ingNorm = normalizzaOrarioInputTime(t.orarioIngresso, '08:00:00');
+                                const uscNorm =
+                                  t.orarioUscita && !isAuto12h
+                                    ? normalizzaOrarioInputTime(t.orarioUscita, formatTimeItaly(undefined, true))
+                                    : formatTimeItaly(undefined, true);
                                 setTimbraturaInModifica(t);
                                 setFormTimbData(t.data);
-                                setFormTimbIngresso(t.orarioIngresso);
-                                setFormTimbUscita(t.orarioUscita || '13:00:00');
+                                setFormTimbDataUscita(
+                                  t.dataUscita && !isAuto12h
+                                    ? t.dataUscita
+                                    : inferDataUscitaTimbratura({
+                                        data: t.data,
+                                        orarioIngresso: ingNorm,
+                                        orarioUscita: uscNorm,
+                                      })
+                                );
+                                setFormTimbIngresso(ingNorm);
+                                setFormTimbUscita(uscNorm);
                                 setFormTimbSede(t.sede || 'Sede Operativa Massa (Le Jare)');
-                                setFormTimbSedeUscita(t.sedeUscita || '');
+                                setFormTimbSedeUscita(isAuto12h ? (t.sede || '') : (t.sedeUscita || ''));
                                 setFormTimbAttivita(t.attivitaSvolta || '');
                                 setFormTimbNote(t.note || '');
                               }}
-                              className="p-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-blue-300 border border-blue-800 transition-colors"
+                              className="p-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-blue-300 border border-blue-800 transition-colors cursor-pointer"
                               title="Modifica Orari o Note Timbratura"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
@@ -3135,7 +3406,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                             <button
                               type="button"
                               onClick={() => handleEliminaTimbratura(t.id, t.volontarioNome)}
-                              className="p-1.5 rounded-lg bg-red-950 hover:bg-red-900 text-red-300 border border-red-800 transition-colors"
+                              className="p-1.5 rounded-lg bg-red-950 hover:bg-red-900 text-red-300 border border-red-800 transition-colors cursor-pointer"
                               title="Elimina Registrazione"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -3143,7 +3414,8 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                           </div>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>
@@ -3178,15 +3450,26 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                 <div className="text-slate-400">{timbraturaInModifica.qualifica}</div>
               </div>
 
-              <div>
-                <label className="block text-slate-400 font-bold mb-1">Data Servizio</label>
-                <input
-                  type="date"
-                  required
-                  value={formTimbData}
-                  onChange={(e) => setFormTimbData(e.target.value)}
-                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Data Ingresso</label>
+                  <input
+                    type="date"
+                    required
+                    value={formTimbData}
+                    onChange={(e) => setFormTimbData(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Data Uscita</label>
+                  <input
+                    type="date"
+                    value={formTimbDataUscita}
+                    onChange={(e) => setFormTimbDataUscita(e.target.value)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -3263,13 +3546,13 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                 <button
                   type="button"
                   onClick={() => setTimbraturaInModifica(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold"
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
                 >
                   Annulla
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95"
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
                   <span>Salva Modifiche Timbratura</span>
@@ -3280,113 +3563,304 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         </div>
       )}
 
-      {/* MODALE NUOVA TIMBRATURA MANUALE */}
-      {modaleNuovaTimbraturaAperta && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-slate-900 border-2 border-emerald-500/50 rounded-3xl max-w-lg w-full p-5 shadow-2xl text-slate-200 space-y-4">
+      {/* MODALE NUOVA TIMBRATURA MANUALE O SOLO USCITA */}
+      {modaleNuovaTimbraturaAperta && (() => {
+        const timbChiudibili = trovaTimbratureChiudibiliVolontario(formTimbVolontarioId);
+        const timbSelezionataAperta =
+          timbChiudibili.find((t) => t.id === formTimbTargetApertaId) || timbChiudibili[0];
+        return (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in overflow-y-auto">
+          <div className="bg-slate-900 border-2 border-emerald-500/50 rounded-3xl max-w-lg w-full p-5 shadow-2xl text-slate-200 space-y-4 my-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
-                <PlusCircle className="w-5 h-5 text-emerald-400" />
+                {formTimbModo === 'solo_uscita' ? (
+                  <LogOut className="w-5 h-5 text-emerald-400" />
+                ) : (
+                  <PlusCircle className="w-5 h-5 text-emerald-400" />
+                )}
                 <h3 className="text-base font-black text-white uppercase">
-                  Inserisci Nuova Timbratura Manuale
+                  {formTimbModo === 'solo_uscita'
+                    ? 'Registra Uscita Manuale (Chiudi Turno)'
+                    : 'Inserisci Nuova Timbratura Manuale'}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setModaleNuovaTimbraturaAperta(false)}
-                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            {/* Selettore Modalità: Solo Uscita vs Completa (Entrata + Uscita) */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setFormTimbModo('solo_uscita');
+                  if (timbChiudibili.length > 0 && !formTimbTargetApertaId) {
+                    const first = timbChiudibili[0];
+                    setFormTimbTargetApertaId(first.id);
+                    setFormTimbData(first.data);
+                    setFormTimbDataUscita(first.data || formatISODateItaly());
+                    setFormTimbSede(first.sede || 'Sede Operativa Massa (Le Jare)');
+                    setFormTimbSedeUscita(first.sede || '');
+                  }
+                }}
+                className={`py-2 px-3 rounded-xl text-[11px] font-black uppercase transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  formTimbModo === 'solo_uscita'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Solo Uscita {timbChiudibili.length > 0 ? `(${timbChiudibili.length})` : ''}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFormTimbModo('completa')}
+                className={`py-2 px-3 rounded-xl text-[11px] font-black uppercase transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  formTimbModo === 'completa'
+                    ? 'bg-blue-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Entrata + Uscita</span>
+              </button>
+            </div>
+
             <form onSubmit={handleAggiungiNuovaTimbratura} className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-400 font-bold mb-1">Seleziona Volontario</label>
+                <label className="block text-slate-400 font-bold mb-1">Seleziona Volontario / Dipendente</label>
                 <select
                   required
                   value={formTimbVolontarioId}
-                  onChange={(e) => setFormTimbVolontarioId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setFormTimbVolontarioId(nextId);
+                    const nextChiudibili = trovaTimbratureChiudibiliVolontario(nextId);
+                    if (nextChiudibili.length > 0) {
+                      const first = nextChiudibili[0];
+                      setFormTimbTargetApertaId(first.id);
+                      if (formTimbModo === 'solo_uscita') {
+                        setFormTimbData(first.data);
+                        setFormTimbDataUscita(first.data || formatISODateItaly());
+                        setFormTimbSede(first.sede || 'Sede Operativa Massa (Le Jare)');
+                        setFormTimbSedeUscita(first.sede || '');
+                      }
+                    } else {
+                      setFormTimbTargetApertaId('');
+                    }
+                  }}
                   className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
                 >
-                  <option value="">-- Seleziona un volontario --</option>
-                  {volontari.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.nome} {v.cognome} ({v.qualifica || 'Volontario'})
-                    </option>
-                  ))}
+                  <option value="">-- Seleziona un volontario o dipendente --</option>
+                  {volontari.map((v) => {
+                    const haAperta = trovaTimbratureChiudibiliVolontario(v.id).length > 0;
+                    return (
+                      <option key={v.id} value={v.id}>
+                        {v.nome} {v.cognome} ({v.isDipendente ? 'Dipendente' : v.qualifica || 'Volontario'}){haAperta ? ' • [Uscita mancante]' : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
-              <div>
-                <label className="block text-slate-400 font-bold mb-1">Data Servizio</label>
-                <input
-                  type="date"
-                  required
-                  value={formTimbData}
-                  onChange={(e) => setFormTimbData(e.target.value)}
-                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
-                />
-              </div>
+              {formTimbModo === 'solo_uscita' ? (
+                <>
+                  {timbChiudibili.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-amber-950/50 border border-amber-500/40 text-amber-200 text-xs">
+                      Nessuna timbratura di ingresso aperta (o auto-chiusa da rettificare) trovata per questo nominativo. Passa a <strong>Entrata + Uscita</strong> per inserire una timbratura completa.
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-1">Timbratura di Ingresso da Chiudere</label>
+                        <select
+                          required
+                          value={timbSelezionataAperta?.id || ''}
+                          onChange={(e) => {
+                            const sel = timbChiudibili.find((item) => item.id === e.target.value);
+                            setFormTimbTargetApertaId(e.target.value);
+                            if (sel) {
+                              setFormTimbData(sel.data);
+                              setFormTimbDataUscita(sel.data || formatISODateItaly());
+                              setFormTimbSede(sel.sede || 'Sede Operativa Massa (Le Jare)');
+                              setFormTimbSedeUscita(sel.sede || '');
+                            }
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-slate-950 border border-emerald-500/50 text-white font-mono"
+                        >
+                          {timbChiudibili.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.data} • Ingresso {item.orarioIngresso} — {item.sede}{isTimbraturaAutoChiusa12hNonIdonea(item) ? ' [Auto-chiusa +12h]' : ' [In Turno]'}
+                            </option>
+                          ))}
+                        </select>
+                        {timbSelezionataAperta && (
+                          <div className="mt-1.5 p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-[11px] text-emerald-200">
+                            <div>
+                              <strong>Ingresso registrato:</strong> {timbSelezionataAperta.data} alle <span className="font-mono font-bold">{timbSelezionataAperta.orarioIngresso}</span> presso {timbSelezionataAperta.sede}
+                            </div>
+                            {timbSelezionataAperta.attivitaSvolta && (
+                              <div className="text-emerald-300/90 mt-0.5 truncate">
+                                Attività: {timbSelezionataAperta.attivitaSvolta}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-400 font-bold mb-1">Orario Ingresso (HH:mm:ss)</label>
-                  <input
-                    type="time"
-                    step="1"
-                    required
-                    value={formTimbIngresso}
-                    onChange={(e) => setFormTimbIngresso(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 font-bold mb-1">Orario Uscita (HH:mm:ss)</label>
-                  <input
-                    type="time"
-                    step="1"
-                    required
-                    value={formTimbUscita}
-                    onChange={(e) => setFormTimbUscita(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold"
-                  />
-                </div>
-              </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-slate-400 font-bold mb-1">Data Uscita</label>
+                          <input
+                            type="date"
+                            required
+                            value={formTimbDataUscita}
+                            onChange={(e) => setFormTimbDataUscita(e.target.value)}
+                            className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-400 font-bold mb-1">Orario Uscita (HH:mm:ss)</label>
+                          <input
+                            type="time"
+                            step="1"
+                            required
+                            value={formTimbUscita}
+                            onChange={(e) => setFormTimbUscita(e.target.value)}
+                            className="w-full p-2.5 rounded-xl bg-slate-950 border border-emerald-500/60 text-white font-mono font-bold"
+                          />
+                        </div>
+                      </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-400 font-bold mb-1">Sede Operativa Entrata</label>
-                  <input
-                    type="text"
-                    required
-                    value={formTimbSede}
-                    onChange={(e) => setFormTimbSede(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 font-bold mb-1">Sede Uscita (opz. se diversa)</label>
-                  <input
-                    type="text"
-                    value={formTimbSedeUscita}
-                    onChange={(e) => setFormTimbSedeUscita(e.target.value)}
-                    placeholder={formTimbSede || 'Uguale a sede entrata'}
-                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
-                  />
-                </div>
-              </div>
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-1">Sede / Luogo Uscita</label>
+                        <input
+                          type="text"
+                          value={formTimbSedeUscita}
+                          onChange={(e) => setFormTimbSedeUscita(e.target.value)}
+                          placeholder={timbSelezionataAperta?.sede || 'Uguale a sede entrata'}
+                          className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                        />
+                      </div>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  {timbChiudibili.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-500/40 text-amber-200 text-[11px] flex items-center justify-between gap-2">
+                      <span>
+                        Questo nominativo ha già <strong>{timbChiudibili.length}</strong> timbratura senza uscita valida.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const first = timbChiudibili[0];
+                          setFormTimbModo('solo_uscita');
+                          setFormTimbTargetApertaId(first.id);
+                          setFormTimbData(first.data);
+                          setFormTimbDataUscita(first.data || formatISODateItaly());
+                          setFormTimbSede(first.sede || 'Sede Operativa Massa (Le Jare)');
+                          setFormTimbSedeUscita(first.sede || '');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase text-[10px] shrink-0 cursor-pointer"
+                      >
+                        Chiudi Solo Uscita
+                      </button>
+                    </div>
+                  )}
 
-              <div>
-                <label className="block text-slate-400 font-bold mb-1">Cosa stava facendo / Attività Svolta</label>
-                <input
-                  type="text"
-                  value={formTimbAttivita}
-                  onChange={(e) => setFormTimbAttivita(e.target.value)}
-                  placeholder="Es. Turno Sede, Corso Formazione, Manutenzione..."
-                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
-                />
-              </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-400 font-bold mb-1">Data Ingresso</label>
+                      <input
+                        type="date"
+                        required
+                        value={formTimbData}
+                        onChange={(e) => {
+                          setFormTimbData(e.target.value);
+                          setFormTimbDataUscita(e.target.value);
+                        }}
+                        className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 font-bold mb-1">Data Uscita</label>
+                      <input
+                        type="date"
+                        required
+                        value={formTimbDataUscita}
+                        onChange={(e) => setFormTimbDataUscita(e.target.value)}
+                        className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-400 font-bold mb-1">Orario Ingresso (HH:mm:ss)</label>
+                      <input
+                        type="time"
+                        step="1"
+                        required
+                        value={formTimbIngresso}
+                        onChange={(e) => setFormTimbIngresso(e.target.value)}
+                        className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 font-bold mb-1">Orario Uscita (HH:mm:ss)</label>
+                      <input
+                        type="time"
+                        step="1"
+                        required
+                        value={formTimbUscita}
+                        onChange={(e) => setFormTimbUscita(e.target.value)}
+                        className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-400 font-bold mb-1">Sede Operativa Entrata</label>
+                      <input
+                        type="text"
+                        required
+                        value={formTimbSede}
+                        onChange={(e) => setFormTimbSede(e.target.value)}
+                        className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 font-bold mb-1">Sede Uscita (opz. se diversa)</label>
+                      <input
+                        type="text"
+                        value={formTimbSedeUscita}
+                        onChange={(e) => setFormTimbSedeUscita(e.target.value)}
+                        placeholder={formTimbSede || 'Uguale a sede entrata'}
+                        className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-400 font-bold mb-1">Cosa stava facendo / Attività Svolta</label>
+                    <input
+                      type="text"
+                      value={formTimbAttivita}
+                      onChange={(e) => setFormTimbAttivita(e.target.value)}
+                      placeholder="Es. Turno Sede, Corso Formazione, Manutenzione..."
+                      className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                    />
+                  </div>
+                </>
+              )}
 
               <div>
                 <label className="block text-slate-400 font-bold mb-1">Note Registrazione</label>
@@ -3395,7 +3869,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                   value={formTimbNote}
                   onChange={(e) => setFormTimbNote(e.target.value)}
                   className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
-                  placeholder="Inserisci eventuali note per la timbratura"
+                  placeholder={formTimbModo === 'solo_uscita' ? 'Es. Volontario dimenticato di timbrare uscita a fine turno' : 'Inserisci eventuali note per la timbratura'}
                 />
               </div>
 
@@ -3403,22 +3877,24 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                 <button
                   type="button"
                   onClick={() => setModaleNuovaTimbraturaAperta(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold"
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
                 >
                   Annulla
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95"
+                  disabled={formTimbModo === 'solo_uscita' && timbChiudibili.length === 0}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-black uppercase flex items-center gap-1.5 shadow-lg active:scale-95 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Registra Timbratura</span>
+                  <span>{formTimbModo === 'solo_uscita' ? 'Chiudi Timbratura con Uscita' : 'Registra Timbratura'}</span>
                 </button>
               </div>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ===================================================================== */}
       {/* MODALE GESTIONE LUOGHI DI TIMBRATURA GPS (A DISCREZIONE OPERATORE)     */}
@@ -4087,12 +4563,22 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                               {t.orarioIngresso}
                             </td>
                             <td className="py-1.5 px-2 border-r border-slate-300 text-center font-mono font-bold text-slate-900">
-                              {!isTimbraturaNfcScaduta24h(t) && t.orarioUscita ? t.orarioUscita : '—'}
+                              {!isTimbraturaNfcScaduta24h(t) && t.orarioUscita
+                                ? isTimbraturaAutoChiusa12hNonIdonea(t)
+                                  ? `${t.orarioUscita} (Auto)`
+                                  : t.orarioUscita
+                                : '—'}
                             </td>
                             <td className="py-1.5 px-2 border-r border-slate-300 text-center font-mono font-black text-slate-950">
-                              <div>{!isTimbraturaNfcScaduta24h(t) && isTimbraturaConUscitaValida(t) && t.oreTotali !== undefined ? `${t.oreTotali}h` : '—'}</div>
-                              {!isTimbraturaNfcScaduta24h(t) && t.orarioUscita && (
-                                <div className="text-[9px] font-normal text-slate-600">{formatDurataTimbratura(t)}</div>
+                              {isTimbraturaAutoChiusa12hNonIdonea(t) ? (
+                                <div className="text-[10px] font-bold text-rose-700">Non idonea (0h)</div>
+                              ) : (
+                                <>
+                                  <div>{!isTimbraturaNfcScaduta24h(t) && isTimbraturaConUscitaValida(t) && t.oreTotali !== undefined ? `${t.oreTotali}h` : '—'}</div>
+                                  {!isTimbraturaNfcScaduta24h(t) && t.orarioUscita && (
+                                    <div className="text-[9px] font-normal text-slate-600">{formatDurataTimbratura(t)}</div>
+                                  )}
+                                </>
                               )}
                             </td>
                             <td className="py-1.5 px-2 text-center text-slate-300 font-mono">
@@ -6719,6 +7205,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         movimentiMagazzino={movimentiMagazzino}
         onAggiornaMovimentiMagazzino={onAggiornaMovimentiMagazzino}
         contatti={contatti}
+        corsiFormazione={corsiFormazione}
       />
     </div>
   );

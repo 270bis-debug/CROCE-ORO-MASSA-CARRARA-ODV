@@ -15,7 +15,8 @@ import {
   Building2,
   GraduationCap,
   Briefcase,
-  Edit3
+  Edit3,
+  Smartphone
 } from 'lucide-react';
 import { TimbraturaVolontario, SedeAssociativaCompleta, LuogoTimbratura, CorsoFormazione, TurnoSedeOperativa } from '../types/adminTypes';
 import { LUOGHI_TIMBRATURA_DEFAULT } from '../data/adminMockData';
@@ -37,6 +38,7 @@ import {
 import { ottieniPosizioneGpsAffidabile, isAppleMobileDevice } from '../utils/smartGps';
 import {
   isTimbraturaAttualmentePresente,
+  isTimbraturaAutoChiusa12hNonIdonea,
   isTimbraturaConUscitaValida,
   isTimbraturaNfcScaduta24h
 } from '../utils/raspberryDisplayConfig';
@@ -45,6 +47,11 @@ import {
   trovaCorsoIscrittoAttivoOggi,
   risolviTargetAulaDidattica
 } from '../utils/auleFormazione';
+import {
+  costruisciTimbraturaNfcDaSede,
+  maskCodiceRaspberry,
+  riconosciSedeDaCodiceRaspberry
+} from '../utils/raspberryNfc';
 
 // Formula geodesica di Haversine per calcolare la distanza in metri tra due coordinate GPS
 export function calcolaDistanzaMetri(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -267,6 +274,128 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
   const [avvisoIosPosizioneEsatta, setAvvisoIosPosizioneEsatta] = useState(false);
   const [attivitaManuale, setAttivitaManuale] = useState('');
   const [oraLiveConSecondi, setOraLiveConSecondi] = useState(() => formatOrarioConSecondi());
+  const [nfcInAscolto, setNfcInAscolto] = useState(false);
+  const [nfcMessaggioInfo, setNfcMessaggioInfo] = useState<string | null>(null);
+
+  const webNfcDisponibile = useMemo(() => {
+    return typeof window !== 'undefined' && typeof (window as any).NDEFReader === 'function';
+  }, []);
+
+  const handleAvviaTimbraturaWebNfc = async () => {
+    if (!webNfcDisponibile) {
+      setNfcMessaggioInfo(
+        'Su questo dispositivo avvicina direttamente il telefono (con NFC attivo) al lettore NFC USB collegato al computer Raspberry della sede: la timbratura entrata/uscita viene registrata automaticamente.'
+      );
+      return;
+    }
+    setErroreGps(null);
+    setNfcMessaggioInfo('Avvicina ora lo smartphone al lettore / tag NFC della postazione Raspberry in sede...');
+    setNfcInAscolto(true);
+    try {
+      const NDEFReaderCtor = (window as any).NDEFReader;
+      const reader = new NDEFReaderCtor();
+      await reader.scan();
+
+      const onReading = (event: any) => {
+        try {
+          const records = event?.message?.records || [];
+          const decoder = new TextDecoder();
+          const payloads: string[] = [];
+          for (const rec of records) {
+            if (rec?.data) {
+              try {
+                payloads.push(decoder.decode(rec.data));
+              } catch {}
+            }
+          }
+          if (event?.serialNumber) {
+            payloads.push(String(event.serialNumber));
+          }
+
+          const sediNorm = normalizzaListaSediAssociative(sedi || []);
+          let matchedSede: SedeAssociativaCompleta | null = null;
+          let matchedCode = '';
+
+          for (const raw of payloads) {
+            const str = String(raw || '').trim();
+            if (!str) continue;
+            // Cerca codice RPI-... o parametro ?rpi=...
+            const urlMatch = /[?&]rpi=([A-Za-z0-9\-_]+)/i.exec(str);
+            const rpiMatch = /(RPI-[A-Z0-9\-]{6,})/i.exec(str);
+            const candidate = urlMatch?.[1] || rpiMatch?.[1] || str;
+            const found = riconosciSedeDaCodiceRaspberry(candidate, sediNorm);
+            if (found) {
+              matchedSede = found;
+              matchedCode = candidate;
+              break;
+            }
+          }
+
+          if (!matchedSede) {
+            setNfcMessaggioInfo(
+              'Tag NFC letto ma non associato ad alcuna sede Croce Oro attiva. Avvicina il telefono al lettore NFC USB del computer Raspberry di sede.'
+            );
+            setNfcInAscolto(false);
+            return;
+          }
+
+          if (matchedSede.raspberryNfcAttivo === false) {
+            setErroreGps(`Il lettore NFC risulta disattivato per ${matchedSede.nome}.`);
+            setNfcInAscolto(false);
+            return;
+          }
+
+          const esito = costruisciTimbraturaNfcDaSede({
+            volontario: {
+              id: volontarioId,
+              nome: volontarioNome,
+              qualifica
+            },
+            sede: matchedSede,
+            timbratureEsistenti: timbrature,
+            raspberryCodiceMascherato: maskCodiceRaspberry(matchedCode),
+            origineTesto: `Smartphone NFC su postazione Raspberry (${maskCodiceRaspberry(matchedCode)})`
+          });
+
+          // Preserva attività rilevata o manuale se presente
+          const attivitaFinale = attivitaRilevata.trovata
+            ? attivitaRilevata.titolo
+            : attivitaManuale.trim() || esito.record.attivitaSvolta;
+          const listaFinale = esito.listaAggiornata.map((t) =>
+            t.id === esito.record.id ? { ...t, attivitaSvolta: attivitaFinale } : t
+          );
+          const recFinale = { ...esito.record, attivitaSvolta: attivitaFinale };
+
+          onSalvaTimbrature(listaFinale);
+          onTimbraturaServizioRegistrata?.(esito.tipo, recFinale);
+          onNotifica?.(esito.messaggio, 'sistema');
+          setAvvisoSuccesso(esito.messaggio);
+          setNfcMessaggioInfo(null);
+          setNfcInAscolto(false);
+        } catch {
+          setNfcMessaggioInfo('Errore nella lettura NFC. Riprova avvicinando lo smartphone.');
+          setNfcInAscolto(false);
+        }
+      };
+
+      reader.addEventListener('reading', onReading, { once: true });
+      reader.addEventListener(
+        'readingerror',
+        () => {
+          setNfcMessaggioInfo('Lettura NFC non riuscita. Avvicina lo smartphone al lettore NFC di sede.');
+          setNfcInAscolto(false);
+        },
+        { once: true }
+      );
+    } catch (err: any) {
+      setNfcInAscolto(false);
+      setNfcMessaggioInfo(
+        err?.name === 'NotAllowedError'
+          ? 'Autorizzazione NFC negata dal browser. Puoi comunque passare lo smartphone direttamente sul lettore NFC del computer Raspberry in sede.'
+          : 'Attiva NFC nelle impostazioni del telefono e avvicinalo al lettore NFC del Raspberry in sede.'
+      );
+    }
+  };
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -542,7 +671,11 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
   const conteggioTurniMese = useMemo(() => {
     const prefissoMese = oggiStr.slice(0, 7);
     return timbrature.filter(
-      (t) => isMioRecord(t) && !isTimbraturaNfcScaduta24h(t) && t.data.startsWith(prefissoMese)
+      (t) =>
+        isMioRecord(t) &&
+        !isTimbraturaNfcScaduta24h(t) &&
+        !isTimbraturaAutoChiusa12hNonIdonea(t) &&
+        t.data.startsWith(prefissoMese)
     ).length;
   }, [timbrature, volontarioId, volontarioNome, oggiStr]);
 
@@ -553,6 +686,7 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       (t) =>
         isMioRecord(t) &&
         !isTimbraturaNfcScaduta24h(t) &&
+        !isTimbraturaAutoChiusa12hNonIdonea(t) &&
         isTimbraturaConUscitaValida(t) &&
         t.data &&
         t.data.startsWith(annoCorrenteStr) &&
@@ -564,7 +698,12 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
 
   const conteggioTurniAnno = useMemo(() => {
     return timbrature.filter(
-      (t) => isMioRecord(t) && !isTimbraturaNfcScaduta24h(t) && t.data && t.data.startsWith(annoCorrenteStr)
+      (t) =>
+        isMioRecord(t) &&
+        !isTimbraturaNfcScaduta24h(t) &&
+        !isTimbraturaAutoChiusa12hNonIdonea(t) &&
+        t.data &&
+        t.data.startsWith(annoCorrenteStr)
     ).length;
   }, [timbrature, volontarioId, volontarioNome, annoCorrenteStr]);
 
@@ -1339,6 +1478,45 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
               </div>
             </div>
           </button>
+
+          {/* Timbratura NFC Smartphone sul lettore NFC del Raspberry Pi di Sede */}
+          <div className="mt-2.5 p-2.5 rounded-xl bg-cyan-950/30 border border-cyan-500/40 space-y-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Smartphone className="w-4 h-4 text-cyan-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[11px] font-black uppercase text-cyan-200 tracking-wide">
+                  Timbratura NFC in Sede (Raspberry Pi)
+                </div>
+                <div className="text-[10px] text-slate-300 leading-snug">
+                  Passa il telefono con NFC attivo sul lettore NFC del computer in sede: valida automaticamente entrata/uscita con geolocalizzazione certificata della sede.
+                </div>
+              </div>
+            </div>
+
+            {webNfcDisponibile && (
+              <button
+                type="button"
+                onClick={() => { void handleAvviaTimbraturaWebNfc(); }}
+                disabled={nfcInAscolto}
+                className="w-full py-2 px-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-white text-[11px] font-black uppercase tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Smartphone className={`w-4 h-4 ${nfcInAscolto ? 'animate-pulse' : ''}`} />
+                <span>
+                  {nfcInAscolto
+                    ? 'Avvicina ora lo smartphone al lettore/tag NFC della sede...'
+                    : timbraturaAttiva
+                    ? 'Timbra Uscita con NFC Smartphone'
+                    : 'Timbra Entrata con NFC Smartphone'}
+                </span>
+              </button>
+            )}
+
+            {nfcMessaggioInfo && (
+              <div className="text-[10.5px] text-cyan-200 bg-slate-950/80 border border-cyan-500/30 rounded-lg px-2.5 py-1.5 leading-snug">
+                {nfcMessaggioInfo}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* ------------------------------------------------------------- */}
@@ -1462,7 +1640,14 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
                               <span>Corso</span>
                             </span>
                           )}
-                          {t.orarioUscita ? (
+                          {isTimbraturaAutoChiusa12hNonIdonea(t) ? (
+                            <span
+                              className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-mono font-bold text-[10px] border border-rose-500/40"
+                              title="Uscita automatica dopo 12h dalla fine turno — esclusa dal conteggio ore regolari"
+                            >
+                              Auto-uscita (+12h) • Non idonea
+                            </span>
+                          ) : t.orarioUscita ? (
                             <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-bold text-[10px] border border-emerald-500/40" title={`Durata convalidata: ${formatDurataTimbratura(t)}`}>
                               {formatDurataTimbratura(t)} ({t.oreTotali || 0}h)
                             </span>

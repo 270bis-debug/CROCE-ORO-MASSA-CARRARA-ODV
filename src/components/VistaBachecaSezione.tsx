@@ -15,7 +15,7 @@ import {
   AlertTriangle,
   User
 } from 'lucide-react';
-import { ComunicazioneBacheca, SedeAssociativaCompleta } from '../types/adminTypes';
+import { ComunicazioneBacheca, SedeAssociativaCompleta, TimbraturaVolontario } from '../types/adminTypes';
 import { CroceOroLogo } from './CroceOroLogo';
 import { realtime } from '../services/realtime';
 import {
@@ -28,6 +28,12 @@ import {
 } from '../utils/raspberryDisplayConfig';
 import { sortComunicazioniBacheca } from '../utils/bachecaSort';
 import { formatTimeItaly } from '../utils/italianTime';
+import {
+  EsitoTimbraturaNfc,
+  getRaspberryCodeFromUrlOrStorage,
+  riconosciSedeDaCodiceRaspberry
+} from '../utils/raspberryNfc';
+import { RaspberryNfcKioskBar } from './RaspberryNfcKioskBar';
 
 const ROTATION_INTERVAL_MS = 20_000;
 const MAX_NEWS_PER_BAND = 5;
@@ -632,11 +638,27 @@ export const VistaDedicataBachecaSezioneSenzaLogin: React.FC<VistaDedicataBachec
     return normalizzaComunicazioniBacheca(initialComunicazioni);
   });
 
+  const [timbrature, setTimbrature] = useState<TimbraturaVolontario[]>(() => {
+    try {
+      const saved = localStorage.getItem('CROCE_ORO_TIMBRATURE_VOLONTARI');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
   const [ultimoAggiornamento, setUltimoAggiornamento] = useState<Date>(() => new Date());
 
+  const rpiCode = useMemo(() => getRaspberryCodeFromUrlOrStorage(), []);
   const urlSedeId = getBachecaSezioneSedeIdFromUrl();
   const sedeCorrente = useMemo(() => {
     if (!sedi.length) return null;
+    if (rpiCode) {
+      const byRpi = riconosciSedeDaCodiceRaspberry(rpiCode, sedi);
+      if (byRpi) return byRpi;
+    }
     if (urlSedeId) {
       const exact = sedi.find((s) => s.id === urlSedeId);
       if (exact) return exact;
@@ -650,7 +672,15 @@ export const VistaDedicataBachecaSezioneSenzaLogin: React.FC<VistaDedicataBachec
       if (byName) return byName;
     }
     return sedi[0];
-  }, [sedi, urlSedeId]);
+  }, [sedi, urlSedeId, rpiCode]);
+
+  const handleTimbraturaNfcLocale = useCallback((esito: EsitoTimbraturaNfc) => {
+    setTimbrature(esito.listaAggiornata);
+    try {
+      localStorage.setItem('CROCE_ORO_TIMBRATURE_VOLONTARI', JSON.stringify(esito.listaAggiornata));
+    } catch {}
+    setUltimoAggiornamento(new Date());
+  }, []);
 
   const ricaricaDati = useCallback(() => {
     realtime.refreshPublicRaspberryBoard().catch(() => {});
@@ -679,6 +709,16 @@ export const VistaDedicataBachecaSezioneSenzaLogin: React.FC<VistaDedicataBachec
           }
         })
         .catch(() => {});
+
+      fetch('/api/timbrature', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const list = Array.isArray(data) ? data : Array.isArray(data?.timbrature) ? data.timbrature : null;
+          if (list) {
+            setTimbrature(list);
+          }
+        })
+        .catch(() => {});
     }
 
     setUltimoAggiornamento(new Date());
@@ -695,12 +735,22 @@ export const VistaDedicataBachecaSezioneSenzaLogin: React.FC<VistaDedicataBachec
       if (Array.isArray(payload?.bacheca)) {
         setComunicazioni(normalizzaComunicazioniBacheca(payload.bacheca));
       }
+      if (Array.isArray(payload?.timbrature)) {
+        setTimbrature(payload.timbrature);
+      }
       setUltimoAggiornamento(new Date());
     });
 
     const unsubBacheca = realtime.on('BACHECA_UPDATED', (payload: any) => {
       if (Array.isArray(payload?.bacheca)) {
         setComunicazioni(normalizzaComunicazioniBacheca(payload.bacheca));
+        setUltimoAggiornamento(new Date());
+      }
+    });
+
+    const unsubTimb = realtime.on('TIMBRATURE_UPDATED', (payload: any) => {
+      if (Array.isArray(payload?.timbrature)) {
+        setTimbrature(payload.timbrature);
         setUltimoAggiornamento(new Date());
       }
     });
@@ -721,6 +771,9 @@ export const VistaDedicataBachecaSezioneSenzaLogin: React.FC<VistaDedicataBachec
       if (Array.isArray(s.bacheca)) {
         setComunicazioni(normalizzaComunicazioniBacheca(s.bacheca));
       }
+      if (Array.isArray(s.timbrature)) {
+        setTimbrature(s.timbrature);
+      }
       setUltimoAggiornamento(new Date());
     });
 
@@ -728,6 +781,7 @@ export const VistaDedicataBachecaSezioneSenzaLogin: React.FC<VistaDedicataBachec
       realtime.detachPublicRaspberryListener();
       unsubBoard();
       unsubBacheca();
+      unsubTimb();
       unsubSedi();
       unsubInit();
     };
@@ -742,11 +796,19 @@ export const VistaDedicataBachecaSezioneSenzaLogin: React.FC<VistaDedicataBachec
   }, [ricaricaDati]);
 
   return (
-    <VistaBachecaSezioneDisplay
-      sede={sedeCorrente}
-      comunicazioni={comunicazioni}
-      onRefreshManuale={ricaricaDati}
-      ultimoAggiornamento={ultimoAggiornamento}
-    />
+    <>
+      <VistaBachecaSezioneDisplay
+        sede={sedeCorrente}
+        comunicazioni={comunicazioni}
+        onRefreshManuale={ricaricaDati}
+        ultimoAggiornamento={ultimoAggiornamento}
+      />
+      <RaspberryNfcKioskBar
+        sedi={sedi}
+        sezioneCorrenteId={sedeCorrente?.id}
+        timbrature={timbrature}
+        onTimbraturaNfcLocale={handleTimbraturaNfcLocale}
+      />
+    </>
   );
 };

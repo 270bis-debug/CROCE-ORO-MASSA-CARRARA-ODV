@@ -33,6 +33,11 @@ export interface TimbraturaVolontario {
   metodoTimbratura?: 'app' | 'nfc' | 'manuale'; // Origine timbratura: App/GPS, Lettore NFC Raspberry o inserimento manuale
   autoChiusuraNfc24h?: boolean; // True se ingresso NFC >24h senza uscita: rimosso dai presenti/display, ma orarioUscita resta vuoto e non conta mai nei conteggi presenze o sul file timbrature
   autoChiusuraNfc24hAt?: string; // Timestamp ISO interno della chiusura automatica presenza >24h
+  autoChiusuraUscita12h?: boolean; // True se il volontario/dipendente non ha timbrato uscita entro 12h dalla fine del turno: uscita timbrata in automatico dal sistema e non idonea al conteggio ore regolarmente timbrate
+  autoChiusuraUscita12hAt?: string; // Timestamp ISO della chiusura automatica uscita (+12h da fine turno)
+  nonIdoneaConteggioOre?: boolean; // True se la timbratura è esclusa dal conteggio delle ore regolarmente timbrate
+  raspberrySedeId?: string; // ID sede riconosciuta automaticamente tramite codice univoco Raspberry
+  raspberryCodiceMascherato?: string; // Codice mascherato del Raspberry di sede che ha validato la timbratura NFC
   note?: string;
 }
 
@@ -647,6 +652,9 @@ export interface MovimentoMagazzino {
   destinatarioOOrigine: string; // es. "Volontario In Servizio" o "Fornitore Siggi Group"
   operatore: string;
   note?: string;
+  ultimaModificaDa?: string;
+  ultimaModificaIl?: string;
+  motivoModifica?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -715,6 +723,11 @@ export interface SedeAssociativaCompleta {
   wifiPassword?: string;
   wifiSicurezza?: 'WPA-PSK' | 'SAE' | 'NONE';
   wifiCountry?: string;
+  // Riconoscimento automatico Raspberry Pi di sede + Lettore NFC (codice segreto privato, solo hash pubblicato sui display)
+  raspberryCodiceSede?: string;
+  raspberryCodiceHash?: string;
+  raspberryNfcAttivo?: boolean;
+  raspberryNfcModalitaLettore?: 'entrambi' | 'hid_usb' | 'pcsc_usb';
 }
 
 // ---------------------------------------------------------------------------

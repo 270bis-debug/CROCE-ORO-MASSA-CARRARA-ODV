@@ -47,6 +47,13 @@ service cloud.firestore {
         phoneId.matches('^tel-srv-[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidRaspberryNfcCheckinId(checkinId) {
+      return checkinId is string &&
+        checkinId.size() >= 10 &&
+        checkinId.size() <= 128 &&
+        checkinId.matches('^rnfc-[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -1306,6 +1313,136 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidRaspberryDeviceData(data, sedeId) {
+      return data.keys().hasAll([
+          'sedeId',
+          'scope',
+          'sedeNome',
+          'codeHash',
+          'nfcAttivo',
+          'lat',
+          'lng',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sedeId',
+          'scope',
+          'sedeNome',
+          'codeHash',
+          'nfcAttivo',
+          'lat',
+          'lng',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.sedeId is string &&
+        data.sedeId == sedeId &&
+        isValidId(data.sedeId) &&
+        data.scope is string &&
+        data.scope == 'croce_oro_rpi_device' &&
+        data.scope.size() == 20 &&
+        data.sedeNome is string &&
+        data.sedeNome.size() >= 1 &&
+        data.sedeNome.size() <= 160 &&
+        data.codeHash is string &&
+        data.codeHash.size() == 64 &&
+        data.codeHash.matches('^[0-9a-f]{64}$') &&
+        data.nfcAttivo is bool &&
+        data.lat is number &&
+        data.lat >= -90 &&
+        data.lat <= 90 &&
+        data.lng is number &&
+        data.lng >= -180 &&
+        data.lng <= 180 &&
+        data.updatedByUid is string &&
+        data.updatedByUid == request.auth.uid &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidRaspberryNfcCheckinData(data, checkinId) {
+      return data.keys().hasAll([
+          'checkinId',
+          'scope',
+          'sedeId',
+          'sedeNome',
+          'volontarioId',
+          'volontarioNome',
+          'qualifica',
+          'tipo',
+          'data',
+          'orario',
+          'nfcTagMasked',
+          'verifyingCodeHash',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'checkinId',
+          'scope',
+          'sedeId',
+          'sedeNome',
+          'volontarioId',
+          'volontarioNome',
+          'qualifica',
+          'tipo',
+          'data',
+          'orario',
+          'nfcTagMasked',
+          'verifyingCodeHash',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.checkinId is string &&
+        data.checkinId == checkinId &&
+        isValidRaspberryNfcCheckinId(data.checkinId) &&
+        data.scope is string &&
+        data.scope == 'croce_oro_rpi_nfc' &&
+        data.scope.size() == 17 &&
+        data.sedeId is string &&
+        isValidId(data.sedeId) &&
+        data.sedeNome is string &&
+        data.sedeNome.size() >= 1 &&
+        data.sedeNome.size() <= 160 &&
+        data.volontarioId is string &&
+        isValidId(data.volontarioId) &&
+        data.volontarioNome is string &&
+        data.volontarioNome.size() >= 1 &&
+        data.volontarioNome.size() <= 120 &&
+        data.qualifica is string &&
+        data.qualifica.size() >= 1 &&
+        data.qualifica.size() <= 80 &&
+        data.tipo is string &&
+        data.tipo.size() >= 6 &&
+        data.tipo.size() <= 8 &&
+        data.tipo in ['entrata', 'uscita'] &&
+        data.data is string &&
+        data.data.size() == 10 &&
+        data.data.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.orario is string &&
+        data.orario.size() >= 5 &&
+        data.orario.size() <= 16 &&
+        data.nfcTagMasked is string &&
+        data.nfcTagMasked.size() <= 64 &&
+        data.verifyingCodeHash is string &&
+        data.verifyingCodeHash.size() == 64 &&
+        data.verifyingCodeHash.matches('^[0-9a-f]{64}$') &&
+        data.status is string &&
+        data.status.size() >= 7 &&
+        data.status.size() <= 8 &&
+        data.status in ['pending', 'applied'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     // 4. Sharded Live Cloud State Collection
     match /sync_shards/{shardId} {
       allow get: if isValidId(shardId) && isAllowedShardId(shardId) && isOperator();
@@ -2071,6 +2208,71 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidServicePhoneId(phoneId) && isOperator();
+    }
+
+    // 26. Per-Sede Raspberry Pi Cryptographic Recognition Index (Operator-Managed, Zero Public Reads)
+    match /raspberry_devices/{sedeId} {
+      allow get: if isValidId(sedeId) && isOperator();
+      allow list: if isOperator() && resource.data.scope == 'croce_oro_rpi_device';
+      allow create: if isValidId(sedeId) &&
+        isOperator() &&
+        isValidRaspberryDeviceData(incoming(), sedeId) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(sedeId) &&
+        isOperator() &&
+        isValidRaspberryDeviceData(incoming(), sedeId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().sedeId == existing().sedeId &&
+        incoming().scope == existing().scope &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'sedeNome',
+            'codeHash',
+            'nfcAttivo',
+            'lat',
+            'lng',
+            'updatedByUid',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(sedeId) && isOperator();
+    }
+
+    // 27. Write-Only Sede Raspberry Pi NFC Clock-In/Out Queue (SHA-256 Sede Code Verified, Operator Reconciled)
+    match /raspberry_nfc_checkins/{checkinId} {
+      allow get: if isValidRaspberryNfcCheckinId(checkinId) && isOperator();
+      allow list: if isOperator() && resource.data.scope == 'croce_oro_rpi_nfc';
+      allow create: if isValidRaspberryNfcCheckinId(checkinId) &&
+        isValidRaspberryNfcCheckinData(incoming(), checkinId) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        (
+          isOperator() ||
+          (
+            exists(/databases/$(database)/documents/raspberry_devices/$(incoming().sedeId)) &&
+            get(/databases/$(database)/documents/raspberry_devices/$(incoming().sedeId)).data.nfcAttivo == true &&
+            incoming().verifyingCodeHash == get(/databases/$(database)/documents/raspberry_devices/$(incoming().sedeId)).data.codeHash
+          )
+        );
+      allow update: if isValidRaspberryNfcCheckinId(checkinId) &&
+        isOperator() &&
+        isValidRaspberryNfcCheckinData(incoming(), checkinId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().checkinId == existing().checkinId &&
+        incoming().scope == existing().scope &&
+        incoming().sedeId == existing().sedeId &&
+        incoming().volontarioId == existing().volontarioId &&
+        incoming().verifyingCodeHash == existing().verifyingCodeHash &&
+        (
+          isAdmin() ||
+          (
+            existing().status == 'pending' &&
+            incoming().status == 'applied' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidRaspberryNfcCheckinId(checkinId) && isOperator();
     }
   }
 }

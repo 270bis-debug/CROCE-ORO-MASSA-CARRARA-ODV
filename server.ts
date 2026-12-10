@@ -1,6 +1,7 @@
 import express from 'express';
 import http from 'http';
 import fs from 'fs';
+import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -39,6 +40,15 @@ import {
   isProtectedAiStudioHost,
   normalizePublicUrlInput
 } from './src/utils/publicUrl';
+import {
+  calcolaHashCodiceRaspberry,
+  costruisciTimbraturaNfcDaSede,
+  ensureSedeRaspberryConfig,
+  maskCodiceRaspberry,
+  matchVolontarioDaScanNfc,
+  normalizzaCodiceRaspberry,
+  normalizzaTokenNfc
+} from './src/utils/raspberryNfc';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -8563,7 +8573,7 @@ async function startServer() {
       if (!Array.isArray(sedi)) {
         return res.status(400).json({ error: 'Payload sedi deve essere un array' });
       }
-      const sediNorm = normalizzaListaSediAssociative(sedi);
+      const sediNorm = normalizzaListaSediAssociative(sedi).map((s: any) => ensureSedeRaspberryConfig(s));
       state.sedi = sediNorm;
       state.luoghiTimbratura = normalizzaListaLuoghiTimbratura(
         state.luoghiTimbratura || LUOGHI_TIMBRATURA_DEFAULT,
@@ -8602,6 +8612,147 @@ async function startServer() {
       res.json({ success: true, config: state.raspberryDisplayConfig });
     } catch (err: any) {
       res.status(500).json({ error: 'Errore salvataggio configurazione Raspberry' });
+    }
+  });
+
+  // REST API per timbratura NFC da Raspberry Pi di Sede (riconoscimento automatico sede tramite codice univoco crittografico)
+  app.post('/api/raspberry-nfc-timbratura', (req, res) => {
+    try {
+      const rawCode = String(
+        req.body?.raspberryCodiceSede ||
+          req.body?.rpiCode ||
+          req.header('x-raspberry-sede-code') ||
+          ''
+      );
+      const normCode = normalizzaCodiceRaspberry(rawCode);
+      const rawToken = String(
+        req.body?.nfcToken || req.body?.uid || req.body?.badge || ''
+      );
+      const normToken = normalizzaTokenNfc(rawToken);
+      const requestedSedeId = String(req.body?.sedeId || '').trim();
+      const requestedTipo =
+        req.body?.tipo === 'entrata' || req.body?.tipo === 'uscita'
+          ? (req.body.tipo as 'entrata' | 'uscita')
+          : undefined;
+      const checkinId =
+        typeof req.body?.checkinId === 'string' && /^rnfc-[a-zA-Z0-9_\-]+$/.test(req.body.checkinId)
+          ? req.body.checkinId
+          : undefined;
+
+      if (!normCode || normCode.length < 8) {
+        return res.status(401).json({
+          success: false,
+          error: 'Codice univoco Raspberry di sede mancante o non valido.',
+        });
+      }
+      if (!normToken || normToken.length < 3 || normToken.length > 128) {
+        return res.status(400).json({
+          success: false,
+          error: 'Token NFC non valido.',
+        });
+      }
+
+      const incomingHash = calcolaHashCodiceRaspberry(normCode);
+      const incomingBuf = Buffer.from(incomingHash, 'utf8');
+
+      const sediList = normalizzaListaSediAssociative(state.sedi || []).map((s: any) =>
+        ensureSedeRaspberryConfig(s)
+      );
+      const matchedSede = sediList.find((s: any) => {
+        if (requestedSedeId && String(s.id) !== requestedSedeId) return false;
+        const expectedHash =
+          (typeof s.raspberryCodiceHash === 'string' && s.raspberryCodiceHash.trim().toLowerCase()) ||
+          calcolaHashCodiceRaspberry(s.raspberryCodiceSede);
+        if (!expectedHash || expectedHash.length !== incomingHash.length) return false;
+        try {
+          return crypto.timingSafeEqual(Buffer.from(expectedHash, 'utf8'), incomingBuf);
+        } catch {
+          return false;
+        }
+      });
+
+      if (!matchedSede) {
+        return res.status(403).json({
+          success: false,
+          error: 'Codice Raspberry non riconosciuto da nessuna sede associativa.',
+        });
+      }
+
+      if (matchedSede.raspberryNfcAttivo === false) {
+        return res.status(403).json({
+          success: false,
+          error: `Lettore NFC attualmente disattivato per ${matchedSede.nome}.`,
+        });
+      }
+
+      const volontariList = Array.isArray(state.volontari) ? state.volontari : [];
+      const matchedVol = matchVolontarioDaScanNfc(normToken, volontariList);
+      if (!matchedVol) {
+        return res.status(404).json({
+          success: false,
+          error: 'Nessun volontario o dipendente associato a questo dispositivo/badge NFC.',
+        });
+      }
+      if (matchedVol.bloccatoPerTentativi || matchedVol.approvato === false) {
+        return res.status(403).json({
+          success: false,
+          error: 'Profilo volontario/dipendente non abilitato alla timbratura.',
+        });
+      }
+
+      const esito = costruisciTimbraturaNfcDaSede({
+        volontario: {
+          id: String(matchedVol.id),
+          nome: String(matchedVol.nome || ''),
+          cognome: String(matchedVol.cognome || ''),
+          qualifica: String(matchedVol.qualifica || 'Volontario'),
+        },
+        sede: matchedSede,
+        timbratureEsistenti: Array.isArray(state.timbrature) ? state.timbrature : [],
+        forcedTipo: requestedTipo,
+        raspberryCodiceMascherato: maskCodiceRaspberry(normCode),
+        checkinId,
+      });
+
+      state.timbrature = esito.listaAggiornata;
+      const notif: RadioNotification = {
+        id: generateUniqueNotifId(),
+        orario: formatTimeItaly(),
+        testo: esito.messaggio,
+        tipo: 'sistema',
+      };
+      state.notifiche.push(notif);
+      if (state.notifiche.length > 200) {
+        state.notifiche = state.notifiche.slice(-200);
+      }
+      persistState();
+
+      broadcast({
+        type: 'TIMBRATURE_UPDATED',
+        timbrature: state.timbrature,
+        messaggio: esito.messaggio,
+      });
+      broadcast({
+        type: 'RADIO_NOTIFICATION',
+        notification: notif,
+      });
+
+      return res.json({
+        success: true,
+        tipo: esito.tipo,
+        sedeId: matchedSede.id,
+        sedeNome: matchedSede.nome,
+        volontarioId: matchedVol.id,
+        volontarioNome: `${matchedVol.nome || ''} ${matchedVol.cognome || ''}`.trim(),
+        messaggio: esito.messaggio,
+        timbratura: esito.record,
+      });
+    } catch (err: any) {
+      console.error('[Raspberry NFC] Errore timbratura NFC:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Errore interno registrazione timbratura NFC.',
+      });
     }
   });
 
@@ -8774,6 +8925,7 @@ async function startServer() {
     const useServerSubs = Boolean(req.body?.useServerSubscriptions) || rawSubsInput.length === 0;
     const excludeEndpoint = typeof req.body?.excludeEndpoint === 'string' ? req.body.excludeEndpoint.trim() : '';
     const targetAll = Boolean(req.body?.targetAll);
+    const includeAdminRoles = Boolean(req.body?.includeAdminRoles);
     const targetVolSet =
       Array.isArray(req.body?.targetVolontariIds) && req.body.targetVolontariIds.length > 0
         ? new Set<string>(req.body.targetVolontariIds.map((x: any) => String(x || '').trim()).filter(Boolean))
@@ -8789,7 +8941,7 @@ async function startServer() {
       mergedByEndpoint.set(endpoint, { endpoint, p256dh, auth });
     }
 
-    if (useServerSubs && (targetAll || targetVolSet)) {
+    if (useServerSubs && (targetAll || targetVolSet || includeAdminRoles)) {
       const serverStored = Array.isArray((state as any).pushSubscriptions) ? (state as any).pushSubscriptions : [];
       for (const s of serverStored) {
         const subObj = s?.subscription || s;
@@ -8798,8 +8950,13 @@ async function startServer() {
         const auth = typeof subObj?.keys?.auth === 'string' ? subObj.keys.auth.trim() : typeof subObj?.auth === 'string' ? subObj.auth.trim() : '';
         if (!endpoint.startsWith('https://') || !p256dh || !auth) continue;
         if (excludeEndpoint && endpoint === excludeEndpoint) continue;
-        const volId = String(s?.volontarioId || '').trim();
-        if (targetVolSet && (!volId || !targetVolSet.has(volId))) continue;
+        if (!targetAll) {
+          const volId = String(s?.volontarioId || '').trim();
+          const roleStr = String(s?.role || '').trim();
+          const matchesAdmin = includeAdminRoles && (roleStr === 'admin' || roleStr === 'centrale');
+          const matchesVol = Boolean(targetVolSet && volId && targetVolSet.has(volId));
+          if (!matchesAdmin && !matchesVol) continue;
+        }
         if (!mergedByEndpoint.has(endpoint)) {
           mergedByEndpoint.set(endpoint, { endpoint, p256dh, auth });
         }
@@ -8817,7 +8974,8 @@ async function startServer() {
       notifPayload.tipo === 'bacheca_commento';
     const isAssembleaSondaggioNotif =
       notifPayload.tipo === 'sondaggio' ||
-      notifPayload.tipo === 'convocazione';
+      notifPayload.tipo === 'convocazione' ||
+      notifPayload.tipo === 'modifica_movimento_magazzino';
     const rawPreview = isBachecaNotif && notifPayload.postPreview && typeof notifPayload.postPreview === 'object'
       ? notifPayload.postPreview
       : null;
@@ -11469,8 +11627,13 @@ async function startServer() {
       const MITTENTE_UFFICIALE = 'CROCE ORO MASSA CARRARA OdV - Sistemi Automatizzati';
       const EMAIL_MITTENTE_UFFICIALE = 'sistemiautomatizzati@croceoro.org';
 
-      // Destinatario esclusivo per le notifiche automatiche di modifica all'Amministratore
-      const destinatari = ['presidenza@croceoro.org'];
+      // Destinatario presidenza + eventuali indirizzi email diretti del Presidente passati dal client
+      const extraEmails = Array.isArray(req.body?.destinatariEmails)
+        ? (req.body.destinatariEmails as any[])
+            .map((e) => String(e || '').trim().toLowerCase())
+            .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+        : [];
+      const destinatari = Array.from(new Set(['presidenza@croceoro.org', ...extraEmails]));
 
       const smtpHost = process.env.SMTP_HOST || 'mail.tophost.it';
       const smtpPass = process.env.SMTP_PASS || '';

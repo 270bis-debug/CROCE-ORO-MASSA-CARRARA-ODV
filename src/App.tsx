@@ -86,7 +86,8 @@ import {
   CloudUpload,
   Fuel,
   Vote,
-  Library
+  Library,
+  Link2
 } from 'lucide-react';
 import { ModalAccessoWeb } from './components/ModalAccessoWeb';
 import { ModalProfiloAccount } from './components/ModalProfiloAccount';
@@ -146,6 +147,7 @@ import {
 import {
   RaspberryDisplayConfig,
   applicaAutoChiusuraNfc24hSuLista,
+  applicaAutoUscita12hFineTurnoSuLista,
   isDedicatedRaspberryUrl,
   isTimbraturaAttualmentePresente,
   loadRaspberryDisplayConfig,
@@ -350,6 +352,7 @@ import {
   IMPOSTAZIONI_MACRO_STORAGE_KEY,
   ImpostazioniMacroCategorieStore,
   canUserAccessMacroImpostazioni,
+  getRegoleTimbraturaDaImpostazioni,
   loadImpostazioniMacroCategorie,
   saveImpostazioniMacroCategorie,
 } from './utils/impostazioniMacroCategorieStore';
@@ -374,6 +377,16 @@ import {
   salvaSessioneTelefonoServizio,
   salvaTelefoniServizio,
 } from './utils/telefoniServizioStore';
+import {
+  LinkRisorsaEsterna,
+  getLinkRisorse,
+  isDedicatedLinkPubbliciUrl,
+  isUtenteDirettivoOAdmin,
+  normalizzaListaLinkRisorse,
+  salvaLinkRisorse,
+} from './utils/linkRisorseStore';
+import { PaginaLinkPubblici } from './components/PaginaLinkPubblici';
+import { ModalLinkRisorseVolontario } from './components/ModalLinkRisorseVolontario';
 const SezioneVolontari = lazy(() =>
   import('./components/admin/SezioneVolontari').then(m => ({ default: m.SezioneVolontari }))
 );
@@ -1401,6 +1414,9 @@ export default function App() {
   // Link dedicato Timbratura Corso per Esterni senza account (/?view=timbratura-corso&token=...)
   const isDedicatedExternalCoursePage = useMemo(() => isDedicatedExternalCourseUrl(), []);
   const externalCourseToken = useMemo(() => getExternalCourseTokenFromUrl(), []);
+
+  // Link dedicato Pagina Pubblica Link & Materiali senza login (/?view=link-pubblici)
+  const isDedicatedLinkPubbliciPage = useMemo(() => isDedicatedLinkPubbliciUrl(), []);
 
   const isWeb = isAccessoDaWeb();
   const isInFrameSimulazioneDispositivo = useMemo(() => isInsideDeviceSimulationFrame(), []);
@@ -5086,6 +5102,10 @@ export default function App() {
   const [formDestinatariVolontari, setFormDestinatariVolontari] = useState<string[]>([]);
   // Telefoni di Servizio (separati dall'Anagrafica Volontari, PIN fisso 0000, sola lettura + GPS + Radio)
   const [telefoniServizio, setTelefoniServizio] = useState<TelefonoServizioProfile[]>(() => getTelefoniServizio());
+  // Link & Materiali Esterni (Direttivo / Volontari abilitati / Pubblico senza credenziali)
+  const [linkRisorse, setLinkRisorse] = useState<LinkRisorsaEsterna[]>(() => getLinkRisorse());
+  const [modalLinkRisorseAperta, setModalLinkRisorseAperta] = useState<boolean>(false);
+  const [mostraPaginaLinkPubbliciDaLogin, setMostraPaginaLinkPubbliciDaLogin] = useState<boolean>(false);
   const telefoniServizioRef = useRef<TelefonoServizioProfile[]>(telefoniServizio);
   useEffect(() => {
     telefoniServizioRef.current = telefoniServizio;
@@ -6465,7 +6485,9 @@ export default function App() {
               const currentVolId =
                 currentRole === 'admin'
                   ? (utenteCentraleRef.current?.id || 'vol-admin')
-                  : (sessioneTurnoRef.current?.volontarioId || '');
+                  : sessioneTelefonoServizioRef.current?.attivo
+                  ? sessioneTelefonoServizioRef.current.telefonoId
+                  : (sessioneTurnoRef.current?.volontarioId || volontarioLoggatoCorrenteRef.current?.id || '');
               const allowed =
                 cloudTx.isEmergency ||
                 !cloudTx.groupId ||
@@ -6495,7 +6517,9 @@ export default function App() {
             const currentVolId =
               currentRole === 'admin'
                 ? (utenteCentraleRef.current?.id || 'vol-admin')
-                : (sessioneTurnoRef.current?.volontarioId || '');
+                : sessioneTelefonoServizioRef.current?.attivo
+                ? sessioneTelefonoServizioRef.current.telefonoId
+                : (sessioneTurnoRef.current?.volontarioId || volontarioLoggatoCorrenteRef.current?.id || '');
             const lastSeq = lastPlayedSeqByTxRef.current.get(transmissionId) || 0;
             const qs = new URLSearchParams({
               role: currentRole,
@@ -6582,7 +6606,11 @@ export default function App() {
         const currentVolId =
           currentRole === 'admin'
             ? (utenteCentraleRef.current?.id || 'vol-admin')
-            : (sessioneTurnoRef.current?.attivo ? sessioneTurnoRef.current?.volontarioId || '' : '');
+            : sessioneTelefonoServizioRef.current?.attivo
+            ? sessioneTelefonoServizioRef.current.telefonoId
+            : (sessioneTurnoRef.current?.attivo
+                ? sessioneTurnoRef.current?.volontarioId || ''
+                : volontarioLoggatoCorrenteRef.current?.id || '');
         if (currentRole !== 'admin' && !currentVolId) return;
         const myLocalSpeakerId = getLocalPttIdentity(currentRole).speakerId;
 
@@ -7482,6 +7510,23 @@ export default function App() {
     [registraAuditEvento, tempi]
   );
 
+  // ==================== GESTIONE LINK & MATERIALI ESTERNI (DIRETTIVO / VOLONTARI / PUBBLICO) ====================
+  const handleSalvaLinkRisorse = useCallback(
+    (nextList: LinkRisorsaEsterna[]) => {
+      const saved = salvaLinkRisorse(nextList);
+      setLinkRisorse(saved);
+      realtime.syncLinkRisorse(saved);
+      const pubCount = saved.filter((l) => l.attivo && l.visibilita === 'pubblico').length;
+      registraAuditEvento(
+        'sistema',
+        'Aggiornamento Link & Materiali Esterni',
+        `Totale link configurati: ${saved.length} (Pubblici attivi: ${pubCount})`,
+        'info'
+      );
+    },
+    [registraAuditEvento]
+  );
+
   const inviaPingGpsTelefonoServizio = useCallback(
     (sess: SessioneTelefonoServizio, forceImmediate = false) => {
       if (!sess?.attivo || typeof navigator === 'undefined' || !navigator.geolocation) return;
@@ -8148,22 +8193,38 @@ export default function App() {
     raspberryDisplayConfig,
   ]);
 
-  // Auto-chiusura silente dopo 24 ore per ingressi da lettore NFC senza uscita:
-  // chiude lo stato di presenza sul display/app senza scrivere alcun orario di uscita sul file timbrature
-  // e con validità zero ai fini di tutti i conteggi ore/presenze.
+  // Auto-chiusura silente dopo 24 ore per ingressi da lettore NFC senza uscita
+  // + Auto-uscita dopo 12 ore dalla fine turno (non idonea al conteggio ore regolari)
   useEffect(() => {
-    const verificaAutoChiusuraNfc = () => {
+    const verificaAutoChiusureTimbrature = () => {
       const listaCorrente = timbratureVolontariRef.current;
       if (!Array.isArray(listaCorrente) || listaCorrente.length === 0) return;
-      const { listaAggiornata, modificateCount } = applicaAutoChiusuraNfc24hSuLista(listaCorrente);
-      if (modificateCount > 0) {
-        handleAggiornaTimbrature(listaAggiornata);
+      const resNfc = applicaAutoChiusuraNfc24hSuLista(listaCorrente);
+      let listaFinale = resNfc.listaAggiornata;
+      let totaleModificate = resNfc.modificateCount;
+
+      const regoleTimb = getRegoleTimbraturaDaImpostazioni();
+      if (regoleTimb.autoUscitaAttiva) {
+        const res12h = applicaAutoUscita12hFineTurnoSuLista(
+          listaFinale,
+          turniSedi,
+          new Date(),
+          regoleTimb.oreAutoUscitaDopoFineTurno
+        );
+        if (res12h.modificateCount > 0) {
+          listaFinale = res12h.listaAggiornata;
+          totaleModificate += res12h.modificateCount;
+        }
+      }
+
+      if (totaleModificate > 0) {
+        handleAggiornaTimbrature(listaFinale);
       }
     };
-    verificaAutoChiusuraNfc();
-    const intervalId = window.setInterval(verificaAutoChiusuraNfc, 60_000);
+    verificaAutoChiusureTimbrature();
+    const intervalId = window.setInterval(verificaAutoChiusureTimbrature, 60_000);
     return () => window.clearInterval(intervalId);
-  }, [timbratureVolontari.length]);
+  }, [timbratureVolontari.length, turniSedi.length]);
 
   // Permesso modifica giorni di preavviso Scadenze Fiscali ODV: solo Amministratore e Tesoriere
   const puoModificarePreavvisoFiscale = useMemo(() => {
@@ -8523,21 +8584,31 @@ export default function App() {
         notif.tipo !== 'nuovo_post' &&
         notif.tipo !== 'nuovo_corso' &&
         notif.tipo !== 'nuovo_sondaggio' &&
-        notif.tipo !== 'nuova_convocazione'
+        notif.tipo !== 'nuova_convocazione' &&
+        notif.tipo !== 'modifica_movimento_magazzino'
       ) {
         continue;
       }
       if (notif.createdAt && nowMs - Number(notif.createdAt) > quattordiciGiorniMs) continue;
 
-      // Filtra rigorosamente per sezione territoriale se è stata selezionata una sezione specifica
-      const targetSecId = String(notif.sezioneTargetId || '').trim();
-      const isSezioneSpecifica = Boolean(targetSecId && targetSecId !== 'tutte');
-      if (isSezioneSpecifica && !isRootAdmin) {
+      if (notif.tipo === 'modifica_movimento_magazzino') {
         const destIds = Array.isArray(notif.destinatariVolontariIds) ? notif.destinatariVolontariIds : [];
-        const matchById = activeVolId && destIds.length > 0 ? destIds.includes(activeVolId) : false;
-        const matchBySezione = volCorrente ? isVolontarioInSezione(volCorrente, targetSecId, true) : false;
-        if (!matchById && !matchBySezione) {
-          continue;
+        const textCarica = `${volCorrente?.caricaConsiglioDirettivo || ''} ${volCorrente?.qualifica || ''} ${utenteCentraleRef.current?.caricaConsiglioDirettivo || ''} ${utenteCentraleRef.current?.qualifica || ''}`.toLowerCase();
+        const isPresidenteAccount =
+          (/\bpresidente\b/.test(textCarica) && !/vice[\s-]*presidente/.test(textCarica)) ||
+          (activeVolId && destIds.includes(activeVolId));
+        if (!isPresidenteAccount) continue;
+      } else {
+        // Filtra rigorosamente per sezione territoriale se è stata selezionata una sezione specifica
+        const targetSecId = String(notif.sezioneTargetId || '').trim();
+        const isSezioneSpecifica = Boolean(targetSecId && targetSecId !== 'tutte');
+        if (isSezioneSpecifica && !isRootAdmin) {
+          const destIds = Array.isArray(notif.destinatariVolontariIds) ? notif.destinatariVolontariIds : [];
+          const matchById = activeVolId && destIds.length > 0 ? destIds.includes(activeVolId) : false;
+          const matchBySezione = volCorrente ? isVolontarioInSezione(volCorrente, targetSecId, true) : false;
+          if (!matchById && !matchBySezione) {
+            continue;
+          }
         }
       }
 
@@ -8554,6 +8625,8 @@ export default function App() {
           ? `sondaggio-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`
           : notif.tipo === 'nuova_convocazione'
           ? `convocazione-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`
+          : notif.tipo === 'modifica_movimento_magazzino'
+          ? `mov-mag-mod-${notif.id || notif.postId}-${accountKey}`
           : `bacheca-post-${notif.postId || notif.id || notif.postTitolo}-${accountKey}`;
 
       const alreadyProcessed =
@@ -8561,7 +8634,15 @@ export default function App() {
         notificheRicevuteAccountRef.current.some((n) => n.dedupKey === dedupKey);
       if (alreadyProcessed) continue;
 
-      if (notif.tipo === 'nuovo_corso') {
+      if (notif.tipo === 'modifica_movimento_magazzino') {
+        riceviERegistraNotifica({
+          categoria: 'sistema',
+          titolo: `📦 ${notif.postTitolo || 'Modifica Registro Movimentazioni Vestiario & DPI'}`,
+          messaggio: notif.messaggio || `Modifica registrata nel Registro Movimentazioni da ${notif.autoreCommento || 'operatore'}.`,
+          priorita: 'Importante',
+          dedupKey
+        });
+      } else if (notif.tipo === 'nuovo_corso') {
         riceviERegistraNotifica({
           categoria: 'corso',
           titolo: `🎓 Corso in Bacheca: "${notif.postTitolo}"`,
@@ -12357,13 +12438,13 @@ export default function App() {
         ? sessioneTelefonoServizio.telefonoId
         : ruolo === 'admin'
         ? (utenteCentrale?.id || 'vol-admin')
-        : (sessioneTurno?.volontarioId || '');
+        : (sessioneTurno?.volontarioId || volontarioLoggatoCorrente?.id || '');
     realtime.updateRadioClientIdentity({
       volontarioId: effectiveVolId,
       role: ruolo,
       activeChannelId: selectedRadioChannelId || 'general',
     });
-  }, [ruolo, utenteCentrale?.id, sessioneTurno?.volontarioId, sessioneTelefonoServizio?.attivo, sessioneTelefonoServizio?.telefonoId, selectedRadioChannelId]);
+  }, [ruolo, utenteCentrale?.id, sessioneTurno?.volontarioId, volontarioLoggatoCorrente?.id, sessioneTelefonoServizio?.attivo, sessioneTelefonoServizio?.telefonoId, selectedRadioChannelId]);
 
   const handleToggleRadioPttLive = (nextEnabled: boolean) => {
     const isAdminAbilitato = ruolo === 'admin' || layoutView === 'both' || layoutView === 'centrale';
@@ -15344,6 +15425,11 @@ KM TOTALI: ${kmTot} KM`;
         if (s.telefoniServizioGps && typeof s.telefoniServizioGps === 'object') {
           setTelefoniServizioGps((prev) => ({ ...prev, ...s.telefoniServizioGps }));
         }
+        if (Array.isArray(s.linkRisorse)) {
+          const cleanLinks = normalizzaListaLinkRisorse(s.linkRisorse);
+          setLinkRisorse(cleanLinks);
+          salvaLinkRisorse(cleanLinks, s.linkRisorseUpdatedAt, { dispatchEvent: false });
+        }
         if (Array.isArray(s.mezziFlotta) && s.mezziFlotta.length > 0) {
           const ordinati = [...s.mezziFlotta].sort((a, b) => (a.sigla || '').localeCompare(b.sigla || '', 'it', { numeric: true, sensitivity: 'base' }));
           setMezziFlotta(ordinati);
@@ -15889,6 +15975,11 @@ KM TOTALI: ${kmTot} KM`;
         if (s.telefoniServizioGps && typeof s.telefoniServizioGps === 'object') {
           setTelefoniServizioGps((prev) => ({ ...prev, ...s.telefoniServizioGps }));
         }
+        if (Array.isArray(s.linkRisorse)) {
+          const cleanLinks = normalizzaListaLinkRisorse(s.linkRisorse);
+          setLinkRisorse(cleanLinks);
+          salvaLinkRisorse(cleanLinks, s.linkRisorseUpdatedAt, { dispatchEvent: false });
+        }
         if (sessioneTelefonoServizioRef.current?.attivo) {
           const telSess = sessioneTelefonoServizioRef.current;
           const telProfile = telefoniServizioRef.current.find((t) => t.id === telSess.telefonoId) || {
@@ -15920,6 +16011,14 @@ KM TOTALI: ${kmTot} KM`;
               setProfiloScelto(null);
             }
           }
+        }
+      }),
+
+      realtime.on('LINK_RISORSE_UPDATED', (payload: any) => {
+        if (payload && Array.isArray(payload.linkRisorse)) {
+          const cleanLinks = normalizzaListaLinkRisorse(payload.linkRisorse);
+          setLinkRisorse(cleanLinks);
+          salvaLinkRisorse(cleanLinks, payload.updatedAt, { dispatchEvent: false });
         }
       }),
 
@@ -16635,7 +16734,9 @@ KM TOTALI: ${kmTot} KM`;
             return;
           }
           if (chId !== 'general') {
-            const myVolId = sessioneTurnoRef.current?.volontarioId;
+            const myVolId = sessioneTelefonoServizioRef.current?.attivo
+              ? sessioneTelefonoServizioRef.current.telefonoId
+              : (sessioneTurnoRef.current?.volontarioId || volontarioLoggatoCorrenteRef.current?.id);
             const grp = radioGroupsRef.current.find((g) => g.id === chId);
             const allowed = Boolean(
               grp && (ruoloRef.current === 'admin' || (myVolId && grp.memberIds?.includes(myVolId)))
@@ -17864,7 +17965,8 @@ KM TOTALI: ${kmTot} KM`;
           notif.tipo === 'nuovo_post' ||
           notif.tipo === 'nuovo_corso' ||
           notif.tipo === 'nuovo_sondaggio' ||
-          notif.tipo === 'nuova_convocazione'
+          notif.tipo === 'nuova_convocazione' ||
+          notif.tipo === 'modifica_movimento_magazzino'
         ) {
           applicaNotificheBachecaRecenti([
             {
@@ -17882,6 +17984,24 @@ KM TOTALI: ${kmTot} KM`;
           const volCorrente = activeVolId
             ? volontariRef.current.find((v) => v.id === activeVolId)
             : undefined;
+
+          if (notif.tipo === 'modifica_movimento_magazzino') {
+            const destIds = Array.isArray(notif.destinatariVolontariIds) ? notif.destinatariVolontariIds : [];
+            const textCarica = `${volCorrente?.caricaConsiglioDirettivo || ''} ${volCorrente?.qualifica || ''} ${utenteCentraleRef.current?.caricaConsiglioDirettivo || ''} ${utenteCentraleRef.current?.qualifica || ''}`.toLowerCase();
+            const isPresidenteAccount =
+              (/\bpresidente\b/.test(textCarica) && !/vice[\s-]*presidente/.test(textCarica)) ||
+              (activeVolId && destIds.includes(activeVolId));
+            if (!isPresidenteAccount) return;
+            riceviERegistraNotifica({
+              categoria: 'sistema',
+              titolo: `📦 ${notif.postTitolo || 'Modifica Registro Movimentazioni Vestiario & DPI'}`,
+              messaggio: notif.messaggio || `Modifica registrata nel Registro Movimentazioni da ${notif.autoreCommento || 'operatore'}.`,
+              priorita: 'Importante',
+              dedupKey: `mov-mag-mod-${notif.id || notif.postId}-${accountKey}`
+            });
+            return;
+          }
+
           const targetSecId = String(notif.sezioneTargetId || '').trim();
           const isSezioneSpecifica = Boolean(targetSecId && targetSecId !== 'tutte');
           if (isSezioneSpecifica && !isRootAdmin) {
@@ -18827,12 +18947,16 @@ KM TOTALI: ${kmTot} KM`;
     const effectiveVolNome = matchedVol ? `${matchedVol.nome} ${matchedVol.cognome}`.trim() : volNomeRaw;
 
     const verificaEInviaPromemoria = () => {
+      const regoleTimb = getRegoleTimbraturaDaImpostazioni();
       const attivi = valutaPromemoriaTimbratureAttivi({
         volontarioId: effectiveVolId,
         volontarioNome: effectiveVolNome,
         turni: turniSedi,
         corsi: corsiFormazione,
-        timbrature: timbratureVolontari
+        timbrature: timbratureVolontari,
+        minutiRitardoPromemoria: regoleTimb.minutiPromemoriaEntrataUscita,
+        promemoriaRitardoAttivo: regoleTimb.promemoriaRitardoAttivo,
+        oreMaxFinestraUscita: regoleTimb.oreAutoUscitaDopoFineTurno,
       });
 
       // Chiudi automaticamente l'avviso a schermo se il volontario ha completato la timbratura richiesta
@@ -19044,6 +19168,11 @@ KM TOTALI: ${kmTot} KM`;
     );
   }
 
+  // Pagina pubblica dedicata ai Link & Materiali Pubblici senza login (/?view=link-pubblici)
+  if (isDedicatedLinkPubbliciPage) {
+    return <PaginaLinkPubblici />;
+  }
+
   // Tabellone turni riservato accessibile via link diretto senza login obbligatorio
   // Si aggiorna in automatico ogni minuto (60 secondi) senza alcuna interferenza umana
   if (isDedicatedTabellonePage) {
@@ -19111,8 +19240,11 @@ KM TOTALI: ${kmTot} KM`;
     );
   }
 
-  // Se nessun profilo è ancora stato selezionato, mostra la schermata iniziale di scelta ruolo
+  // Se nessun profilo è ancora stato selezionato, mostra la schermata iniziale di scelta ruolo (o la pagina pubblica link)
   if (profiloScelto === null) {
+    if (mostraPaginaLinkPubbliciDaLogin) {
+      return <PaginaLinkPubblici onTornaAccesso={() => setMostraPaginaLinkPubbliciDaLogin(false)} />;
+    }
     return (
       <>
         <SchermataSceltaRuolo
@@ -19129,6 +19261,7 @@ KM TOTALI: ${kmTot} KM`;
           onApriConnessione={() => setModalConnessioneAperta(true)}
           telefoniServizio={telefoniServizio}
           onSelectTelefonoServizio={handleSelectTelefonoServizio}
+          onApriLinkPubblici={() => setMostraPaginaLinkPubbliciDaLogin(true)}
         />
         <DatabaseVolontariModal
           isOpen={modalDatabaseVolontariAperta}
@@ -19144,6 +19277,7 @@ KM TOTALI: ${kmTot} KM`;
           movimentiMagazzino={movimentiMagazzino}
           onAggiornaMovimentiMagazzino={handleAggiornaMovimenti}
           contatti={contatti}
+          corsiFormazione={corsiFormazione}
         />
         <ModalStatoConnessione
           isOpen={modalConnessioneAperta}
@@ -20019,6 +20153,23 @@ KM TOTALI: ${kmTot} KM`;
                               </span>
                             </button>
 
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuHeaderAzioniAperto(false);
+                                setModalLinkRisorseAperta(true);
+                              }}
+                              className="w-full px-2.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-400/40 font-black text-xs flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <Link2 className="w-4 h-4 text-sky-300 shrink-0" />
+                                <span className="truncate">Link &amp; Materiali Esterni</span>
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-[9px] font-black uppercase text-sky-200 shrink-0">
+                                WEB
+                              </span>
+                            </button>
+
                             <div className="grid grid-cols-2 gap-1.5">
                               <button
                                 type="button"
@@ -20697,6 +20848,7 @@ KM TOTALI: ${kmTot} KM`;
             movimentiMagazzino={movimentiMagazzino}
             onAggiornaMovimentiMagazzino={handleAggiornaMovimenti}
             contatti={contatti}
+            corsiFormazione={corsiFormazione}
           />
         )}
 
@@ -20807,6 +20959,7 @@ KM TOTALI: ${kmTot} KM`;
             isAdmin={isCentraleAdmin}
             onNotificaRadio={aggiungiNotifica}
             contatti={contatti}
+            volontari={volontari}
             allowedSubtabs={isCentraleAdmin ? null : getAllowedSubtabsForDatabase(utenteCentraleLive, 'magazzino')}
           />
         )}
@@ -23498,6 +23651,24 @@ KM TOTALI: ${kmTot} KM`;
                               </div>
                               <div className="text-[9px] text-indigo-200/80 leading-tight truncate">
                                 Deleghe &amp; sondaggi
+                              </div>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setModalLinkRisorseAperta(true)}
+                            className="p-2 rounded-xl bg-sky-950/90 hover:bg-sky-900/90 border border-sky-500/60 text-left flex items-center gap-2 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+                          >
+                            <div className="w-7 h-7 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-300 flex items-center justify-center shrink-0">
+                              <Link2 className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[10.5px] font-black uppercase text-white leading-tight truncate">
+                                Link &amp; Materiali
+                              </div>
+                              <div className="text-[9px] text-sky-200/80 leading-tight truncate">
+                                Dropbox, CFR &amp; siti
                               </div>
                             </div>
                           </button>
@@ -28998,6 +29169,7 @@ KM TOTALI: ${kmTot} KM`;
         movimentiMagazzino={movimentiMagazzino}
         onAggiornaMovimentiMagazzino={handleAggiornaMovimenti}
         contatti={contatti}
+        corsiFormazione={corsiFormazione}
       />
 
       {/* MODALE ACCESSO WEB PC DA QUALSIASI BROWSER */}
@@ -31407,6 +31579,8 @@ KM TOTALI: ${kmTot} KM`;
             telefoniServizio={telefoniServizio}
             telefoniServizioGps={telefoniServizioGps}
             onSalvaTelefoniServizio={handleSalvaTelefoniServizio}
+            linkRisorse={linkRisorse}
+            onSalvaLinkRisorse={handleSalvaLinkRisorse}
             manutenzioni={manutenzioniMezzi}
             turni={turniSedi}
             timbrature={timbratureVolontari}
@@ -31550,6 +31724,24 @@ KM TOTALI: ${kmTot} KM`;
           />
         </Suspense>
       )}
+
+      {/* ------------------------------------------------------------- */}
+      {/* LINK & MATERIALI ESTERNI PER VOLONTARI, DIPENDENTI & DIRETTIVO */}
+      {/* ------------------------------------------------------------- */}
+      <ModalLinkRisorseVolontario
+        isOpen={modalLinkRisorseAperta}
+        onClose={() => setModalLinkRisorseAperta(false)}
+        linkRisorse={linkRisorse}
+        volontarioId={sessioneTurnoEffettiva.volontarioId || utenteCentraleLive?.id}
+        volontarioNome={sessioneTurnoEffettiva.volontarioNome || operatoreAuditNome}
+        isDirettivoOAdmin={
+          puoAccedereCentroDirettivo ||
+          isUtenteDirettivoOAdmin({
+            isAdmin: isCentraleAdmin,
+            volontario: volontarioLoggatoCorrente || utenteCentraleLive,
+          })
+        }
+      />
 
       {/* ------------------------------------------------------------- */}
       {/* CONVOCAZIONI ASSEMBLEE & SONDAGGI RAPIDI (CREA SOLO DIRETTIVO)*/}

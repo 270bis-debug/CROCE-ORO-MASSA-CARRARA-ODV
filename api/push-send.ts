@@ -75,6 +75,7 @@ export default async function handler(
     const useServerSubs = Boolean(body?.useServerSubscriptions) || rawSubsInput.length === 0;
     const excludeEndpoint = typeof body?.excludeEndpoint === 'string' ? body.excludeEndpoint.trim() : '';
     const targetAll = Boolean(body?.targetAll);
+    const includeAdminRoles = Boolean(body?.includeAdminRoles);
     const targetVolSet =
       Array.isArray(body?.targetVolontariIds) && body.targetVolontariIds.length > 0
         ? new Set<string>(body.targetVolontariIds.map((x: any) => String(x || '').trim()).filter(Boolean))
@@ -90,13 +91,16 @@ export default async function handler(
       mergedByEndpoint.set(endpoint, { endpoint, p256dh, auth });
     }
 
-    if (useServerSubs && (targetAll || targetVolSet)) {
+    if (useServerSubs && (targetAll || targetVolSet || includeAdminRoles)) {
       const serverSubs = await listServerPushSubscriptions().catch(() => []);
       for (const s of serverSubs) {
         if (!s.endpoint.startsWith('https://') || !s.p256dh || !s.auth) continue;
         if (excludeEndpoint && s.endpoint === excludeEndpoint) continue;
-        if (targetVolSet) {
-          if (!s.volontarioId || !targetVolSet.has(s.volontarioId)) continue;
+        if (!targetAll) {
+          const isRoleAdmin = s.role === 'admin' || s.role === 'centrale';
+          const matchesAdmin = includeAdminRoles && isRoleAdmin;
+          const matchesVol = Boolean(targetVolSet && s.volontarioId && targetVolSet.has(s.volontarioId));
+          if (!matchesAdmin && !matchesVol) continue;
         }
         if (!mergedByEndpoint.has(s.endpoint)) {
           mergedByEndpoint.set(s.endpoint, {
@@ -119,7 +123,8 @@ export default async function handler(
     notifPayload.tipo === 'bacheca_commento';
   const isAssembleaSondaggioNotif =
     notifPayload.tipo === 'sondaggio' ||
-    notifPayload.tipo === 'convocazione';
+    notifPayload.tipo === 'convocazione' ||
+    notifPayload.tipo === 'modifica_movimento_magazzino';
   const isMissionNotif =
     notifPayload.tipo === 'mission_dispatch' ||
     notifPayload.tipo === 'mission_ring';

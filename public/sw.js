@@ -4,7 +4,7 @@
 // 2. Strategia Network-First su navigazione per caricare SEMPRE l'ultima release pubblicata
 // 3. Notifiche Push in Background ad Alta Priorità e Risveglio Schermo Bloccato
 
-const CACHE_NAME = 'croce-oro-cache-v5.8.4';
+const CACHE_NAME = 'croce-oro-cache-v5.8.5';
 const MANDATORY_PERMS_REVISION = 'radio-bg-audio-push-v1';
 const MANDATORY_PERMS_META_CACHE = 'croce-oro-perm-revisions-v1';
 
@@ -246,7 +246,9 @@ self.addEventListener('push', (event) => {
   const isTurno = data.tipo === 'turno_update';
   const isMissionDispatch = data.tipo === 'mission_dispatch';
   const isMissionRing = data.tipo === 'mission_ring';
-  const isRadioEmergency = data.tipo === 'radio_emergency' || Boolean(data.isEmergency);
+  const isRadioEmergency =
+    data.tipo === 'radio_emergency' ||
+    (!isMissionDispatch && !isMissionRing && !isBacheca && !isSondaggio && !isTurno && Boolean(data.isEmergency));
   const isRadioChannelOn = data.tipo === 'radio_channel_on';
   const isRadioPtt = data.tipo === 'radio_ptt' || data.tipo === 'radio_message' || isRadioChannelOn;
 
@@ -312,7 +314,7 @@ self.addEventListener('push', (event) => {
     body: data.body,
     icon: '/icon-192-v2.png',
     badge: '/icon-192-v2.png',
-    image: data.image || undefined,
+    ...(data.image ? { image: data.image } : {}),
     vibrate: vibrationPattern,
     tag: isBacheca
       ? (data.tag || `bacheca-${data.postId || Date.now()}`)
@@ -340,10 +342,11 @@ self.addEventListener('push', (event) => {
     actions
   };
 
-  // Deduplica anti-doppione: invia SEMPRE il messaggio in tempo reale alle finestre aperte,
-  // ma evita di mostrare un secondo banner OS quando l'utente sta già guardando l'app in primo piano
-  // (per avvisi non d'emergenza come Bacheca, Turni, PTT ordinario e Missione già gestita in-app).
-  // Emergenze Radio, Squilli di Allarme e app in background/chiusa mostrano SEMPRE la notifica OS.
+  // Deduplica anti-doppione conforme allo standard Web Push (userVisibleOnly: true):
+  // Su Apple iPhone/iPad (iOS 16.4+) e macOS Safari, completare un evento 'push' senza chiamare
+  // showNotification() porta WebKit/APNs a revocare la sottoscrizione Push dopo 3 eventi!
+  // Quando l'utente è già in primo piano sull'app, mostriamo quindi una notifica silenziosa effimera
+  // che si auto-chiude subito dopo ~120ms, mantenendo la sottoscrizione 100% valida su iOS/Mac/Chrome.
   const handlePushPromise = self.clients
     .matchAll({ type: 'window', includeUncontrolled: true })
     .then((clients) => {
@@ -371,7 +374,27 @@ self.addEventListener('push', (event) => {
         !isMissionRing;
 
       if (suppressOsBanner) {
-        return;
+        const fgTag = 'croce-oro-fg-ack';
+        return self.registration
+          .showNotification(data.title, {
+            body: data.body,
+            icon: '/icon-192-v2.png',
+            badge: '/icon-192-v2.png',
+            tag: fgTag,
+            silent: true,
+            requireInteraction: false,
+            data: options.data
+          })
+          .then(() => new Promise((resolve) => setTimeout(resolve, 120)))
+          .then(() => self.registration.getNotifications({ tag: fgTag }))
+          .then((list) => {
+            list.forEach((n) => {
+              try {
+                n.close();
+              } catch {}
+            });
+          })
+          .catch(() => {});
       }
       return self.registration.showNotification(data.title, options);
     });
@@ -408,13 +431,17 @@ self.addEventListener('notificationclick', (event) => {
   const isTurnoNotif =
     event.action === 'open_turni' ||
     notifData.tipo === 'turno_update';
+  const isMissionNotif =
+    event.action === 'open_mission' ||
+    notifData.tipo === 'mission_dispatch' ||
+    notifData.tipo === 'mission_ring';
   const isRadioNotif =
     event.action === 'open_radio' ||
     notifData.tipo === 'radio_emergency' ||
     notifData.tipo === 'radio_ptt' ||
     notifData.tipo === 'radio_message' ||
     notifData.tipo === 'radio_channel_on' ||
-    Boolean(notifData.isEmergency);
+    (!isMissionNotif && !isBachecaNotif && !isSondaggioNotif && !isTurnoNotif && Boolean(notifData.isEmergency));
   const targetUrl =
     notifData.url ||
     (isMandatoryPermsNotif

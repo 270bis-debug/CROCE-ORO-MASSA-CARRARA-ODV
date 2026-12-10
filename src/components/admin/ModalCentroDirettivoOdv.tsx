@@ -32,6 +32,7 @@ import {
   Edit2,
   Building2,
   Power,
+  Link2,
 } from 'lucide-react';
 import { Volontario } from '../DatabaseVolontariModal';
 import {
@@ -107,6 +108,8 @@ import {
   getRifornimentiMezzi,
 } from '../../utils/rifornimentiStore';
 import { PannelloStatisticheDirettivo } from './PannelloStatisticheDirettivo';
+import { PannelloLinkMaterialiDirettivo } from './PannelloLinkMaterialiDirettivo';
+import { LinkRisorsaEsterna } from '../../utils/linkRisorseStore';
 
 export type TabCentroDirettivo =
   | 'scadenze'
@@ -115,7 +118,8 @@ export type TabCentroDirettivo =
   | 'statistiche'
   | 'audit_log'
   | 'backup'
-  | 'telefoni_servizio';
+  | 'telefoni_servizio'
+  | 'link_materiali';
 
 export interface BackupPreviewInfo {
   fileName: string;
@@ -154,6 +158,8 @@ interface ModalCentroDirettivoOdvProps {
   telefoniServizio?: TelefonoServizioProfile[];
   telefoniServizioGps?: Record<string, TelefonoServizioGpsState>;
   onSalvaTelefoniServizio?: (lista: TelefonoServizioProfile[], deletedIds?: string[]) => void;
+  linkRisorse?: LinkRisorsaEsterna[];
+  onSalvaLinkRisorse?: (lista: LinkRisorsaEsterna[]) => void;
   manutenzioni?: InterventoManutenzione[];
   rifornimenti?: RifornimentoCarburante[];
   turni: TurnoSedeOperativa[];
@@ -197,6 +203,8 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
   telefoniServizio = [],
   telefoniServizioGps = {},
   onSalvaTelefoniServizio,
+  linkRisorse = [],
+  onSalvaLinkRisorse,
   manutenzioni = [],
   rifornimenti: rifornimentiProp,
   turni,
@@ -708,7 +716,7 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
         {/* Corpo interamente scorrevole su Android/mobile (niente meta fissa ingombrante) */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-4">
           {/* Barra Navigazione stile Database (grid multi-colonna, tutto visibile senza tagli) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
             {canAccessDirettivoOdv && (
               <button
                 type="button"
@@ -811,6 +819,21 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
               >
                 <Smartphone className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">Telefoni Servizio ({telefoniServizio.length})</span>
+              </button>
+            )}
+
+            {canAccessDirettivoOdv && (
+              <button
+                type="button"
+                onClick={() => setTab('link_materiali')}
+                className={`px-2.5 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 transition-all cursor-pointer ${
+                  tab === 'link_materiali'
+                    ? 'bg-teal-500 text-slate-950 shadow-lg shadow-teal-500/25'
+                    : 'bg-slate-900 text-teal-300 hover:text-white border border-teal-500/40'
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Link &amp; Materiali ({linkRisorse.length})</span>
               </button>
             )}
           </div>
@@ -2655,6 +2678,20 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
                 </div>
               </div>
             </div>
+          )}
+
+          {/* ==================== TAB 8: LINK & MATERIALI ESTERNI ==================== */}
+          {tab === 'link_materiali' && canAccessDirettivoOdv && (
+            <PannelloLinkMaterialiDirettivo
+              linkRisorse={linkRisorse}
+              onSalvaLinkRisorse={(lista) => {
+                onSalvaLinkRisorse?.(lista);
+              }}
+              volontari={volontari}
+              operatoreCorrente={operatoreCorrente}
+              canAccessAdminOrPresident={canAccessAdminOrPresident}
+              onFeedback={(tipo, testo) => mostraFeedback(tipo, testo)}
+            />
           )}
         </div>
       </div>

@@ -1476,6 +1476,167 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RaspberryDevice": {
+      "title": "RaspberryDevice",
+      "description": "Zero-PII per-sede Raspberry Pi cryptographic recognition index and NFC reader activation state managed exclusively by verified operators.",
+      "type": "object",
+      "properties": {
+        "sedeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["croce_oro_rpi_device"]
+        },
+        "sedeNome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "codeHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "nfcAttivo": {
+          "type": "boolean"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sedeId",
+        "scope",
+        "sedeNome",
+        "codeHash",
+        "nfcAttivo",
+        "lat",
+        "lng",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RaspberryNfcCheckin": {
+      "title": "RaspberryNfcCheckin",
+      "description": "Write-only NFC clock-in/out event submitted by a sede Raspberry Pi verified via SHA-256 sede recognition code, reconciled into timbrature exclusively by verified operators.",
+      "type": "object",
+      "properties": {
+        "checkinId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^rnfc-[a-zA-Z0-9_\\-]+$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["croce_oro_rpi_nfc"]
+        },
+        "sedeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sedeNome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "volontarioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "volontarioNome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "qualifica": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "tipo": {
+          "type": "string",
+          "enum": ["entrata", "uscita"]
+        },
+        "data": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "orario": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 16
+        },
+        "nfcTagMasked": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "verifyingCodeHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "applied"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "checkinId",
+        "scope",
+        "sedeId",
+        "sedeNome",
+        "volontarioId",
+        "volontarioNome",
+        "qualifica",
+        "tipo",
+        "data",
+        "orario",
+        "nfcTagMasked",
+        "verifyingCodeHash",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1562,6 +1723,14 @@
     "/service_phones/{phoneId}": {
       "schema": { "$ref": "#/entities/ServicePhoneDevice" },
       "description": "Per-device live GPS telemetry, fixed-PIN hash verification, and Centrale-managed read-only active mission copy for dedicated Service Phones."
+    },
+    "/raspberry_devices/{sedeId}": {
+      "schema": { "$ref": "#/entities/RaspberryDevice" },
+      "description": "Per-sede Raspberry Pi cryptographic code hash index and NFC reader activation state managed exclusively by verified operators."
+    },
+    "/raspberry_nfc_checkins/{checkinId}": {
+      "schema": { "$ref": "#/entities/RaspberryNfcCheckin" },
+      "description": "Zero-PII write-only NFC clock-in/out queue submitted by verified sede Raspberry Pi computers and reconciled into official timbrature exclusively by verified operators."
     }
   }
 }

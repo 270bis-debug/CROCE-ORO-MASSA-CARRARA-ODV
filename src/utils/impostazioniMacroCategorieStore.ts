@@ -302,6 +302,32 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         updatedAt: BASE_SEED_TS,
       },
       {
+        id: 'sys-volontari-regola-auto-uscita-12h',
+        macroId: 'volontari',
+        tipo: 'regola',
+        titolo: 'Chiusura Automatica Uscita dopo 12 Ore dalla Fine Turno (Non Idonea)',
+        descrizione: 'Se il volontario o dipendente non effettua la timbratura in uscita entro 12 ore dal termine del turno, il sistema registra automaticamente la timbratura di uscita e considera la timbratura NON idonea al fine del conteggio delle ore regolarmente timbrate (resta comunque rettificabile manualmente dagli operatori abilitati a Timbrature).',
+        valore: '12 ore dalla fine turno • Esclusa da conteggio ore',
+        attiva: true,
+        chiaveSistema: 'volontari_auto_uscita_12h',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-volontari-notif-promemoria-timbratura-20m',
+        macroId: 'volontari',
+        tipo: 'notifica',
+        titolo: 'Promemoria Timbratura Entrata & Uscita Mancante (+20 Minuti)',
+        descrizione: 'Ricorda automaticamente al volontario o dipendente di effettuare la timbratura in entrata se non risulta registrata dopo 20 minuti dall\'inizio del turno, e invia la stessa notifica promemoria per la timbratura in uscita se non risulta timbrata dopo 20 minuti dalla fine del turno.',
+        valore: '+20 min inizio turno (Entrata) • +20 min fine turno (Uscita)',
+        attiva: true,
+        chiaveSistema: 'volontari_promemoria_timbratura_20m',
+        canaliNotifica: ['push', 'in_app'],
+        destinatari: 'Volontari e Personale Dipendente in turno',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
         id: 'sys-volontari-notif-sollecito-firma',
         macroId: 'volontari',
         tipo: 'notifica',
@@ -794,6 +820,22 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         canaliNotifica: ['in_app', 'email'],
         destinatari: 'Responsabile Magazzino & Amministrazione',
         predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-magazzino-notif-modifica-movimentazioni',
+        macroId: 'magazzino',
+        tipo: 'notifica',
+        titolo: 'Modifica Registro Movimentazioni: Notifica Email & Push In-App al Presidente',
+        descrizione:
+          'Chi ha accesso alla sottosezione Registro Movimentazioni della macrocategoria Vestiario & DPI può modificare le movimentazioni registrate; ogni modifica effettuata viene notificata automaticamente via Email e tramite notifica Push / In-App (con avviso non letto) al Presidente con il dettaglio completo di autore, data/ora e variazioni apportate.',
+        valore: 'Modifica abilitata • Notifica Email + Push In-App al Presidente',
+        attiva: true,
+        chiaveSistema: 'magazzino_notif_modifica_movimentazioni',
+        canaliNotifica: ['email', 'push', 'in_app'],
+        destinatari: 'Presidente (Email + Push In-App)',
+        predefinita: true,
+        soloAdminOPresidente: true,
         updatedAt: BASE_SEED_TS,
       },
     ],
@@ -1315,3 +1357,97 @@ export function canUserAccessMacroImpostazioni(
   const delegati = store?.delegatiPerMacro?.[macroId];
   return Array.isArray(delegati) && delegati.includes(utente.id);
 }
+
+export interface RegoleTimbraturaMacroConfig {
+  autoUscitaAttiva: boolean;
+  oreAutoUscitaDopoFineTurno: number;
+  promemoriaRitardoAttivo: boolean;
+  minutiPromemoriaEntrataUscita: number;
+}
+
+/**
+ * Legge dalle impostazioni live della macrocategoria Gestione Volontari
+ * le due regole operative su:
+ * 1) Auto-chiusura uscita dopo 12 ore dalla fine del turno (non idonea al conteggio ore)
+ * 2) Promemoria timbratura entrata/uscita mancante dopo 20 minuti da inizio/fine turno
+ */
+export function getRegoleTimbraturaDaImpostazioni(): RegoleTimbraturaMacroConfig {
+  const defaults: RegoleTimbraturaMacroConfig = {
+    autoUscitaAttiva: true,
+    oreAutoUscitaDopoFineTurno: 12,
+    promemoriaRitardoAttivo: true,
+    minutiPromemoriaEntrataUscita: 20,
+  };
+  try {
+    const store = loadImpostazioniMacroCategorie();
+    const voci = store?.vociPerMacro?.volontari || [];
+    const voceAuto = voci.find(
+      (v) => v.chiaveSistema === 'volontari_auto_uscita_12h' || v.id === 'sys-volontari-regola-auto-uscita-12h'
+    );
+    const voceProm = voci.find(
+      (v) =>
+        v.chiaveSistema === 'volontari_promemoria_timbratura_20m' ||
+        v.id === 'sys-volontari-notif-promemoria-timbratura-20m'
+    );
+    if (voceAuto) {
+      defaults.autoUscitaAttiva = voceAuto.attiva !== false;
+      const mOre = String(voceAuto.valore || '').match(/(\d{1,2})\s*or/i) || String(voceAuto.valore || '').match(/(\d{1,2})/);
+      if (mOre) {
+        const n = parseInt(mOre[1], 10);
+        if (Number.isFinite(n) && n >= 1 && n <= 72) {
+          defaults.oreAutoUscitaDopoFineTurno = n;
+        }
+      }
+    }
+    if (voceProm) {
+      defaults.promemoriaRitardoAttivo = voceProm.attiva !== false;
+      const mMin = String(voceProm.valore || '').match(/(\d{1,3})\s*min/i) || String(voceProm.valore || '').match(/(\d{1,3})/);
+      if (mMin) {
+        const n = parseInt(mMin[1], 10);
+        if (Number.isFinite(n) && n >= 1 && n <= 180) {
+          defaults.minutiPromemoriaEntrataUscita = n;
+        }
+      }
+    }
+  } catch {}
+  return defaults;
+}
+
+export interface RegolaNotificaModificaMovimentiConfig {
+  attiva: boolean;
+  inviaEmail: boolean;
+  inviaPush: boolean;
+  inviaInApp: boolean;
+}
+
+/**
+ * Legge dalle impostazioni live della macrocategoria Vestiario & DPI (magazzino)
+ * la regola/notifica per la modifica delle movimentazioni nel Registro Movimentazioni.
+ */
+export function getRegolaNotificaModificaMovimentiMagazzino(): RegolaNotificaModificaMovimentiConfig {
+  const defaults: RegolaNotificaModificaMovimentiConfig = {
+    attiva: true,
+    inviaEmail: true,
+    inviaPush: true,
+    inviaInApp: true,
+  };
+  try {
+    const store = loadImpostazioniMacroCategorie();
+    const voci = store?.vociPerMacro?.magazzino || [];
+    const voce = voci.find(
+      (v) =>
+        v.chiaveSistema === 'magazzino_notif_modifica_movimentazioni' ||
+        v.id === 'sys-magazzino-notif-modifica-movimentazioni'
+    );
+    if (voce) {
+      defaults.attiva = voce.attiva !== false;
+      if (Array.isArray(voce.canaliNotifica) && voce.canaliNotifica.length > 0) {
+        defaults.inviaEmail = voce.canaliNotifica.includes('email');
+        defaults.inviaPush = voce.canaliNotifica.includes('push');
+        defaults.inviaInApp = voce.canaliNotifica.includes('in_app') || voce.canaliNotifica.includes('push');
+      }
+    }
+  } catch {}
+  return defaults;
+}
+

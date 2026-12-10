@@ -2,8 +2,9 @@ import {
   ComunicazioneBacheca,
   SedeAssociativaCompleta,
   TimbraturaVolontario,
+  TurnoSedeOperativa,
 } from '../types/adminTypes';
-import { addDaysISODate, formatISODateItaly } from './italianTime';
+import { addDaysISODate, formatISODateItaly, formatTimeItaly, parseItalianDateTimeMs } from './italianTime';
 
 export interface RaspberryDisplayConfig {
   sezionePredefinitaId: string;
@@ -124,12 +125,19 @@ export function saveRaspberryDisplayConfigLocal(config: RaspberryDisplayConfig):
   return clean;
 }
 
-export function buildRaspberryKioskUrl(baseUrl: string, sedeId?: string): string {
+export function buildRaspberryKioskUrl(
+  baseUrl: string,
+  sedeId?: string,
+  raspberryCodiceSede?: string
+): string {
   const cleanBase = (baseUrl || '').replace(/\/+$/, '');
   const params = new URLSearchParams();
   params.set('view', 'raspberry');
   if (sedeId && sedeId.trim()) {
     params.set('sede', sedeId.trim());
+  }
+  if (raspberryCodiceSede && raspberryCodiceSede.trim()) {
+    params.set('rpi', raspberryCodiceSede.trim().toUpperCase());
   }
   return `${cleanBase}/?${params.toString()}`;
 }
@@ -413,9 +421,20 @@ export function isTimbraturaNfcScaduta24h(
 }
 
 /**
- * Verifica se un volontario è attualmente PRESENTE in sede/turno
+ * Verifica se la timbratura è stata chiusa automaticamente dal sistema dopo 12 ore dalla fine del turno
+ * (o comunque contrassegnata non idonea al conteggio delle ore regolarmente timbrate).
+ */
+export function isTimbraturaAutoChiusa12hNonIdonea(
+  t?: Partial<TimbraturaVolontario> | null
+): boolean {
+  if (!t) return false;
+  return Boolean(t.autoChiusuraUscita12h === true || t.nonIdoneaConteggioOre === true);
+}
+
+/**
+ * Verifica se un volontario/dipendente è attualmente PRESENTE in sede/turno
  * (ha badgiato l'entrata via App o NFC, non ha ancora timbrato l'uscita,
- * e se è NFC non ha superato le 24h senza uscita).
+ * non è stato auto-chiuso dopo 12h dalla fine turno e se NFC non ha superato 24h).
  */
 export function isTimbraturaAttualmentePresente(
   t?: Partial<TimbraturaVolontario> | null,
@@ -423,20 +442,201 @@ export function isTimbraturaAttualmentePresente(
 ): boolean {
   if (!t) return false;
   if (t.orarioUscita && String(t.orarioUscita).trim() !== '') return false;
+  if (isTimbraturaAutoChiusa12hNonIdonea(t)) return false;
   if (isTimbraturaNfcScaduta24h(t, nowDate)) return false;
   return true;
 }
 
 /**
- * Verifica se una timbratura ha una timbratura di uscita valida
- * (esclude le chiusure automatiche NFC >24h che non hanno alcuna validità nei conteggi presenze).
+ * Verifica se una timbratura ha una timbratura di uscita valida ai fini del conteggio delle ore
+ * (esclude sia le chiusure automatiche NFC >24h sia le auto-uscite +12h da fine turno non idonee).
  */
 export function isTimbraturaConUscitaValida(
   t?: Partial<TimbraturaVolontario> | null
 ): boolean {
   if (!t) return false;
   if (t.autoChiusuraNfc24h === true) return false;
+  if (isTimbraturaAutoChiusa12hNonIdonea(t)) return false;
   return Boolean(t.orarioUscita && String(t.orarioUscita).trim() !== '');
+}
+
+function normalizzaNomeAutoUscita(str?: string): string {
+  return String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function turnoContienePersonaAutoUscita(
+  turno: TurnoSedeOperativa,
+  volId?: string,
+  volNomeNorm?: string
+): boolean {
+  const matchSlot = (slot?: { id?: string; nome?: string }) => {
+    if (!slot) return false;
+    if (volId && slot.id && slot.id === volId) return true;
+    if (volNomeNorm && slot.nome && normalizzaNomeAutoUscita(slot.nome) === volNomeNorm) return true;
+    return false;
+  };
+  if (
+    matchSlot(turno.autista) ||
+    matchSlot(turno.caposervizio) ||
+    matchSlot(turno.soccorritore2) ||
+    matchSlot(turno.terzoSoccorritore) ||
+    matchSlot(turno.operatoreCentrale) ||
+    matchSlot(turno.centralinista) ||
+    matchSlot(turno.osservatore)
+  ) {
+    return true;
+  }
+  if (Array.isArray(turno.richiesteIscrizione)) {
+    return turno.richiesteIscrizione.some(
+      (r) =>
+        r.stato === 'Approvato' &&
+        ((volId && r.volontarioId === volId) ||
+          (volNomeNorm && r.volontarioNome && normalizzaNomeAutoUscita(r.volontarioNome) === volNomeNorm))
+    );
+  }
+  return false;
+}
+
+function resolveFineTurnoMsPerTimbratura(
+  t: TimbraturaVolontario,
+  turni: TurnoSedeOperativa[]
+): number | null {
+  const startEntryMs = parseItalianDateTimeMs(t.data, t.orarioIngresso) ?? parseTimbraturaDateTimeMs(t.data, t.orarioIngresso);
+
+  const calcolaEndDaOrari = (dataIso: string, inizioStr?: string, fineStr?: string): { startMs: number; endMs: number } | null => {
+    if (!dataIso || !inizioStr || !fineStr) return null;
+    const sMs = parseItalianDateTimeMs(dataIso, inizioStr) ?? parseTimbraturaDateTimeMs(dataIso, inizioStr);
+    let eMs = parseItalianDateTimeMs(dataIso, fineStr) ?? parseTimbraturaDateTimeMs(dataIso, fineStr);
+    if (sMs === null || eMs === null) return null;
+    if (eMs <= sMs) eMs += 24 * 60 * 60 * 1000;
+    return { startMs: sMs, endMs: eMs };
+  };
+
+  const resolveOrariTurno = (turno: TurnoSedeOperativa): { start: string; end: string } | null => {
+    if (turno.orarioInizio && turno.orarioFine) {
+      return { start: turno.orarioInizio, end: turno.orarioFine };
+    }
+    const fascia = (turno.fasciaOraria || '').toLowerCase();
+    if (fascia.includes('mattin')) return { start: '08:00', end: '14:00' };
+    if (fascia.includes('pomerigg')) return { start: '14:00', end: '20:00' };
+    if (fascia.includes('nott')) return { start: '20:00', end: '08:00' };
+    if (fascia.includes('h24')) return { start: '08:00', end: '08:00' };
+    return null;
+  };
+
+  // 1. Match diretto tramite turnoId
+  if (t.turnoId && Array.isArray(turni) && turni.length > 0) {
+    const matchedTurno = turni.find((tr) => tr && tr.id === t.turnoId);
+    if (matchedTurno && matchedTurno.data) {
+      const orari = resolveOrariTurno(matchedTurno);
+      const bounds = orari ? calcolaEndDaOrari(matchedTurno.data, orari.start, orari.end) : null;
+      if (bounds) return bounds.endMs;
+    }
+  }
+
+  // 2. Match su tabellone turni per volontario/dipendente nella stessa data (o giorno precedente per turni notturni)
+  if (Array.isArray(turni) && turni.length > 0 && t.data) {
+    const volId = (t.volontarioId || '').trim();
+    const volNomeNorm = normalizzaNomeAutoUscita(t.volontarioNome);
+    const dataNorm = String(t.data).trim().slice(0, 10);
+    const prevDay = /^\d{4}-\d{2}-\d{2}$/.test(dataNorm) ? addDaysISODate(dataNorm, -1) : '';
+    const candidati = turni.filter(
+      (tr) =>
+        tr &&
+        (tr.data === dataNorm || (prevDay && tr.data === prevDay)) &&
+        turnoContienePersonaAutoUscita(tr, volId, volNomeNorm)
+    );
+    let bestEndMs: number | null = null;
+    let bestDiff = Infinity;
+    for (const tr of candidati) {
+      const orari = resolveOrariTurno(tr);
+      const bounds = orari ? calcolaEndDaOrari(tr.data, orari.start, orari.end) : null;
+      if (!bounds) continue;
+      if (startEntryMs !== null) {
+        const diff = Math.abs(startEntryMs - bounds.startMs);
+        if (startEntryMs >= bounds.startMs - 2 * 3600 * 1000 && startEntryMs <= bounds.endMs + 2 * 3600 * 1000) {
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestEndMs = bounds.endMs;
+          }
+        }
+      } else if (bestEndMs === null) {
+        bestEndMs = bounds.endMs;
+      }
+    }
+    if (bestEndMs !== null) return bestEndMs;
+  }
+
+  // 3. Fallback da fascia oraria esplicita presente in attivitaSvolta (es. "(08:00-14:00)" o "(20:00 - 08:00)")
+  if (t.attivitaSvolta && t.data) {
+    const matchFascia = String(t.attivitaSvolta).match(/(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})/);
+    if (matchFascia) {
+      const bounds = calcolaEndDaOrari(String(t.data).trim().slice(0, 10), matchFascia[1], matchFascia[2]);
+      if (bounds) return bounds.endMs;
+    }
+  }
+
+  // 4. Fallback generico per timbrature senza turno collegato: dopo 12h dall'ingresso si assume turno standard concluso (+12h extra = 24h totali dall'ingresso)
+  if (startEntryMs !== null) {
+    return startEntryMs + 12 * 60 * 60 * 1000;
+  }
+
+  return null;
+}
+
+/**
+ * Regola automatica: se il volontario o dipendente dopo `oreSoglia` ore (default 12h) dalla fine del turno
+ * non ha ancora timbrato l'uscita, registra automaticamente la timbratura di uscita e la contrassegna
+ * come NON idonea ai fini del conteggio delle ore regolarmente timbrate.
+ */
+export function applicaAutoUscita12hFineTurnoSuLista(
+  lista: TimbraturaVolontario[],
+  turni: TurnoSedeOperativa[] = [],
+  nowDate: Date = new Date(),
+  oreSoglia = 12
+): { listaAggiornata: TimbraturaVolontario[]; modificateCount: number } {
+  if (!Array.isArray(lista) || lista.length === 0) {
+    return { listaAggiornata: lista || [], modificateCount: 0 };
+  }
+  const sogliaOre = Number.isFinite(oreSoglia) && oreSoglia >= 1 ? oreSoglia : 12;
+  const sogliaMs = sogliaOre * 60 * 60 * 1000;
+  const nowMs = nowDate.getTime();
+  let modificateCount = 0;
+
+  const listaAggiornata = lista.map((t) => {
+    if (!t) return t;
+    if (t.orarioUscita && String(t.orarioUscita).trim() !== '') return t;
+    if (t.autoChiusuraNfc24h === true || t.autoChiusuraUscita12h === true) return t;
+
+    const fineTurnoMs = resolveFineTurnoMsPerTimbratura(t, turni);
+    if (fineTurnoMs === null) return t;
+
+    const scadenzaAutoUscitaMs = fineTurnoMs + sogliaMs;
+    if (nowMs >= scadenzaAutoUscitaMs) {
+      modificateCount += 1;
+      const autoExitDate = new Date(scadenzaAutoUscitaMs);
+      const dataUscitaAuto = formatISODateItaly(autoExitDate);
+      const orarioUscitaAuto = formatTimeItaly(autoExitDate, true);
+      const notaBase = (t.note || '').trim();
+      const notaAuto = `USCITA AUTOMATICA (+${sogliaOre}h da fine turno) alle ${orarioUscitaAuto} del ${dataUscitaAuto}: timbratura NON idonea al conteggio delle ore regolarmente timbrate.`;
+      return {
+        ...t,
+        dataUscita: dataUscitaAuto,
+        orarioUscita: orarioUscitaAuto,
+        sedeUscita: `Chiusura Automatica (+${sogliaOre}h fine turno)`,
+        oreTotali: 0,
+        oreEMinuti: 'Non idonea',
+        autoChiusuraUscita12h: true,
+        autoChiusuraUscita12hAt: autoExitDate.toISOString(),
+        nonIdoneaConteggioOre: true,
+        note: notaBase ? `${notaBase} • ${notaAuto}` : notaAuto,
+      };
+    }
+
+    return t;
+  });
+
+  return { listaAggiornata, modificateCount };
 }
 
 /**
@@ -558,8 +758,62 @@ export interface RaspberryWifiParams {
   password: string;
   sicurezza?: 'WPA-PSK' | 'SAE' | 'NONE';
   country?: string;
+  sedeId?: string;
   sedeNome?: string;
   kioskUrl?: string;
+  baseUrl?: string;
+  raspberryCodiceSede?: string;
+  raspberryNfcAttivo?: boolean;
+  raspberryNfcModalitaLettore?: 'entrambi' | 'hid_usb' | 'pcsc_usb';
+}
+
+/**
+ * Genera il file di identificazione della sede `/etc/croceoro-raspberry.conf`
+ * contenente il codice univoco generato dall'app per il riconoscimento automatico del Raspberry
+ * e le impostazioni del lettore NFC USB collegato.
+ */
+export function generaContenutoRaspberryConf(params: {
+  sedeId?: string;
+  sedeNome?: string;
+  raspberryCodiceSede?: string;
+  raspberryNfcAttivo?: boolean;
+  raspberryNfcModalitaLettore?: 'entrambi' | 'hid_usb' | 'pcsc_usb';
+  baseUrl?: string;
+  kioskUrl?: string;
+}): string {
+  const safeVal = (v?: string) =>
+    String(v || '')
+      .replace(/[\r\n"`$\\]/g, ' ')
+      .trim();
+  const sedeId = safeVal(params.sedeId);
+  const sedeNome = safeVal(params.sedeNome || 'Sezione');
+  const code = safeVal(params.raspberryCodiceSede).toUpperCase();
+  const nfcEnabled = params.raspberryNfcAttivo !== false ? '1' : '0';
+  const nfcMode =
+    params.raspberryNfcModalitaLettore === 'hid_usb' ||
+    params.raspberryNfcModalitaLettore === 'pcsc_usb' ||
+    params.raspberryNfcModalitaLettore === 'entrambi'
+      ? params.raspberryNfcModalitaLettore
+      : 'entrambi';
+  const baseUrl = safeVal(params.baseUrl);
+  const kioskUrl = safeVal(params.kioskUrl);
+
+  return [
+    `# ==============================================================================`,
+    `# CONFIGURAZIONE IDENTITA' SEDE & LETTORE NFC — CROCE ORO MASSA CARRARA OdV`,
+    `# File installato in: /etc/croceoro-raspberry.conf (permessi 600)`,
+    `# Il codice univoco consente al gestionale di riconoscere automaticamente`,
+    `# questa sede e validare le timbrature NFC con geolocalizzazione sede (0 m).`,
+    `# ==============================================================================`,
+    `SEDE_ID="${sedeId}"`,
+    `SEDE_NOME="${sedeNome}"`,
+    `RASPBERRY_SEDE_CODE="${code}"`,
+    `NFC_ENABLED="${nfcEnabled}"`,
+    `NFC_READER_MODE="${nfcMode}"`,
+    ...(baseUrl ? [`APP_BASE_URL="${baseUrl}"`] : []),
+    ...(kioskUrl ? [`KIOSK_URL="${kioskUrl}"`] : []),
+    ``,
+  ].join('\n');
 }
 
 /**
@@ -699,6 +953,26 @@ export function generaScriptSetupWifiRaspberry(params: RaspberryWifiParams): str
     `  echo "OK: File /etc/wpa_supplicant/wpa_supplicant.conf aggiornato"`,
     `fi`,
     ``,
+    ...(params.raspberryCodiceSede
+      ? [
+          `# 3) INSTALLAZIONE FILE IDENTITA' SEDE & CODICE RICONOSCIMENTO RASPBERRY NFC`,
+          `cat <<'EOF_RPI_CONF' > /etc/croceoro-raspberry.conf`,
+          generaContenutoRaspberryConf({
+            sedeId: params.sedeId,
+            sedeNome: params.sedeNome,
+            raspberryCodiceSede: params.raspberryCodiceSede,
+            raspberryNfcAttivo: params.raspberryNfcAttivo,
+            raspberryNfcModalitaLettore: params.raspberryNfcModalitaLettore,
+            baseUrl: params.baseUrl,
+            kioskUrl: params.kioskUrl,
+          }).trimEnd(),
+          `EOF_RPI_CONF`,
+          `chmod 600 /etc/croceoro-raspberry.conf`,
+          `chown root:root /etc/croceoro-raspberry.conf`,
+          `echo "OK: Codice riconoscimento sede Raspberry salvato in /etc/croceoro-raspberry.conf"`,
+          ``,
+        ]
+      : []),
     ...(params.kioskUrl
       ? [
           `echo ""`,
@@ -706,7 +980,7 @@ export function generaScriptSetupWifiRaspberry(params: RaspberryWifiParams): str
           `echo "  ${params.kioskUrl}"`,
         ]
       : []),
-    `echo "Configurazione Wi-Fi completata!"`,
+    `echo "Configurazione Wi-Fi e identità sede completata!"`,
     ``,
   ];
 
@@ -738,22 +1012,36 @@ export type RaspberryKioskTargetMode =
   | 'tabellone_turni'
   | 'display_completo';
 
-export function buildBachecaSezioneKioskUrl(baseUrl: string, sedeId?: string): string {
+export function buildBachecaSezioneKioskUrl(
+  baseUrl: string,
+  sedeId?: string,
+  raspberryCodiceSede?: string
+): string {
   const cleanBase = (baseUrl || '').replace(/\/+$/, '');
   const params = new URLSearchParams();
   params.set('view', 'bacheca-sezione');
   if (sedeId && sedeId.trim()) {
     params.set('sede', sedeId.trim());
   }
+  if (raspberryCodiceSede && raspberryCodiceSede.trim()) {
+    params.set('rpi', raspberryCodiceSede.trim().toUpperCase());
+  }
   return `${cleanBase}/?${params.toString()}`;
 }
 
-export function buildTabelloneSezioneUrl(baseUrl: string, sedeId?: string): string {
+export function buildTabelloneSezioneUrl(
+  baseUrl: string,
+  sedeId?: string,
+  raspberryCodiceSede?: string
+): string {
   const cleanBase = (baseUrl || '').replace(/\/+$/, '');
   const params = new URLSearchParams();
   params.set('view', 'tabellone');
   if (sedeId && sedeId.trim()) {
     params.set('sede', sedeId.trim());
+  }
+  if (raspberryCodiceSede && raspberryCodiceSede.trim()) {
+    params.set('rpi', raspberryCodiceSede.trim().toUpperCase());
   }
   return `${cleanBase}/?${params.toString()}`;
 }
@@ -761,11 +1049,12 @@ export function buildTabelloneSezioneUrl(baseUrl: string, sedeId?: string): stri
 export function buildRaspberryTargetUrl(
   baseUrl: string,
   mode: RaspberryKioskTargetMode,
-  sedeId?: string
+  sedeId?: string,
+  raspberryCodiceSede?: string
 ): string {
-  if (mode === 'bacheca_sezione') return buildBachecaSezioneKioskUrl(baseUrl, sedeId);
-  if (mode === 'tabellone_turni') return buildTabelloneSezioneUrl(baseUrl, sedeId);
-  return buildRaspberryKioskUrl(baseUrl, sedeId);
+  if (mode === 'bacheca_sezione') return buildBachecaSezioneKioskUrl(baseUrl, sedeId, raspberryCodiceSede);
+  if (mode === 'tabellone_turni') return buildTabelloneSezioneUrl(baseUrl, sedeId, raspberryCodiceSede);
+  return buildRaspberryKioskUrl(baseUrl, sedeId, raspberryCodiceSede);
 }
 
 export function getRaspberryScriptFilename(
@@ -783,6 +1072,9 @@ export interface RaspberryAutoconfigOptions {
   sedeId?: string;
   sedeNome: string;
   baseUrl: string;
+  raspberryCodiceSede?: string;
+  includiLettoreNfc?: boolean;
+  nfcModalitaLettore?: 'entrambi' | 'hid_usb' | 'pcsc_usb';
   includiWifi?: boolean;
   wifiSsid?: string;
   wifiPassword?: string;
@@ -805,7 +1097,11 @@ export function generaScriptAutoconfigRaspberry(opts: RaspberryAutoconfigOptions
   const sedeNomeSafe = (opts.sedeNome || 'Sezione').replace(/[\r\n"`$\\]/g, ' ').trim();
   const slug = slugifyNomeSedeFile(opts.sedeNome);
   const filename = getRaspberryScriptFilename(opts.mode, opts.sedeNome);
-  const targetUrl = buildRaspberryTargetUrl(opts.baseUrl, opts.mode, opts.sedeId);
+  const raspberryCode = (opts.raspberryCodiceSede || '').trim().toUpperCase();
+  const includiLettoreNfc = opts.includiLettoreNfc !== false;
+  const nfcMode = opts.nfcModalitaLettore || 'entrambi';
+  const targetUrl = buildRaspberryTargetUrl(opts.baseUrl, opts.mode, opts.sedeId, raspberryCode || undefined);
+  const cleanBaseUrl = (opts.baseUrl || '').replace(/\/+$/, '');
 
   const labelMode =
     opts.mode === 'bacheca_sezione'
@@ -1047,9 +1343,128 @@ export function generaScriptAutoconfigRaspberry(opts: RaspberryAutoconfigOptions
     ...(disattivaScreensaver ? [`  raspi-config nonint do_blanking 1 || true`] : []),
     `fi`,
     ``,
+    `# 5) IDENTITA' SEDE RASPBERRY (/etc/croceoro-raspberry.conf) & SERVIZIO LETTORE NFC USB`,
+    `cat <<'EOF_RPI_CONF' > /etc/croceoro-raspberry.conf`,
+    generaContenutoRaspberryConf({
+      sedeId: opts.sedeId,
+      sedeNome: opts.sedeNome,
+      raspberryCodiceSede: raspberryCode,
+      raspberryNfcAttivo: includiLettoreNfc,
+      raspberryNfcModalitaLettore: nfcMode,
+      baseUrl: cleanBaseUrl,
+      kioskUrl: targetUrl,
+    }).trimEnd(),
+    `EOF_RPI_CONF`,
+    `chmod 600 /etc/croceoro-raspberry.conf`,
+    `chown root:root /etc/croceoro-raspberry.conf`,
+    `echo "OK: Codice univoco sede salvato in /etc/croceoro-raspberry.conf"`,
+    ``,
+    ...(includiLettoreNfc && (nfcMode === 'pcsc_usb' || nfcMode === 'entrambi')
+      ? [
+          `# 5b) SUPPORTO LETTORE NFC USB PC/SC (ACR122U / PN532 / ACS) + BRIDGE TIMBRATURE`,
+          `echo "==> Configurazione servizio Lettore NFC USB (${nfcMode})..."`,
+          `apt-get update -y || true`,
+          `apt-get install -y pcscd python3 python3-pyscard || true`,
+          `systemctl enable pcscd || true`,
+          `systemctl start pcscd || true`,
+          `cat <<'EOF_NFC_PY' > /usr/local/bin/croceoro-nfc-reader.py`,
+          `#!/usr/bin/env python3`,
+          `"""Bridge Lettore NFC PC/SC -> Croce Oro Massa Carrara OdV (Auto-Riconoscimento Sede)"""`,
+          `import json, os, time, urllib.request`,
+          ``,
+          `CONF_PATH = "/etc/croceoro-raspberry.conf"`,
+          `def load_conf():`,
+          `    cfg = {}`,
+          `    if os.path.exists(CONF_PATH):`,
+          `        with open(CONF_PATH, "r", encoding="utf-8") as f:`,
+          `            for line in f:`,
+          `                line = line.strip()`,
+          `                if not line or line.startswith("#") or "=" not in line:`,
+          `                    continue`,
+          `                k, v = line.split("=", 1)`,
+          `                cfg[k.strip()] = v.strip().strip('"').strip("'")`,
+          `    return cfg`,
+          ``,
+          `def send_tap(cfg, nfc_token):`,
+          `    base_url = cfg.get("APP_BASE_URL", "").rstrip("/")`,
+          `    code = cfg.get("RASPBERRY_SEDE_CODE", "")`,
+          `    sede_id = cfg.get("SEDE_ID", "")`,
+          `    if not base_url or not code or not nfc_token:`,
+          `        return`,
+          `    url = f"{base_url}/api/raspberry-nfc-timbratura"`,
+          `    payload = json.dumps({"sedeId": sede_id, "raspberryCodiceSede": code, "nfcToken": nfc_token}).encode("utf-8")`,
+          `    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "X-Raspberry-Sede-Code": code}, method="POST")`,
+          `    try:`,
+          `        with urllib.request.urlopen(req, timeout=8) as resp:`,
+          `            print("NFC OK:", resp.status, nfc_token)`,
+          `    except Exception as exc:`,
+          `        print("NFC WARN:", exc)`,
+          ``,
+          `def main():`,
+          `    try:`,
+          `        from smartcard.System import readers`,
+          `    except Exception:`,
+          `        print("pyscard non installato: usare lettore USB HID plug-and-play in Chromium.")`,
+          `        return`,
+          `    last_uid = ""`,
+          `    last_ts = 0.0`,
+          `    while True:`,
+          `        try:`,
+          `            cfg = load_conf()`,
+          `            if cfg.get("NFC_ENABLED", "1") != "1":`,
+          `                time.sleep(5)`,
+          `                continue`,
+          `            rlist = readers()`,
+          `            if not rlist:`,
+          `                time.sleep(2)`,
+          `                continue`,
+          `            conn = rlist[0].createConnection()`,
+          `            conn.connect()`,
+          `            data, sw1, sw2 = conn.transmit([0xFF, 0xCA, 0x00, 0x00, 0x00])`,
+          `            if sw1 == 0x90 and sw2 == 0x00 and data:`,
+          `                uid = "".join(f"{b:02X}" for b in data)`,
+          `                now = time.time()`,
+          `                if uid != last_uid or (now - last_ts) > 4.0:`,
+          `                    last_uid = uid`,
+          `                    last_ts = now`,
+          `                    send_tap(cfg, uid)`,
+          `            time.sleep(0.5)`,
+          `        except Exception:`,
+          `            time.sleep(0.6)`,
+          ``,
+          `if __name__ == "__main__":`,
+          `    main()`,
+          `EOF_NFC_PY`,
+          `chmod 755 /usr/local/bin/croceoro-nfc-reader.py`,
+          `cat <<'EOF_NFC_SVC' > /etc/systemd/system/croceoro-nfc.service`,
+          `[Unit]`,
+          `Description=Croce Oro Raspberry NFC Reader Bridge (${sedeNomeSafe})`,
+          `After=network-online.target pcscd.service`,
+          `Wants=network-online.target`,
+          ``,
+          `[Service]`,
+          `Type=simple`,
+          `ExecStart=/usr/bin/python3 /usr/local/bin/croceoro-nfc-reader.py`,
+          `Restart=always`,
+          `RestartSec=4`,
+          ``,
+          `[Install]`,
+          `WantedBy=multi-user.target`,
+          `EOF_NFC_SVC`,
+          `systemctl daemon-reload || true`,
+          `systemctl enable croceoro-nfc.service || true`,
+          `systemctl restart croceoro-nfc.service || true`,
+          `echo "OK: Servizio croceoro-nfc.service attivo (PC/SC + HID USB pronti per timbrature NFC)"`,
+          ``,
+        ]
+      : [
+          `# 5b) Lettore NFC configurato in modalità ${includiLettoreNfc ? 'USB HID Plug & Play (gestito direttamente da Chromium Kiosk)' : 'Disattivato'}`,
+          `systemctl disable --now croceoro-nfc.service >/dev/null 2>&1 || true`,
+          ``,
+        ]),
     ...(riavvioNotturno
       ? [
-          `# 5) RIAVVIO NOTTURNO AUTOMATICO (04:00) PER DISPLAY H24 SEMPRE FLUIDO`,
+          `# 6) RIAVVIO NOTTURNO AUTOMATICO (04:00) PER DISPLAY H24 SEMPRE FLUIDO`,
           `cat <<'EOF_CRON' > /etc/cron.d/croceoro-kiosk-reboot`,
           `0 4 * * * root /sbin/reboot`,
           `EOF_CRON`,
@@ -1057,7 +1472,7 @@ export function generaScriptAutoconfigRaspberry(opts: RaspberryAutoconfigOptions
           ``,
         ]
       : [
-          `# 5) Rimuove eventuale vecchio cron di riavvio notturno`,
+          `# 6) Rimuove eventuale vecchio cron di riavvio notturno`,
           `rm -f /etc/cron.d/croceoro-kiosk-reboot`,
           ``,
         ]),
@@ -1066,6 +1481,8 @@ export function generaScriptAutoconfigRaspberry(opts: RaspberryAutoconfigOptions
     `echo " ✅ CONFIGURAZIONE COMPLETATA CON SUCCESSO!"`,
     `echo " Sezione  : ${sedeNomeSafe}"`,
     `echo " Modalità : ${labelMode}"`,
+    `echo " NFC Sede : ${includiLettoreNfc ? `ATTIVO (${nfcMode}) — Riconoscimento Automatico Sede` : 'Disattivato'}"`,
+    `echo " Config   : /etc/croceoro-raspberry.conf"`,
     `echo " URL      : $TARGET_URL"`,
     `echo " Riavvia il Raspberry con: sudo reboot"`,
     `echo "============================================================"`,

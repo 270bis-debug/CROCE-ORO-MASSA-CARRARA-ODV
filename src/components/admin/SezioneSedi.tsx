@@ -42,7 +42,10 @@ import {
   Monitor,
   Target,
   Tags,
-  AlertTriangle
+  AlertTriangle,
+  Nfc,
+  KeyRound,
+  RefreshCw
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { SedeAssociativaCompleta, MezzoFlotta, ContoCorrenteSede, LuogoTimbratura, TipologiaSedeItem } from '../../types/adminTypes';
@@ -81,11 +84,18 @@ import {
   RaspberryKioskTargetMode,
   buildRaspberryKioskUrl,
   generaContenutoNmConnection,
+  generaContenutoRaspberryConf,
   generaContenutoWpaSupplicant,
   generaScriptSetupWifiRaspberry,
   scaricaFileTestoLinux,
   slugifyNomeSedeFile
 } from '../../utils/raspberryDisplayConfig';
+import {
+  calcolaHashCodiceRaspberry,
+  ensureSedeRaspberryConfig,
+  generaCodiceRaspberrySede,
+  maskCodiceRaspberry
+} from '../../utils/raspberryNfc';
 import { getConfiguredPublicUrl } from '../../utils/publicUrl';
 import { ModalAutoconfigRaspberrySezione } from '../ModalAutoconfigRaspberrySezione';
 
@@ -402,12 +412,109 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
   const [formBancaAppoggio, setFormBancaAppoggio] = useState('Credit Agricole');
   const [formIbanBanca, setFormIbanBanca] = useState('IT79M0623024500000046980317');
 
-  // Credenziali Wi-Fi Associativo Raspberry Pi per singola sezione (riservato Admin / Presidente / Segretario)
+  // Credenziali Wi-Fi Associativo & Lettore NFC Raspberry Pi per singola sezione (riservato Admin / Presidente / Segretario)
   const [formWifiSsid, setFormWifiSsid] = useState('');
   const [formWifiPassword, setFormWifiPassword] = useState('');
   const [formWifiSicurezza, setFormWifiSicurezza] = useState<'WPA-PSK' | 'SAE' | 'NONE'>('WPA-PSK');
   const [formWifiCountry, setFormWifiCountry] = useState('IT');
   const [mostraFormWifiPass, setMostraFormWifiPass] = useState(false);
+  const [formRaspberryCodiceSede, setFormRaspberryCodiceSede] = useState('');
+  const [formRaspberryNfcAttivo, setFormRaspberryNfcAttivo] = useState(true);
+  const [formRaspberryNfcModalita, setFormRaspberryNfcModalita] = useState<'entrambi' | 'hid_usb' | 'pcsc_usb'>('entrambi');
+  const [mostraFormRpiCode, setMostraFormRpiCode] = useState(false);
+  const [codiciRpiVisibili, setCodiciRpiVisibili] = useState<Record<string, boolean>>({});
+  const autoEnsuredRpiCodesRef = useRef(false);
+
+  // Garantisce automaticamente che ogni sede abbia il proprio codice univoco Raspberry + hash SHA-256
+  useEffect(() => {
+    if (!canManageWifiRaspberry || !Array.isArray(sedi) || sedi.length === 0) return;
+    if (autoEnsuredRpiCodesRef.current) return;
+    let changed = false;
+    const updated = sedi.map((s) => {
+      const next = ensureSedeRaspberryConfig(s);
+      if (next !== s) changed = true;
+      return next;
+    });
+    if (changed) {
+      autoEnsuredRpiCodesRef.current = true;
+      onAggiornaSedi(updated);
+    }
+  }, [canManageWifiRaspberry, sedi, onAggiornaSedi]);
+
+  const aggiornaConfigNfcSedeDiretto = (
+    sedeTarget: SedeAssociativaCompleta,
+    patch: {
+      raspberryNfcAttivo?: boolean;
+      raspberryNfcModalitaLettore?: 'entrambi' | 'hid_usb' | 'pcsc_usb';
+      rigeneraCodice?: boolean;
+    }
+  ) => {
+    const base = ensureSedeRaspberryConfig(sedeTarget);
+    const nuovoCodice = patch.rigeneraCodice
+      ? generaCodiceRaspberrySede(base.codice || base.id)
+      : base.raspberryCodiceSede!;
+    const nuovoHash = calcolaHashCodiceRaspberry(nuovoCodice);
+    const nextNfcAttivo =
+      typeof patch.raspberryNfcAttivo === 'boolean'
+        ? patch.raspberryNfcAttivo
+        : base.raspberryNfcAttivo !== false;
+    const nextModalita =
+      patch.raspberryNfcModalitaLettore || base.raspberryNfcModalitaLettore || 'entrambi';
+
+    const aggiornate = sedi.map((s) =>
+      s.id === sedeTarget.id
+        ? {
+            ...s,
+            raspberryCodiceSede: nuovoCodice,
+            raspberryCodiceHash: nuovoHash,
+            raspberryNfcAttivo: nextNfcAttivo,
+            raspberryNfcModalitaLettore: nextModalita,
+          }
+        : s
+    );
+    onAggiornaSedi(aggiornate);
+    if (patch.rigeneraCodice) {
+      mostraAvviso(
+        `🔑 Nuovo codice univoco Raspberry generato per "${sedeTarget.nome}". Riscarica lo script .sh o .conf per applicarlo sul Raspberry della sede.`
+      );
+    } else if (typeof patch.raspberryNfcAttivo === 'boolean') {
+      mostraAvviso(
+        nextNfcAttivo
+          ? `📡 Lettore NFC Raspberry ATTIVATO per "${sedeTarget.nome}" (timbrature valide con geolocalizzazione sede automatica).`
+          : `Lettore NFC Raspberry disattivato per "${sedeTarget.nome}".`
+      );
+    } else if (patch.raspberryNfcModalitaLettore) {
+      mostraAvviso(`Modalità lettore NFC aggiornata per "${sedeTarget.nome}".`);
+    }
+  };
+
+  const scaricaFileConfRaspberrySede = (sedeObj: {
+    id?: string;
+    codice?: string;
+    nome: string;
+    raspberryCodiceSede?: string;
+    raspberryNfcAttivo?: boolean;
+    raspberryNfcModalitaLettore?: 'entrambi' | 'hid_usb' | 'pcsc_usb';
+  }) => {
+    const code =
+      (sedeObj.raspberryCodiceSede || '').trim().toUpperCase() ||
+      generaCodiceRaspberrySede(sedeObj.codice || sedeObj.id);
+    const slug = slugifyNomeSedeFile(sedeObj.nome);
+    const baseUrl = getConfiguredPublicUrl();
+    const kioskUrl = buildRaspberryKioskUrl(baseUrl, sedeObj.id, code);
+    const content = generaContenutoRaspberryConf({
+      sedeId: sedeObj.id,
+      sedeNome: sedeObj.nome,
+      raspberryCodiceSede: code,
+      raspberryNfcAttivo: sedeObj.raspberryNfcAttivo !== false,
+      raspberryNfcModalitaLettore: sedeObj.raspberryNfcModalitaLettore || 'entrambi',
+      baseUrl,
+      kioskUrl,
+    });
+    const fn = `croceoro-raspberry-${slug}.conf`;
+    scaricaFileTestoLinux(fn, content);
+    mostraAvviso(`✓ File identità sede "${fn}" scaricato per ${sedeObj.nome}!`);
+  };
 
   const scaricaFileWifiPerSede = (
     opts: {
@@ -417,6 +524,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
       password: string;
       sicurezza?: 'WPA-PSK' | 'SAE' | 'NONE';
       country?: string;
+      raspberryCodiceSede?: string;
+      raspberryNfcAttivo?: boolean;
+      raspberryNfcModalitaLettore?: 'entrambi' | 'hid_usb' | 'pcsc_usb';
     },
     formato: 'wpa' | 'nmconnection' | 'script'
   ) => {
@@ -426,14 +536,21 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
       return;
     }
     const slug = slugifyNomeSedeFile(opts.sedeNome);
-    const kioskUrl = buildRaspberryKioskUrl(getConfiguredPublicUrl(), opts.sedeId);
+    const baseUrl = getConfiguredPublicUrl();
+    const code = (opts.raspberryCodiceSede || '').trim().toUpperCase() || undefined;
+    const kioskUrl = buildRaspberryKioskUrl(baseUrl, opts.sedeId, code);
     const params = {
       ssid: ssidClean,
       password: opts.sicurezza === 'NONE' ? '' : opts.password,
       sicurezza: opts.sicurezza || 'WPA-PSK',
       country: (opts.country || 'IT').trim().toUpperCase().slice(0, 2) || 'IT',
+      sedeId: opts.sedeId,
       sedeNome: opts.sedeNome,
+      baseUrl,
       kioskUrl,
+      raspberryCodiceSede: code,
+      raspberryNfcAttivo: opts.raspberryNfcAttivo !== false,
+      raspberryNfcModalitaLettore: opts.raspberryNfcModalitaLettore || 'entrambi',
     };
     if (formato === 'wpa') {
       scaricaFileTestoLinux('wpa_supplicant.conf', generaContenutoWpaSupplicant(params));
@@ -445,7 +562,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
     } else {
       const fn = `setup-wifi-raspberry-${slug}.sh`;
       scaricaFileTestoLinux(fn, generaScriptSetupWifiRaspberry(params));
-      mostraAvviso(`✓ Script automatico "${fn}" generato per ${opts.sedeNome}!`);
+      mostraAvviso(`✓ Script automatico "${fn}" (con codice sede Raspberry) generato per ${opts.sedeNome}!`);
     }
   };
 
@@ -548,6 +665,11 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
     setFormWifiSicurezza(s.wifiSicurezza || 'WPA-PSK');
     setFormWifiCountry(s.wifiCountry || 'IT');
     setMostraFormWifiPass(false);
+    const ensuredRpi = ensureSedeRaspberryConfig(s);
+    setFormRaspberryCodiceSede(ensuredRpi.raspberryCodiceSede || '');
+    setFormRaspberryNfcAttivo(ensuredRpi.raspberryNfcAttivo !== false);
+    setFormRaspberryNfcModalita(ensuredRpi.raspberryNfcModalitaLettore || 'entrambi');
+    setMostraFormRpiCode(false);
     setModaleSedeAperta(true);
   };
 
@@ -610,12 +732,22 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
             ibanBanca: formIbanBanca.trim().toUpperCase() || 'IT79M0623024500000046980317',
             contiCorrenti: contiAssociativi,
             ...(canManageWifiRaspberry
-              ? {
-                  wifiSsid: formWifiSsid.trim() || undefined,
-                  wifiPassword: formWifiSicurezza === 'NONE' ? '' : formWifiPassword || undefined,
-                  wifiSicurezza: formWifiSicurezza,
-                  wifiCountry: (formWifiCountry || 'IT').trim().toUpperCase().slice(0, 2) || 'IT',
-                }
+              ? (() => {
+                  const rpiCode =
+                    formRaspberryCodiceSede.trim().toUpperCase() ||
+                    s.raspberryCodiceSede ||
+                    generaCodiceRaspberrySede(formCodice || s.id);
+                  return {
+                    wifiSsid: formWifiSsid.trim() || undefined,
+                    wifiPassword: formWifiSicurezza === 'NONE' ? '' : formWifiPassword || undefined,
+                    wifiSicurezza: formWifiSicurezza,
+                    wifiCountry: (formWifiCountry || 'IT').trim().toUpperCase().slice(0, 2) || 'IT',
+                    raspberryCodiceSede: rpiCode,
+                    raspberryCodiceHash: calcolaHashCodiceRaspberry(rpiCode),
+                    raspberryNfcAttivo: formRaspberryNfcAttivo,
+                    raspberryNfcModalitaLettore: formRaspberryNfcModalita,
+                  };
+                })()
               : {}),
           };
         }
@@ -653,12 +785,21 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         ibanBanca: formIbanBanca.trim().toUpperCase() || 'IT79M0623024500000046980317',
         contiCorrenti: contiAssociativi,
         ...(canManageWifiRaspberry
-          ? {
-              wifiSsid: formWifiSsid.trim() || undefined,
-              wifiPassword: formWifiSicurezza === 'NONE' ? '' : formWifiPassword || undefined,
-              wifiSicurezza: formWifiSicurezza,
-              wifiCountry: (formWifiCountry || 'IT').trim().toUpperCase().slice(0, 2) || 'IT',
-            }
+          ? (() => {
+              const rpiCode =
+                formRaspberryCodiceSede.trim().toUpperCase() ||
+                generaCodiceRaspberrySede(formCodice || 'SEDE');
+              return {
+                wifiSsid: formWifiSsid.trim() || undefined,
+                wifiPassword: formWifiSicurezza === 'NONE' ? '' : formWifiPassword || undefined,
+                wifiSicurezza: formWifiSicurezza,
+                wifiCountry: (formWifiCountry || 'IT').trim().toUpperCase().slice(0, 2) || 'IT',
+                raspberryCodiceSede: rpiCode,
+                raspberryCodiceHash: calcolaHashCodiceRaspberry(rpiCode),
+                raspberryNfcAttivo: formRaspberryNfcAttivo,
+                raspberryNfcModalitaLettore: formRaspberryNfcModalita,
+              };
+            })()
           : {}),
       };
       onAggiornaSedi([...sedi, nuova]);
@@ -1352,110 +1493,227 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                     </div>
                   </div>
 
-                  {/* WI-FI RASPBERRY PI DELLA SINGOLA SEZIONE (riservato Admin / Presidente / Segretario) */}
-                  {canManageWifiRaspberry && (
-                    <div className="mt-2 p-2.5 rounded-xl bg-sky-950/30 border border-sky-500/35 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-black uppercase text-sky-300 flex items-center gap-1.5">
-                          <Wifi className="w-3.5 h-3.5 shrink-0" />
-                          <span>Wi-Fi Raspberry Sezione</span>
-                        </span>
-                        <span className="text-[9.5px] font-mono text-slate-300 truncate max-w-[160px]">
-                          {s.wifiSsid ? s.wifiSsid : 'Non configurato'}
-                        </span>
-                      </div>
-                      {s.wifiSsid ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              scaricaFileWifiPerSede(
-                                {
-                                  sedeId: s.id,
-                                  sedeNome: s.nome,
-                                  ssid: s.wifiSsid || '',
-                                  password: s.wifiPassword || '',
-                                  sicurezza: s.wifiSicurezza,
-                                  country: s.wifiCountry,
-                                },
-                                'wpa'
-                              )
-                            }
-                            className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>wpa_supplicant.conf</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              scaricaFileWifiPerSede(
-                                {
-                                  sedeId: s.id,
-                                  sedeNome: s.nome,
-                                  ssid: s.wifiSsid || '',
-                                  password: s.wifiPassword || '',
-                                  sicurezza: s.wifiSicurezza,
-                                  country: s.wifiCountry,
-                                },
-                                'script'
-                              )
-                            }
-                            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 border border-sky-500/40 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
-                          >
-                            <Terminal className="w-3 h-3" />
-                            <span>Solo Wi-Fi .sh</span>
-                          </button>
+                  {/* WI-FI & LETTORE NFC RASPBERRY PI DELLA SINGOLA SEZIONE (riservato Admin / Presidente / Segretario) */}
+                  {canManageWifiRaspberry && (() => {
+                    const sedeRpi = ensureSedeRaspberryConfig(s);
+                    const nfcAttivo = sedeRpi.raspberryNfcAttivo !== false;
+                    const codiceVisibile = Boolean(codiciRpiVisibili[s.id]);
+                    return (
+                      <div className="mt-2 p-2.5 rounded-xl bg-sky-950/30 border border-sky-500/35 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-black uppercase text-sky-300 flex items-center gap-1.5">
+                            <Wifi className="w-3.5 h-3.5 shrink-0" />
+                            <span>Wi-Fi Raspberry Sezione</span>
+                          </span>
+                          <span className="text-[9.5px] font-mono text-slate-300 truncate max-w-[160px]">
+                            {s.wifiSsid ? s.wifiSsid : 'Non configurato'}
+                          </span>
                         </div>
-                      ) : (
-                        <p className="text-[10px] text-slate-400">
-                          Apri &quot;Modifica Dati Sede&quot; (icona matita) per salvare il Wi-Fi, oppure genera subito gli script autoconfiguranti Kiosk qui sotto.
-                        </p>
-                      )}
+                        {s.wifiSsid ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                scaricaFileWifiPerSede(
+                                  {
+                                    sedeId: s.id,
+                                    sedeNome: s.nome,
+                                    ssid: s.wifiSsid || '',
+                                    password: s.wifiPassword || '',
+                                    sicurezza: s.wifiSicurezza,
+                                    country: s.wifiCountry,
+                                    raspberryCodiceSede: sedeRpi.raspberryCodiceSede,
+                                    raspberryNfcAttivo: nfcAttivo,
+                                    raspberryNfcModalitaLettore: sedeRpi.raspberryNfcModalitaLettore,
+                                  },
+                                  'wpa'
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>wpa_supplicant.conf</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                scaricaFileWifiPerSede(
+                                  {
+                                    sedeId: s.id,
+                                    sedeNome: s.nome,
+                                    ssid: s.wifiSsid || '',
+                                    password: s.wifiPassword || '',
+                                    sicurezza: s.wifiSicurezza,
+                                    country: s.wifiCountry,
+                                    raspberryCodiceSede: sedeRpi.raspberryCodiceSede,
+                                    raspberryNfcAttivo: nfcAttivo,
+                                    raspberryNfcModalitaLettore: sedeRpi.raspberryNfcModalitaLettore,
+                                  },
+                                  'script'
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 border border-sky-500/40 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Terminal className="w-3 h-3" />
+                              <span>Solo Wi-Fi .sh</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-slate-400">
+                            Apri &quot;Modifica Dati Sede&quot; (icona matita) per salvare il Wi-Fi, oppure genera subito gli script autoconfiguranti Kiosk qui sotto.
+                          </p>
+                        )}
 
-                      {/* Script Autoconfiguranti Raspberry Pi (.sh) per Bacheca Sezione, Tabellone Turni e Display */}
-                      <div className="pt-1.5 border-t border-sky-500/20 space-y-1">
-                        <div className="text-[9.5px] font-black uppercase text-cyan-300">
-                          File Autoconfiguranti Raspberry (.sh) — Modificabili in pochi clic:
+                        {/* LETTORE NFC RASPBERRY & RICONOSCIMENTO AUTOMATICO SEDE */}
+                        <div className="p-2 rounded-lg bg-slate-950/85 border border-emerald-500/35 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-black uppercase text-emerald-300 flex items-center gap-1.5">
+                              <Nfc className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span>Lettore NFC Timbrature Raspberry</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                aggiornaConfigNfcSedeDiretto(s, { raspberryNfcAttivo: !nfcAttivo })
+                              }
+                              className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase border cursor-pointer transition-all ${
+                                nfcAttivo
+                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50 hover:bg-emerald-500/30'
+                                  : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'
+                              }`}
+                              title="Attiva o disattiva l'accettazione timbrature NFC dal Raspberry Pi di questa sede"
+                            >
+                              {nfcAttivo ? '● Attivo' : '○ Disattivo'}
+                            </button>
+                          </div>
+
+                          <p className="text-[9.5px] text-slate-300 leading-snug">
+                            Se collegato a lettore NFC, il Raspberry di questa sede accetta timbrature da smartphone NFC/badge come <strong className="text-emerald-300">valide e geolocalizzate in sede (0 m)</strong>, riconosciuto automaticamente tramite codice sede nei file di configurazione.
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-1.5 bg-slate-900/90 px-2 py-1.5 rounded-lg border border-slate-800">
+                            <KeyRound className="w-3 h-3 text-emerald-400 shrink-0" />
+                            <span className="text-[9.5px] text-slate-400 font-bold">Codice Raspberry:</span>
+                            <code className="text-[10px] font-mono font-black text-emerald-300 tracking-tight flex-1 min-w-0 truncate">
+                              {codiceVisibile
+                                ? sedeRpi.raspberryCodiceSede
+                                : maskCodiceRaspberry(sedeRpi.raspberryCodiceSede)}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCodiciRpiVisibili((prev) => ({
+                                  ...prev,
+                                  [s.id]: !prev[s.id],
+                                }))
+                              }
+                              className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                              title={codiceVisibile ? 'Nascondi codice' : 'Mostra codice'}
+                            >
+                              {codiceVisibile ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                copiaTesto(sedeRpi.raspberryCodiceSede || '', `rpi-${s.id}`)
+                              }
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[9.5px] font-bold flex items-center gap-1 cursor-pointer"
+                              title="Copia codice univoco Raspberry sede"
+                            >
+                              {copiatoKey === `rpi-${s.id}` ? (
+                                <Check className="w-3 h-3 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiatoKey === `rpi-${s.id}` ? 'OK' : 'Copia'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                aggiornaConfigNfcSedeDiretto(s, { rigeneraCodice: true })
+                              }
+                              className="p-1 rounded bg-slate-800 hover:bg-amber-600/30 text-amber-300 cursor-pointer"
+                              title="Rigenera codice univoco Raspberry di questa sede"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <select
+                              value={sedeRpi.raspberryNfcModalitaLettore || 'entrambi'}
+                              onChange={(e) =>
+                                aggiornaConfigNfcSedeDiretto(s, {
+                                  raspberryNfcModalitaLettore: e.target.value as
+                                    | 'entrambi'
+                                    | 'hid_usb'
+                                    | 'pcsc_usb',
+                                })
+                              }
+                              disabled={!nfcAttivo}
+                              className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[9.5px] font-bold text-slate-200 disabled:opacity-50 cursor-pointer"
+                              title="Tipo lettore NFC USB collegato al Raspberry"
+                            >
+                              <option value="entrambi">Lettore: HID USB + PC/SC</option>
+                              <option value="hid_usb">Lettore: Solo HID USB</option>
+                              <option value="pcsc_usb">Lettore: Solo PC/SC (ACR122U)</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => scaricaFileConfRaspberrySede(sedeRpi)}
+                              className="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-400/50 text-[9.5px] font-black flex items-center gap-1 cursor-pointer"
+                              title="Scarica file /etc/croceoro-raspberry.conf con codice sede e NFC"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Config Sede .conf</span>
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setAutoconfigRaspberryTarget({ sede: s, mode: 'bacheca_sezione' })
-                            }
-                            className="px-2 py-1 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-400/50 text-[10px] font-black flex items-center gap-1 cursor-pointer"
-                            title={`Configura e scarica script Raspberry Bacheca di Sezione per ${s.nome}`}
-                          >
-                            <Megaphone className="w-3 h-3" />
-                            <span>Bacheca .sh</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setAutoconfigRaspberryTarget({ sede: s, mode: 'tabellone_turni' })
-                            }
-                            className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/50 text-[10px] font-black flex items-center gap-1 cursor-pointer"
-                            title={`Configura e scarica script Raspberry Tabellone Turni per ${s.nome}`}
-                          >
-                            <Calendar className="w-3 h-3" />
-                            <span>Tabellone Turni .sh</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setAutoconfigRaspberryTarget({ sede: s, mode: 'display_completo' })
-                            }
-                            className="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-400/50 text-[10px] font-black flex items-center gap-1 cursor-pointer"
-                            title={`Configura e scarica script Raspberry Display Completo per ${s.nome}`}
-                          >
-                            <Monitor className="w-3 h-3" />
-                            <span>Display .sh</span>
-                          </button>
+
+                        {/* Script Autoconfiguranti Raspberry Pi (.sh) per Bacheca Sezione, Tabellone Turni e Display */}
+                        <div className="pt-1.5 border-t border-sky-500/20 space-y-1">
+                          <div className="text-[9.5px] font-black uppercase text-cyan-300">
+                            File Autoconfiguranti Raspberry (.sh) — Includono Codice Sede &amp; NFC:
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAutoconfigRaspberryTarget({ sede: sedeRpi, mode: 'bacheca_sezione' })
+                              }
+                              className="px-2 py-1 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-400/50 text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                              title={`Configura e scarica script Raspberry Bacheca di Sezione per ${s.nome}`}
+                            >
+                              <Megaphone className="w-3 h-3" />
+                              <span>Bacheca .sh</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAutoconfigRaspberryTarget({ sede: sedeRpi, mode: 'tabellone_turni' })
+                              }
+                              className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/50 text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                              title={`Configura e scarica script Raspberry Tabellone Turni per ${s.nome}`}
+                            >
+                              <Calendar className="w-3 h-3" />
+                              <span>Tabellone Turni .sh</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAutoconfigRaspberryTarget({ sede: sedeRpi, mode: 'display_completo' })
+                              }
+                              className="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-400/50 text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                              title={`Configura e scarica script Raspberry Display Completo per ${s.nome}`}
+                            >
+                              <Monitor className="w-3 h-3" />
+                              <span>Display .sh</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-800 text-xs">
@@ -3239,6 +3497,78 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                     </div>
                   </div>
 
+                  {/* LETTORE NFC & CODICE RICONOSCIMENTO RASPBERRY SEDE */}
+                  <div className="p-3 rounded-xl bg-emerald-950/25 border border-emerald-500/40 space-y-2.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-[11px] font-black uppercase text-emerald-300 flex items-center gap-1.5">
+                        <Nfc className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span>Lettore NFC Collegato al Raspberry di questa Sede</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={formRaspberryNfcAttivo}
+                        onChange={(e) => setFormRaspberryNfcAttivo(e.target.checked)}
+                        className="accent-emerald-400 w-4 h-4 shrink-0"
+                      />
+                    </label>
+                    <p className="text-[10.5px] text-slate-300 leading-snug">
+                      Il codice univoco qui sotto viene inserito automaticamente nei file di configurazione del Raspberry della sede: il sistema riconosce in automatico questo computer e accetta le timbrature NFC come valide e geolocalizzate nella sede.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-slate-300 font-bold mb-1 text-[10.5px]">
+                          Codice Univoco Raspberry Sede
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-emerald-300 font-mono font-bold text-xs truncate">
+                            {mostraFormRpiCode
+                              ? formRaspberryCodiceSede || 'Auto-generato al salvataggio'
+                              : maskCodiceRaspberry(formRaspberryCodiceSede)}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setMostraFormRpiCode((v) => !v)}
+                            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            title={mostraFormRpiCode ? 'Nascondi codice' : 'Mostra codice'}
+                          >
+                            {mostraFormRpiCode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormRaspberryCodiceSede(
+                                generaCodiceRaspberrySede(formCodice || sedeInModifica?.id || 'SEDE')
+                              )
+                            }
+                            className="p-2 rounded-xl bg-slate-800 hover:bg-amber-600/30 text-amber-300 cursor-pointer"
+                            title="Genera nuovo codice univoco Raspberry"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-slate-300 font-bold mb-1 text-[10.5px]">
+                          Modalità Lettore NFC USB
+                        </label>
+                        <select
+                          disabled={!formRaspberryNfcAttivo}
+                          value={formRaspberryNfcModalita}
+                          onChange={(e) =>
+                            setFormRaspberryNfcModalita(
+                              e.target.value as 'entrambi' | 'hid_usb' | 'pcsc_usb'
+                            )
+                          }
+                          className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-bold disabled:opacity-50"
+                        >
+                          <option value="entrambi">Entrambi (USB HID + PC/SC ACR122U)</option>
+                          <option value="hid_usb">Solo USB HID (Plug &amp; Play Chromium)</option>
+                          <option value="pcsc_usb">Solo USB PC/SC (ACR122U / PN532)</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
@@ -3252,6 +3582,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                             password: formWifiPassword,
                             sicurezza: formWifiSicurezza,
                             country: formWifiCountry,
+                            raspberryCodiceSede: formRaspberryCodiceSede,
+                            raspberryNfcAttivo: formRaspberryNfcAttivo,
+                            raspberryNfcModalitaLettore: formRaspberryNfcModalita,
                           },
                           'wpa'
                         )
@@ -3273,6 +3606,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                             password: formWifiPassword,
                             sicurezza: formWifiSicurezza,
                             country: formWifiCountry,
+                            raspberryCodiceSede: formRaspberryCodiceSede,
+                            raspberryNfcAttivo: formRaspberryNfcAttivo,
+                            raspberryNfcModalitaLettore: formRaspberryNfcModalita,
                           },
                           'nmconnection'
                         )
@@ -3294,6 +3630,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                             password: formWifiPassword,
                             sicurezza: formWifiSicurezza,
                             country: formWifiCountry,
+                            raspberryCodiceSede: formRaspberryCodiceSede,
+                            raspberryNfcAttivo: formRaspberryNfcAttivo,
+                            raspberryNfcModalitaLettore: formRaspberryNfcModalita,
                           },
                           'script'
                         )
@@ -3301,20 +3640,43 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                       className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[11px] font-black flex items-center gap-1.5 cursor-pointer"
                     >
                       <Terminal className="w-3.5 h-3.5" />
-                      <span>Solo Wi-Fi .sh</span>
+                      <span>Solo Wi-Fi + Codice Sede .sh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        scaricaFileConfRaspberrySede({
+                          id: sedeInModifica?.id,
+                          codice: formCodice,
+                          nome: formNome || sedeInModifica?.nome || 'Sezione',
+                          raspberryCodiceSede: formRaspberryCodiceSede,
+                          raspberryNfcAttivo: formRaspberryNfcAttivo,
+                          raspberryNfcModalitaLettore: formRaspberryNfcModalita,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Nfc className="w-3.5 h-3.5" />
+                      <span>Genera Config Sede .conf</span>
                     </button>
                   </div>
 
                   {sedeInModifica && (
                     <div className="pt-2 border-t border-sky-500/20 flex flex-wrap items-center gap-2">
                       <span className="text-[10px] font-black uppercase text-cyan-300">
-                        Autoconfig Kiosk (.sh):
+                        Autoconfig Kiosk + NFC (.sh):
                       </span>
                       <button
                         type="button"
                         onClick={() =>
                           setAutoconfigRaspberryTarget({
-                            sede: { ...sedeInModifica, nome: formNome || sedeInModifica.nome },
+                            sede: {
+                              ...sedeInModifica,
+                              nome: formNome || sedeInModifica.nome,
+                              raspberryCodiceSede: formRaspberryCodiceSede || sedeInModifica.raspberryCodiceSede,
+                              raspberryNfcAttivo: formRaspberryNfcAttivo,
+                              raspberryNfcModalitaLettore: formRaspberryNfcModalita,
+                            },
                             mode: 'bacheca_sezione',
                             wifiOverride: {
                               ssid: formWifiSsid,
@@ -3333,7 +3695,13 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                         type="button"
                         onClick={() =>
                           setAutoconfigRaspberryTarget({
-                            sede: { ...sedeInModifica, nome: formNome || sedeInModifica.nome },
+                            sede: {
+                              ...sedeInModifica,
+                              nome: formNome || sedeInModifica.nome,
+                              raspberryCodiceSede: formRaspberryCodiceSede || sedeInModifica.raspberryCodiceSede,
+                              raspberryNfcAttivo: formRaspberryNfcAttivo,
+                              raspberryNfcModalitaLettore: formRaspberryNfcModalita,
+                            },
                             mode: 'tabellone_turni',
                             wifiOverride: {
                               ssid: formWifiSsid,
@@ -3347,6 +3715,31 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                       >
                         <Calendar className="w-3.5 h-3.5" />
                         <span>Script Tabellone Turni .sh</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAutoconfigRaspberryTarget({
+                            sede: {
+                              ...sedeInModifica,
+                              nome: formNome || sedeInModifica.nome,
+                              raspberryCodiceSede: formRaspberryCodiceSede || sedeInModifica.raspberryCodiceSede,
+                              raspberryNfcAttivo: formRaspberryNfcAttivo,
+                              raspberryNfcModalitaLettore: formRaspberryNfcModalita,
+                            },
+                            mode: 'display_completo',
+                            wifiOverride: {
+                              ssid: formWifiSsid,
+                              password: formWifiPassword,
+                              sicurezza: formWifiSicurezza,
+                              country: formWifiCountry,
+                            },
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Monitor className="w-3.5 h-3.5" />
+                        <span>Script Display .sh</span>
                       </button>
                     </div>
                   )}

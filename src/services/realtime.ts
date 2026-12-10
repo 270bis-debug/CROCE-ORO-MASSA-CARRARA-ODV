@@ -90,7 +90,17 @@ import {
   publishServicePhoneGpsFirestore,
   listenServicePhoneDeviceFirestore,
   listenAllServicePhonesFirestore,
+  RaspberryNfcCheckinRecord,
+  syncRaspberryDevicesFirestore,
+  listenPendingRaspberryNfcCheckinsFirestore,
+  markRaspberryNfcCheckinAppliedFirestore,
 } from './firebase';
+import {
+  calcolaHashCodiceRaspberry,
+  costruisciTimbraturaNfcDaSede,
+  ensureSedeRaspberryConfig,
+  maskCodiceRaspberry,
+} from '../utils/raspberryNfc';
 import {
   TelefonoServizioProfile,
   buildPinHashTelefonoServizio,
@@ -133,6 +143,15 @@ import {
 import { applicaNomiDatabaseDaSync, getNomiDatabaseUpdatedAt } from '../constants/macroCategorie';
 import { applicaTipologieMezzoDaSync, getTipologieMezzoUpdatedAt } from '../utils/tipologieMezzo';
 import { applicaTipologieSedeDaSync, getTipologieSedeUpdatedAt } from '../utils/tipologieSede';
+import {
+  LinkRisorsaEsterna,
+  estraiLinkPubbliciZeroPii,
+  getLinkRisorse,
+  getLinkRisorseUpdatedAt,
+  normalizzaListaLinkPubbliciZeroPii,
+  normalizzaListaLinkRisorse,
+  salvaLinkRisorse,
+} from '../utils/linkRisorseStore';
 import { applicaTipiTurnoDaSync, getTipiTurnoUpdatedAt } from '../utils/tipiTurno';
 import { applicaMetodiPagamentoDaSync } from '../utils/metodiPagamentoStore';
 import {
@@ -635,6 +654,10 @@ class RealtimeService {
   private volunteerOpsUnsub: (() => void) | null = null;
   private volunteerOpsReconciling: Set<string> = new Set();
   private pendingVolunteerOpsQueue: VolunteerOpRecord[] = [];
+  private raspberryNfcUnsub: (() => void) | null = null;
+  private raspberryNfcReconciling: Set<string> = new Set();
+  private pendingRaspberryNfcQueue: RaspberryNfcCheckinRecord[] = [];
+  private lastSyncedRaspberryDevicesSig: string = '';
   private bachecaMediaCache: Map<string, BachecaMediaRecord | null> = new Map();
   private lastVolunteerCloudGpsAt: number = 0;
   private lastOperationalPushByKey: Map<string, number> = new Map();
@@ -1814,7 +1837,7 @@ class RealtimeService {
     this.emitConnectionChange();
   }
 
-  private detectStandalonePublicView(): 'monitor-turni' | 'raspberry' | 'checkin' | 'app' {
+  private detectStandalonePublicView(): 'monitor-turni' | 'raspberry' | 'checkin' | 'link-pubblici' | 'app' {
     if (typeof window === 'undefined') return 'app';
     try {
       const params = new URLSearchParams(window.location.search);
@@ -1822,6 +1845,7 @@ class RealtimeService {
       const path = (window.location.pathname || '').toLowerCase();
       if (view === 'monitor-turni' || path.includes('monitor-turni')) return 'monitor-turni';
       if (view === 'raspberry' || view === 'display-raspberry' || path.includes('raspberry')) return 'raspberry';
+      if (view === 'link-pubblici' || view === 'risorse-pubbliche' || path.includes('link-pubblici')) return 'link-pubblici';
       if (params.has('corso') || params.has('checkin') || view === 'checkin' || path.includes('checkin')) return 'checkin';
     } catch {}
     return 'app';
@@ -1834,7 +1858,7 @@ class RealtimeService {
       if (!this.publicBoardUnsub) this.attachPublicBoardListener();
       return;
     }
-    if (view === 'raspberry') {
+    if (view === 'raspberry' || view === 'link-pubblici') {
       if (!this.publicRaspberryUnsub) this.attachPublicRaspberryListener();
       return;
     }
@@ -2319,6 +2343,12 @@ class RealtimeService {
       this.emit('TIMBRATURE_UPDATED', { timbrature: timbratureRaw });
     }
 
+    if (cfgRaw && Array.isArray((cfgRaw as any).linkPubblici)) {
+      const linkPubblici = normalizzaListaLinkPubbliciZeroPii((cfgRaw as any).linkPubblici);
+      this.cloudState.linkPubblici = linkPubblici;
+      this.emit('LINK_PUBBLICI_UPDATED', { linkPubblici });
+    }
+
     if (!hasPrivateConfig && cfgRaw && Object.keys(cfgRaw).length > 0) {
       const savedCfg = saveRaspberryDisplayConfigLocal(cfgRaw as any);
       this.emit('RASPBERRY_CONFIG_UPDATED', { config: savedCfg });
@@ -2515,11 +2545,20 @@ class RealtimeService {
         ? this.cloudState.timbrature
         : readArrLS('CROCE_ORO_TIMBRATURE'));
 
-    const config =
+    const baseConfig =
       overrides?.config ??
       (this.cloudState.raspberryDisplayConfig && typeof this.cloudState.raspberryDisplayConfig === 'object'
         ? this.cloudState.raspberryDisplayConfig
         : loadRaspberryDisplayConfig());
+
+    // Specchia ESCLUSIVAMENTE i link pubblici attivi Zero-PII (mai link direttivo/volontari)
+    const linkRisorseSorgente = Array.isArray(this.cloudState.linkRisorse)
+      ? this.cloudState.linkRisorse
+      : getLinkRisorse();
+    const config = {
+      ...baseConfig,
+      linkPubblici: estraiLinkPubbliciZeroPii(linkRisorseSorgente),
+    };
 
     return syncPublicRaspberryBoardFirestore(sedi, bacheca, timbrature, config, force).catch(() => false);
   }
@@ -2719,6 +2758,12 @@ class RealtimeService {
         this.volunteerOpsUnsub();
       } catch {}
       this.volunteerOpsUnsub = null;
+    }
+    if (this.raspberryNfcUnsub) {
+      try {
+        this.raspberryNfcUnsub();
+      } catch {}
+      this.raspberryNfcUnsub = null;
     }
     if (this.allServicePhonesUnsub) {
       try {
@@ -3468,7 +3513,10 @@ class RealtimeService {
     transmissionId?: string;
     allowedMemberIds?: string[];
   }) {
-    if (typeof window === 'undefined' || !this.firebaseSession.isAuthorized) return;
+    if (typeof window === 'undefined') return;
+    const pinVol = !this.firebaseSession.isAuthorized ? this.getActivePinVolunteerIdentity() : null;
+    if (!this.firebaseSession.isAuthorized && !pinVol) return;
+
     const rateKey = `${params.tipo}:${params.channelId}`;
     const lastSent = this.lastRadioPushSentAtByChannel.get(rateKey) || 0;
     const minIntervalMs = params.isEmergency ? 1500 : 4500;
@@ -3476,38 +3524,49 @@ class RealtimeService {
     this.lastRadioPushSentAtByChannel.set(rateKey, Date.now());
 
     try {
-      const allSubs = await fetchPushSubscriptionsFirestore();
-      if (allSubs.length === 0) return;
-
       const myEndpoint = this.getSavedPushEndpoint();
-      const memberSet =
+      const isGlobalChannel =
+        params.isEmergency || params.channelId === 'general' || params.channelId === 'emergency';
+      const memberIds =
         Array.isArray(params.allowedMemberIds) && params.allowedMemberIds.length > 0
-          ? new Set(params.allowedMemberIds.map(String))
-          : null;
+          ? Array.from(new Set(params.allowedMemberIds.map(String).filter(Boolean)))
+          : [];
+      const memberSet = memberIds.length > 0 ? new Set(memberIds) : null;
 
-      const targetSubs = allSubs.filter((sub) => {
-        if (!sub || !sub.endpoint) return false;
-        if (myEndpoint && sub.endpoint === myEndpoint) return false; // Non notificare il telefono che sta già trasmettendo
-        if (params.isEmergency || params.channelId === 'general' || params.channelId === 'emergency') {
-          return true;
-        }
-        // Isolamento rigoroso per gruppo: solo Admin/Centrale e membri autorizzati del gruppo
-        if (sub.role === 'admin' || sub.role === 'centrale') return true;
-        return Boolean(memberSet && sub.volontarioId && memberSet.has(String(sub.volontarioId)));
-      });
-
-      if (targetSubs.length === 0) return;
+      let targetSubs: Array<{ endpoint: string; p256dh: string; auth: string }> = [];
+      if (this.firebaseSession.isAuthorized) {
+        const allSubs = await fetchPushSubscriptionsFirestore().catch(() => []);
+        targetSubs = allSubs
+          .filter((sub) => {
+            if (!sub || !sub.endpoint) return false;
+            if (myEndpoint && sub.endpoint === myEndpoint) return false; // Non notificare il telefono che sta già trasmettendo
+            if (isGlobalChannel) return true;
+            // Isolamento rigoroso per gruppo: solo Admin/Centrale e membri autorizzati del gruppo
+            if (sub.role === 'admin' || sub.role === 'centrale') return true;
+            return Boolean(memberSet && sub.volontarioId && memberSet.has(String(sub.volontarioId)));
+          })
+          .map((s) => ({
+            endpoint: s.endpoint,
+            p256dh: s.p256dh,
+            auth: s.auth,
+          }));
+      }
 
       const pushApiBase = window.location.origin.replace(/\/$/, '');
       await authFetch(`${pushApiBase}/api/push-send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          subscriptions: targetSubs.map((s) => ({
-            endpoint: s.endpoint,
-            p256dh: s.p256dh,
-            auth: s.auth,
-          })),
+          subscriptions: targetSubs,
+          useServerSubscriptions: true,
+          excludeEndpoint: myEndpoint || undefined,
+          targetAll: isGlobalChannel,
+          ...(!isGlobalChannel
+            ? {
+                targetVolontariIds: memberIds,
+                includeAdminRoles: true,
+              }
+            : {}),
           payload: {
             title: params.title,
             body: params.body,
@@ -3795,6 +3854,84 @@ class RealtimeService {
             postId: params.id,
             isEmergency: false,
             requireInteraction: false,
+          },
+        }),
+        cache: 'no-store',
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  }
+
+  public async sendNotificaPresidenteWebPush(params: {
+    id: string;
+    title: string;
+    body: string;
+    targetVolontariIds?: string[];
+    tipo?: string;
+  }): Promise<void> {
+    if (typeof window === 'undefined') return;
+    const rateKey = `presidente:${params.id || params.title}`;
+    const lastSent = this.lastBachecaPushSentByPost.get(rateKey) || 0;
+    if (Date.now() - lastSent < 3000) return;
+    this.lastBachecaPushSentByPost.set(rateKey, Date.now());
+
+    try {
+      const vols = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
+      const explicitIds = new Set<string>(
+        (params.targetVolontariIds || []).map((id) => String(id || '').trim()).filter(Boolean)
+      );
+
+      if (explicitIds.size === 0) {
+        const isPresStrict = (v: any) => {
+          const text = `${v?.caricaConsiglioDirettivo || ''} ${v?.qualifica || ''}`.toLowerCase();
+          return /\bpresidente\b/.test(text) && !/vice[\s-]*presidente/.test(text);
+        };
+        const strictMatches = vols.filter((v: any) => v?.id && v.approvato !== false && isPresStrict(v));
+        const matches =
+          strictMatches.length > 0
+            ? strictMatches
+            : vols.filter((v: any) => {
+                if (!v?.id || v.approvato === false) return false;
+                const text = `${v?.caricaConsiglioDirettivo || ''} ${v?.qualifica || ''}`.toLowerCase();
+                return text.includes('presidente');
+              });
+        matches.forEach((v: any) => explicitIds.add(String(v.id)));
+      }
+
+      if (explicitIds.size === 0) return;
+
+      const allSubs = this.firebaseSession.isAuthorized
+        ? await fetchPushSubscriptionsFirestore().catch(() => [])
+        : [];
+      const targetSubs = allSubs.filter((sub) => {
+        if (!sub || !sub.endpoint) return false;
+        const subVolId = String(sub.volontarioId || '').trim();
+        return Boolean(subVolId && explicitIds.has(subVolId));
+      });
+
+      const pushApiBase = window.location.origin.replace(/\/$/, '');
+      await authFetch(`${pushApiBase}/api/push-send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subscriptions: targetSubs.map((s) => ({
+            endpoint: s.endpoint,
+            p256dh: s.p256dh,
+            auth: s.auth,
+          })),
+          useServerSubscriptions: true,
+          targetAll: false,
+          targetVolontariIds: Array.from(explicitIds),
+          payload: {
+            title: params.title,
+            body: params.body,
+            tag: `presidente-mov-${params.id || Date.now()}`,
+            urgenza: 'GIALLO',
+            soundType: 'cicalino',
+            tipo: params.tipo || 'modifica_movimento_magazzino',
+            postId: params.id,
+            isEmergency: false,
+            requireInteraction: true,
           },
         }),
         cache: 'no-store',
@@ -4218,6 +4355,136 @@ class RealtimeService {
     for (const opId of toMarkApplied) {
       await markVolunteerOpAppliedFirestore(opId).catch(() => {});
       this.volunteerOpsReconciling.delete(opId);
+    }
+
+    return appliedCount;
+  }
+
+  private syncRaspberryDevicesSafe(sediList: any[]): void {
+    if (!this.firebaseSession.isAuthorized || !Array.isArray(sediList) || sediList.length === 0) return;
+    const ensured = sediList.map((s: any) => ensureSedeRaspberryConfig(s));
+    const sig = ensured
+      .map(
+        (s: any) =>
+          `${s.id}:${s.raspberryCodiceHash || ''}:${s.raspberryNfcAttivo !== false ? '1' : '0'}:${s.coordinate?.lat ?? ''}:${s.coordinate?.lng ?? ''}`
+      )
+      .sort()
+      .join('|');
+    if (sig === this.lastSyncedRaspberryDevicesSig) return;
+    this.lastSyncedRaspberryDevicesSig = sig;
+    syncRaspberryDevicesFirestore(ensured).catch(() => {
+      this.lastSyncedRaspberryDevicesSig = '';
+    });
+  }
+
+  private async applyPendingRaspberryNfcCheckins(items: RaspberryNfcCheckinRecord[]): Promise<number> {
+    this.pendingRaspberryNfcQueue = Array.isArray(items) ? items : [];
+    if (!this.firebaseSession.isAuthorized || this.pendingRaspberryNfcQueue.length === 0) return 0;
+    if (!this.cloudShardsReadyEmitted) return 0;
+
+    let appliedCount = 0;
+    const toMarkApplied: string[] = [];
+
+    for (const item of this.pendingRaspberryNfcQueue) {
+      if (!item?.checkinId || this.raspberryNfcReconciling.has(item.checkinId)) continue;
+      this.raspberryNfcReconciling.add(item.checkinId);
+
+      try {
+        const sediList: any[] = Array.isArray(this.cloudState.sedi)
+          ? this.cloudState.sedi.map((s: any) => ensureSedeRaspberryConfig(s))
+          : [];
+        const matchedSede = sediList.find((s: any) => {
+          if (!s || String(s.id) !== String(item.sedeId)) return false;
+          if (s.raspberryNfcAttivo === false) return false;
+          const expectedHash =
+            (typeof s.raspberryCodiceHash === 'string' && s.raspberryCodiceHash.trim().toLowerCase()) ||
+            calcolaHashCodiceRaspberry(s.raspberryCodiceSede);
+          return Boolean(expectedHash && expectedHash === String(item.verifyingCodeHash || '').trim().toLowerCase());
+        });
+
+        if (!matchedSede) {
+          toMarkApplied.push(item.checkinId);
+          continue;
+        }
+
+        const volsList: any[] = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
+        const matchedVol =
+          volsList.find((v: any) => v && String(v.id) === String(item.volontarioId)) ||
+          volsList.find(
+            (v: any) =>
+              v &&
+              `${v.nome || ''} ${v.cognome || ''}`.trim().toLowerCase() ===
+                String(item.volontarioNome || '').trim().toLowerCase()
+          );
+
+        const volPayload = matchedVol
+          ? {
+              id: String(matchedVol.id),
+              nome: String(matchedVol.nome || ''),
+              cognome: String(matchedVol.cognome || ''),
+              qualifica: String(matchedVol.qualifica || item.qualifica || 'Volontario'),
+            }
+          : {
+              id: String(item.volontarioId),
+              nome: String(item.volontarioNome || 'Volontario'),
+              cognome: '',
+              qualifica: String(item.qualifica || 'Volontario'),
+            };
+
+        const currentList: any[] = Array.isArray(this.cloudState.timbrature)
+          ? [...this.cloudState.timbrature]
+          : [];
+
+        const esito = costruisciTimbraturaNfcDaSede({
+          volontario: volPayload,
+          sede: matchedSede,
+          timbratureEsistenti: currentList,
+          forcedTipo: item.tipo === 'entrata' || item.tipo === 'uscita' ? item.tipo : undefined,
+          forcedData: item.data || undefined,
+          forcedOrario: item.orario || undefined,
+          raspberryCodiceMascherato: maskCodiceRaspberry(matchedSede.raspberryCodiceSede),
+          checkinId: item.checkinId,
+        });
+
+        this.cloudState.timbrature = esito.listaAggiornata;
+        try {
+          localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(esito.listaAggiornata));
+          localStorage.setItem('CROCE_ORO_TIMBRATURE_VOLONTARI', JSON.stringify(esito.listaAggiornata));
+        } catch {}
+
+        this.scheduleShardWrite('timbrature', { timbrature: esito.listaAggiornata });
+        this.publishRaspberryBoardNow({ timbrature: esito.listaAggiornata }, true).catch(() => {});
+        this.emit('TIMBRATURE_UPDATED', {
+          timbrature: esito.listaAggiornata,
+          messaggio: esito.messaggio,
+        });
+
+        const notif = {
+          id: `rnfc-notif-${item.checkinId}`,
+          orario: formatTimeItaly(),
+          messaggio: esito.messaggio,
+          tipo: 'sistema',
+        };
+        const existingNotifs = Array.isArray(this.cloudState.notifications)
+          ? [...this.cloudState.notifications]
+          : [];
+        if (!existingNotifs.some((n: any) => n && n.id === notif.id)) {
+          const nextNotifs = [...existingNotifs.slice(-199), notif];
+          this.cloudState.notifications = nextNotifs;
+          this.scheduleShardWrite('mission', { notifications: nextNotifs });
+          this.emit('RADIO_NOTIFICATION', { notification: notif });
+        }
+
+        appliedCount++;
+        toMarkApplied.push(item.checkinId);
+      } catch {
+        toMarkApplied.push(item.checkinId);
+      }
+    }
+
+    for (const checkinId of toMarkApplied) {
+      await markRaspberryNfcCheckinAppliedFirestore(checkinId).catch(() => {});
+      this.raspberryNfcReconciling.delete(checkinId);
     }
 
     return appliedCount;
@@ -4683,6 +4950,27 @@ class RealtimeService {
             if (this.pendingVolunteerOpsQueue.length > 0) {
               this.applyPendingVolunteerOps(this.pendingVolunteerOpsQueue).catch(() => {});
             }
+            // Assicura che ogni sede abbia il proprio codice univoco Raspberry e sincronizza il registro raspberry_devices
+            if (Array.isArray(this.cloudState.sedi) && this.cloudState.sedi.length > 0) {
+              let changedSediRpi = false;
+              const ensuredSedi = this.cloudState.sedi.map((s: any) => {
+                const next = ensureSedeRaspberryConfig(s);
+                if (next !== s) changedSediRpi = true;
+                return next;
+              });
+              if (changedSediRpi) {
+                this.cloudState.sedi = ensuredSedi;
+                try {
+                  localStorage.setItem('CROCE_ORO_SEDI_COMPLETE', JSON.stringify(ensuredSedi));
+                } catch {}
+                this.scheduleShardWrite('config', { sedi: ensuredSedi });
+                this.publishRaspberryBoardNow({ sedi: ensuredSedi }, false).catch(() => {});
+              }
+              this.syncRaspberryDevicesSafe(ensuredSedi);
+            }
+            if (this.pendingRaspberryNfcQueue.length > 0) {
+              this.applyPendingRaspberryNfcCheckins(this.pendingRaspberryNfcQueue).catch(() => {});
+            }
             // Se c'erano modifiche locali salvate prima del login cloud, caricale subito sul cloud senza sovrascriverle
             if (Object.keys(this.dirtyLocalShards).length > 0) {
               void this.retryDirtyLocalShards();
@@ -4762,6 +5050,17 @@ class RealtimeService {
       },
       (err) => {
         console.warn('[Realtime] Errore listener volunteer_ops:', err?.message);
+      }
+    );
+
+    this.raspberryNfcUnsub = listenPendingRaspberryNfcCheckinsFirestore(
+      (items) => {
+        if (Array.isArray(items) && items.length > 0) {
+          this.applyPendingRaspberryNfcCheckins(items).catch(() => {});
+        }
+      },
+      (err) => {
+        console.warn('[Realtime] Errore listener raspberry_nfc_checkins:', err?.message);
       }
     );
 
@@ -5608,6 +5907,15 @@ class RealtimeService {
           this.cloudState.sondaggiRapidi = merged.sondaggi;
           this.cloudState.assembleeSondaggiUpdatedAt = merged.updatedAt;
           this.emit('ASSEMBLEE_SONDAGGI_UPDATED', merged);
+        }
+      }
+      if (Array.isArray(payload.linkRisorse)) {
+        const incomingTs = typeof payload.linkRisorseUpdatedAt === 'number' ? payload.linkRisorseUpdatedAt : 0;
+        if (incomingTs >= getLinkRisorseUpdatedAt()) {
+          const clean = salvaLinkRisorse(payload.linkRisorse, incomingTs, { dispatchEvent: true });
+          this.cloudState.linkRisorse = clean;
+          this.cloudState.linkRisorseUpdatedAt = incomingTs || Date.now();
+          this.emit('LINK_RISORSE_UPDATED', { linkRisorse: clean, updatedAt: this.cloudState.linkRisorseUpdatedAt });
         }
       }
       if (typeof payload.publicAppUrl === 'string' && payload.publicAppUrl.trim() && !isProtectedAiStudioHost(payload.publicAppUrl)) {
@@ -6779,6 +7087,10 @@ class RealtimeService {
             ? this.cloudState.sondaggiRapidi.slice(0, 60)
             : undefined,
           assembleeSondaggiUpdatedAt: this.cloudState.assembleeSondaggiUpdatedAt || undefined,
+          linkRisorse: Array.isArray(this.cloudState.linkRisorse)
+            ? normalizzaListaLinkRisorse(this.cloudState.linkRisorse).slice(0, 160)
+            : undefined,
+          linkRisorseUpdatedAt: this.cloudState.linkRisorseUpdatedAt || undefined,
         };
     }
   }
@@ -8190,6 +8502,29 @@ class RealtimeService {
         // Pubblica su radio_slots/chat_feed: consegna istantanea bidirezionale per Centrale, Volontari PIN e Telefoni di Servizio
         this.writeRadioChatFeedToCloud(msgObj);
         this.emit('RADIO_CHAT_FEED_UPDATED', { notifiche: merged, isLocalOptimistic: true });
+
+        // Invia notifica Push Web per messaggi radio testuali e clip vocali (anche su hosting statico Vercel e da volontari PIN/Telefoni di Servizio)
+        const msgChId = data?.groupId ? String(data.groupId) : 'general';
+        const targetGrpObj =
+          msgChId !== 'general' && Array.isArray(this.cloudState.radioGroups)
+            ? this.cloudState.radioGroups.find((g: any) => String(g?.id || '') === msgChId)
+            : null;
+        const senderLabel = String(data?.mittenteNome || data?.mittente || 'Radio');
+        this.dispatchRadioPushAlert({
+          tipo: 'radio_message',
+          channelId: msgChId,
+          title: data?.groupName
+            ? `🔒 RADIO ${String(data.groupName).toUpperCase()}: ${senderLabel}`
+            : hasAudio
+            ? `🎙️ VOCALE RADIO: ${senderLabel}`
+            : `📻 MESSAGGIO RADIO: ${senderLabel}`,
+          body: hasAudio
+            ? `${senderLabel} ha inviato un messaggio vocale (${Number(data.audioDurationSec) || 1}s). Tocca per ascoltare.`
+            : label.slice(0, 180),
+          speakerName: senderLabel,
+          isEmergency: false,
+          allowedMemberIds: Array.isArray(targetGrpObj?.memberIds) ? targetGrpObj.memberIds.map(String) : undefined,
+        }).catch(() => {});
         break;
       }
       case 'TOGGLE_RADIO_PTT_LIVE': {
@@ -9024,7 +9359,8 @@ class RealtimeService {
           (rawNotif.tipo === 'nuovo_post' ||
             rawNotif.tipo === 'nuovo_corso' ||
             rawNotif.tipo === 'nuovo_sondaggio' ||
-            rawNotif.tipo === 'nuova_convocazione')
+            rawNotif.tipo === 'nuova_convocazione' ||
+            rawNotif.tipo === 'modifica_movimento_magazzino')
         ) {
           const rec: NotificaBachecaRecord = {
             ...rawNotif,
@@ -9410,6 +9746,15 @@ class RealtimeService {
           });
         }
         break;
+      case 'UPDATE_LINK_RISORSE':
+        if (Array.isArray(data?.linkRisorse)) {
+          const cleanLinks = normalizzaListaLinkRisorse(data.linkRisorse).slice(0, 160);
+          this.scheduleShardWrite('config', {
+            linkRisorse: cleanLinks,
+            linkRisorseUpdatedAt: typeof data?.updatedAt === 'number' ? data.updatedAt : Date.now(),
+          });
+        }
+        break;
     }
   }
 
@@ -9513,16 +9858,18 @@ class RealtimeService {
   }
 
   public syncSedi(sedi: any[]) {
-    this.cloudState.sedi = sedi;
-    this.scheduleShardWrite('config', { sedi });
-    this.publishRaspberryBoardNow({ sedi });
+    const ensuredSedi = Array.isArray(sedi) ? sedi.map((s: any) => ensureSedeRaspberryConfig(s)) : [];
+    this.cloudState.sedi = ensuredSedi;
+    this.scheduleShardWrite('config', { sedi: ensuredSedi });
+    this.publishRaspberryBoardNow({ sedi: ensuredSedi });
+    this.syncRaspberryDevicesSafe(ensuredSedi);
     if (!this.isServerlessStaticHost()) {
       try {
         const baseUrl = this.getApiBaseUrl();
         fetch(`${baseUrl}/api/sedi`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sedi }),
+          body: JSON.stringify({ sedi: ensuredSedi }),
           cache: 'no-store',
         }).catch(() => {});
       } catch {}
@@ -10987,25 +11334,55 @@ class RealtimeService {
   }
 
   public syncTimbrature(timbrature: any[], messaggio?: string) {
+    const prevList: any[] = Array.isArray(this.cloudState.timbrature) ? this.cloudState.timbrature : [];
+    const prevById = new Map<string, string>();
+    for (const item of prevList) {
+      if (item && item.id) {
+        try {
+          prevById.set(String(item.id), JSON.stringify(item));
+        } catch {}
+      }
+    }
+
+    const changedRecords: any[] = [];
+    if (Array.isArray(timbrature)) {
+      for (const rec of timbrature) {
+        if (!rec || !rec.id) continue;
+        try {
+          const prevJson = prevById.get(String(rec.id));
+          if (!prevJson || prevJson !== JSON.stringify(rec)) {
+            changedRecords.push(rec);
+          }
+        } catch {
+          changedRecords.push(rec);
+        }
+      }
+    }
+
     this.cloudState.timbrature = timbrature;
     if (!this.firebaseSession.isAuthorized && Array.isArray(timbrature) && timbrature.length > 0) {
       const vol = this.getActivePinVolunteerIdentity();
       if (vol) {
         const volNomeLower = vol.nome.toLowerCase();
-        const latestRec =
-          timbrature.find(
-            (t: any) =>
-              t &&
-              ((t.volontarioId && String(t.volontarioId) === vol.id) ||
-                (t.volontarioNome && String(t.volontarioNome).trim().toLowerCase() === volNomeLower))
-          ) || timbrature[0];
-        if (latestRec && latestRec.id) {
+        const recordsToPush =
+          changedRecords.length > 0
+            ? changedRecords.slice(0, 10)
+            : [
+                timbrature.find(
+                  (t: any) =>
+                    t &&
+                    ((t.volontarioId && String(t.volontarioId) === vol.id) ||
+                      (t.volontarioNome && String(t.volontarioNome).trim().toLowerCase() === volNomeLower))
+                ) || timbrature[0],
+              ].filter((r) => r && r.id);
+
+        for (const recToPush of recordsToPush) {
           this.submitVolunteerOp('timbratura', {
-            record: latestRec,
+            record: recToPush,
             messaggio: messaggio || '',
           }).catch(() => {});
           if (this.pinSyncAccessLevel !== 'operator') {
-            void this.sendPinSyncVolunteerAppend('timbratura', latestRec);
+            void this.sendPinSyncVolunteerAppend('timbratura', recToPush);
           }
         }
       }
@@ -11830,6 +12207,18 @@ class RealtimeService {
       syncServicePhoneRegistryFirestore(clean, deletedIds).catch(() => {});
     }
     this.send('UPDATE_TELEFONI_SERVIZIO', { telefoni: clean, deletedIds, updatedAt: ts });
+  }
+
+  public syncLinkRisorse(linkRisorse: LinkRisorsaEsterna[], updatedAt?: number) {
+    const ts = typeof updatedAt === 'number' && updatedAt > 0 ? updatedAt : Date.now();
+    const clean = normalizzaListaLinkRisorse(linkRisorse).slice(0, 160);
+    this.cloudState.linkRisorse = clean;
+    this.cloudState.linkRisorseUpdatedAt = ts;
+    salvaLinkRisorse(clean, ts, { dispatchEvent: true });
+    this.send('UPDATE_LINK_RISORSE', { linkRisorse: clean, updatedAt: ts });
+    if (this.firebaseSession.isAuthorized) {
+      this.publishRaspberryBoardNow(undefined, true).catch(() => {});
+    }
   }
 
   public syncServicePhoneMissionCopy(

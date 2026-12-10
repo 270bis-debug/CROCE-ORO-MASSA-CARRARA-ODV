@@ -1177,7 +1177,8 @@ export async function handleServerlessEmailRoute(
     const dettaglio = String(body?.dettaglio || 'Nessun dettaglio specificato').slice(0, 2000);
     const elementoNome = String(body?.elementoNome || '').slice(0, 200);
     const dataOra = String(body?.dataOra || nowInfo.dateTimeFormatted).slice(0, 60);
-    const destinatari = ['presidenza@croceoro.org'];
+    const extraDestinatari = normalizeEmailList(body?.destinatariEmails, 10);
+    const destinatari = Array.from(new Set(['presidenza@croceoro.org', ...extraDestinatari]));
 
     const subject = `[NOTIFICA GESTIONALE] ${azione} in "${macroCategoria}" — ${operatoreNome}`;
     const bodyHtml = `

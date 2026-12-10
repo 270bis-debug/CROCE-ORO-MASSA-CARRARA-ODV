@@ -30,6 +30,11 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { buildEmailResetHash, buildPinResetHash } from '../utils/hashReset';
+import {
+  calcolaHashCodiceRaspberry,
+  calcolaHashTokenNfc,
+  getCodiceNfcPersonaleVolontario,
+} from '../utils/raspberryNfc';
 import { sortComunicazioniBacheca } from '../utils/bachecaSort';
 import {
   TelefonoServizioProfile,
@@ -1871,6 +1876,8 @@ export interface PublicVolunteerRosterEntry {
   tentativiErrati?: number;
   sbloccoUpdatedAt?: number;
   richiedeResetPassword?: boolean;
+  nfcBadgeHash?: string;
+  nfcPersonalCodeHash?: string;
 }
 
 export interface PublicVolunteerRosterDoc {
@@ -1944,6 +1951,21 @@ export function buildPublicVolunteerRosterEntries(volontari: any[]): PublicVolun
     }
     if (typeof v.matricola === 'string' && v.matricola.trim()) {
       entry.matricola = v.matricola.trim().slice(0, 40);
+    }
+    if (typeof v.codiceNfcBadge === 'string' && v.codiceNfcBadge.trim()) {
+      const badgeHash = calcolaHashTokenNfc(v.codiceNfcBadge);
+      if (badgeHash) entry.nfcBadgeHash = badgeHash;
+    } else if (typeof v.nfcBadgeHash === 'string' && SHA256_HEX_REGEX.test(v.nfcBadgeHash)) {
+      entry.nfcBadgeHash = v.nfcBadgeHash;
+    }
+    const personalCode = getCodiceNfcPersonaleVolontario({
+      id,
+      matricola: entry.matricola,
+      codiceNfcBadge: typeof v.codiceNfcBadge === 'string' ? v.codiceNfcBadge : undefined,
+    });
+    const personalHash = calcolaHashTokenNfc(personalCode);
+    if (personalHash) {
+      entry.nfcPersonalCodeHash = personalHash;
     }
     if (typeof v.caricaConsiglioDirettivo === 'string' && v.caricaConsiglioDirettivo.trim()) {
       entry.caricaConsiglioDirettivo = v.caricaConsiglioDirettivo.trim().slice(0, 80);
@@ -2489,13 +2511,30 @@ export function buildPublicBoardSedi(sedi: any[]): any[] {
     const id = typeof s.id === 'string' ? s.id.trim().slice(0, 128) : '';
     const nome = typeof s.nome === 'string' ? s.nome.trim().slice(0, 160) : '';
     if (!id || !nome) continue;
+    const rpiHash =
+      typeof s.raspberryCodiceHash === 'string' && SHA256_HEX_REGEX.test(s.raspberryCodiceHash.trim())
+        ? s.raspberryCodiceHash.trim().toLowerCase()
+        : typeof s.raspberryCodiceSede === 'string' && s.raspberryCodiceSede.trim().length >= 8
+        ? calcolaHashCodiceRaspberry(s.raspberryCodiceSede)
+        : '';
+    const lat = Number(s.coordinate?.lat);
+    const lng = Number(s.coordinate?.lng);
     out.push({
       id,
       nome,
+      ...(typeof s.codice === 'string' && s.codice.trim() ? { codice: s.codice.trim().slice(0, 40) } : {}),
       ...(typeof s.codiceSede === 'string' && s.codiceSede.trim() ? { codiceSede: s.codiceSede.trim().slice(0, 32) } : {}),
       ...(typeof s.tipologia === 'string' && s.tipologia.trim() ? { tipologia: s.tipologia.trim().slice(0, 64) } : {}),
       ...(typeof s.comune === 'string' && s.comune.trim() ? { comune: s.comune.trim().slice(0, 80) } : {}),
       ...(typeof s.provincia === 'string' && s.provincia.trim() ? { provincia: s.provincia.trim().slice(0, 16) } : {}),
+      ...(Number.isFinite(lat) && Number.isFinite(lng) ? { coordinate: { lat, lng } } : {}),
+      ...(rpiHash ? { raspberryCodiceHash: rpiHash } : {}),
+      raspberryNfcAttivo: s.raspberryNfcAttivo !== false,
+      ...(s.raspberryNfcModalitaLettore === 'hid_usb' ||
+      s.raspberryNfcModalitaLettore === 'pcsc_usb' ||
+      s.raspberryNfcModalitaLettore === 'entrambi'
+        ? { raspberryNfcModalitaLettore: s.raspberryNfcModalitaLettore }
+        : {}),
       ...(Array.isArray(s.mezziAssegnati)
         ? {
             mezziAssegnati: s.mezziAssegnati
@@ -2848,7 +2887,10 @@ export function buildPublicRaspberryTimbrature(timbrature: any[]): any[] {
   for (const t of timbrature) {
     if (!t || typeof t !== 'object') continue;
     const hasExit = typeof t.orarioUscita === 'string' && t.orarioUscita.trim().length > 0;
-    const isAutoClosed = t.autoChiusuraNfc24h === true;
+    const isAutoClosed =
+      t.autoChiusuraNfc24h === true ||
+      t.autoChiusuraUscita12h === true ||
+      t.nonIdoneaConteggioOre === true;
     const isNfc =
       t.metodoTimbratura === 'nfc' ||
       String(t.note || '').toLowerCase().includes('[nfc]') ||
@@ -2968,7 +3010,8 @@ export function syncPublicRaspberryBoardFirestore(
   let cleanTimbrature = buildPublicRaspberryTimbrature(Array.isArray(timbrature) ? timbrature : []);
   const cleanConfig = config && typeof config === 'object' ? sanitizeForFirestore(config) : {};
 
-  if (cleanSedi.length === 0 && cleanBacheca.length === 0 && cleanTimbrature.length === 0) {
+  const hasLinkPubblici = Array.isArray((cleanConfig as any)?.linkPubblici) && (cleanConfig as any).linkPubblici.length > 0;
+  if (cleanSedi.length === 0 && cleanBacheca.length === 0 && cleanTimbrature.length === 0 && !hasLinkPubblici) {
     return Promise.resolve(false);
   }
 
@@ -4933,6 +4976,276 @@ export function listenAllServicePhonesFirestore(
     }
   );
 }
+
+// ============================================================================
+// PER-SEDE RASPBERRY PI RECOGNITION INDEX & NFC CHECK-IN QUEUE
+// 1. raspberry_devices/{sedeId}: Zero-PII SHA-256 index managed by operators
+// 2. raspberry_nfc_checkins/{checkinId}: Write-only NFC queue verified by hash
+// ============================================================================
+
+const RASPBERRY_DEVICE_SCOPE = 'croce_oro_rpi_device' as const;
+const RASPBERRY_NFC_SCOPE = 'croce_oro_rpi_nfc' as const;
+
+export interface RaspberryNfcCheckinRecord {
+  checkinId: string;
+  scope: typeof RASPBERRY_NFC_SCOPE;
+  sedeId: string;
+  sedeNome: string;
+  volontarioId: string;
+  volontarioNome: string;
+  qualifica: string;
+  tipo: 'entrata' | 'uscita';
+  data: string;
+  orario: string;
+  nfcTagMasked: string;
+  verifyingCodeHash: string;
+  status: 'pending' | 'applied';
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+const syncedRaspberryDevicesSigMap = new Map<string, string>();
+
+export async function syncRaspberryDevicesFirestore(sedi: any[]): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !Array.isArray(sedi) || sedi.length === 0) return;
+
+  for (const s of sedi) {
+    if (!s || typeof s !== 'object') continue;
+    const sedeId = String(s.id || '').trim();
+    const sedeNome = String(s.nome || '').trim().slice(0, 160);
+    if (!VALID_DOC_ID_REGEX.test(sedeId) || !sedeNome) continue;
+
+    const codeHash =
+      typeof s.raspberryCodiceHash === 'string' && SHA256_HEX_REGEX.test(s.raspberryCodiceHash.trim())
+        ? s.raspberryCodiceHash.trim().toLowerCase()
+        : typeof s.raspberryCodiceSede === 'string' && s.raspberryCodiceSede.trim().length >= 8
+        ? calcolaHashCodiceRaspberry(s.raspberryCodiceSede)
+        : '';
+    if (!SHA256_HEX_REGEX.test(codeHash)) continue;
+
+    const nfcAttivo = s.raspberryNfcAttivo !== false;
+    const lat = Number.isFinite(Number(s.coordinate?.lat)) ? Number(s.coordinate.lat) : 44.017;
+    const lng = Number.isFinite(Number(s.coordinate?.lng)) ? Number(s.coordinate.lng) : 10.15121;
+    const sig = `${sedeNome}|${codeHash}|${nfcAttivo ? 1 : 0}|${lat.toFixed(5)}|${lng.toFixed(5)}`;
+    if (syncedRaspberryDevicesSigMap.get(sedeId) === sig) continue;
+
+    try {
+      const ref = doc(db, 'raspberry_devices', sedeId);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          sedeId,
+          scope: RASPBERRY_DEVICE_SCOPE,
+          sedeNome,
+          codeHash,
+          nfcAttivo,
+          lat,
+          lng,
+          updatedByUid: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          sedeNome,
+          codeHash,
+          nfcAttivo,
+          lat,
+          lng,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      syncedRaspberryDevicesSigMap.set(sedeId, sig);
+    } catch {
+      // Non blocca il sync principale se un dispositivo Raspberry fallisce temporaneamente
+    }
+  }
+}
+
+async function submitRaspberryNfcCheckinViaRest(docFields: {
+  checkinId: string;
+  sedeId: string;
+  sedeNome: string;
+  volontarioId: string;
+  volontarioNome: string;
+  qualifica: string;
+  tipo: 'entrata' | 'uscita';
+  data: string;
+  orario: string;
+  nfcTagMasked: string;
+  verifyingCodeHash: string;
+}): Promise<boolean> {
+  if (typeof fetch !== 'function') return false;
+  const projectId = String(firebaseConfig.projectId || '').trim();
+  const dbId = String(firebaseConfig.firestoreDatabaseId || '(default)').trim();
+  const apiKey = String(firebaseConfig.apiKey || '').trim();
+  if (!projectId || !apiKey) return false;
+
+  const baseFs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents`;
+  const docName = `projects/${projectId}/databases/${dbId}/documents/raspberry_nfc_checkins/${docFields.checkinId}`;
+  const commitBody = {
+    writes: [
+      {
+        update: {
+          name: docName,
+          fields: {
+            checkinId: { stringValue: docFields.checkinId },
+            scope: { stringValue: RASPBERRY_NFC_SCOPE },
+            sedeId: { stringValue: docFields.sedeId },
+            sedeNome: { stringValue: docFields.sedeNome },
+            volontarioId: { stringValue: docFields.volontarioId },
+            volontarioNome: { stringValue: docFields.volontarioNome },
+            qualifica: { stringValue: docFields.qualifica },
+            tipo: { stringValue: docFields.tipo },
+            data: { stringValue: docFields.data },
+            orario: { stringValue: docFields.orario },
+            nfcTagMasked: { stringValue: docFields.nfcTagMasked },
+            verifyingCodeHash: { stringValue: docFields.verifyingCodeHash },
+            status: { stringValue: 'pending' },
+          },
+        },
+        updateTransforms: [
+          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+        currentDocument: { exists: false },
+      },
+    ],
+  };
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => controller?.abort(), 9000);
+  try {
+    const res = await fetch(`${baseFs}:commit?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(commitBody),
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function submitRaspberryNfcCheckinFirestore(input: {
+  checkinId?: string;
+  sedeId: string;
+  sedeNome: string;
+  volontarioId: string;
+  volontarioNome: string;
+  qualifica: string;
+  tipo: 'entrata' | 'uscita';
+  data: string;
+  orario: string;
+  nfcTagMasked: string;
+  raspberryCodiceSede: string;
+}): Promise<{ ok: boolean; checkinId?: string; code?: string }> {
+  const sedeId = String(input.sedeId || '').trim();
+  const volId = String(input.volontarioId || '').trim();
+  const verifyingCodeHash = calcolaHashCodiceRaspberry(input.raspberryCodiceSede);
+  if (!VALID_DOC_ID_REGEX.test(sedeId) || !VALID_DOC_ID_REGEX.test(volId)) {
+    return { ok: false, code: 'invalid-ids' };
+  }
+  if (!SHA256_HEX_REGEX.test(verifyingCodeHash)) {
+    return { ok: false, code: 'invalid-raspberry-code' };
+  }
+
+  const rawCustomId = String(input.checkinId || '').trim();
+  const checkinId =
+    rawCustomId && /^rnfc-[a-zA-Z0-9_-]{4,120}$/.test(rawCustomId)
+      ? rawCustomId
+      : `rnfc-${Date.now()}-${Math.floor(Math.random() * 1000000)}`.slice(0, 128);
+  const cleanFields = {
+    checkinId,
+    sedeId,
+    sedeNome: String(input.sedeNome || 'Sede Associativa').trim().slice(0, 160) || 'Sede Associativa',
+    volontarioId: volId,
+    volontarioNome: String(input.volontarioNome || 'Volontario').trim().slice(0, 120) || 'Volontario',
+    qualifica: String(input.qualifica || 'Volontario').trim().slice(0, 80) || 'Volontario',
+    tipo: input.tipo === 'uscita' ? ('uscita' as const) : ('entrata' as const),
+    data: String(input.data || '').trim().slice(0, 10),
+    orario: String(input.orario || '').trim().slice(0, 16),
+    nfcTagMasked: String(input.nfcTagMasked || 'NFC').trim().slice(0, 64),
+    verifyingCodeHash,
+  };
+
+  const restOk = await submitRaspberryNfcCheckinViaRest(cleanFields);
+  if (restOk) {
+    return { ok: true, checkinId };
+  }
+
+  try {
+    await withTimeoutPromise(
+      setDoc(doc(db, 'raspberry_nfc_checkins', checkinId), {
+        ...cleanFields,
+        scope: RASPBERRY_NFC_SCOPE,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+      8000,
+      'timeout'
+    );
+    return { ok: true, checkinId };
+  } catch {
+    return { ok: false, code: 'permission-denied' };
+  }
+}
+
+export function listenPendingRaspberryNfcCheckinsFirestore(
+  onItems: (items: RaspberryNfcCheckinRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'raspberry_nfc_checkins'),
+    where('scope', '==', RASPBERRY_NFC_SCOPE)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: RaspberryNfcCheckinRecord[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as RaspberryNfcCheckinRecord;
+        if (d && d.status === 'pending' && typeof d.checkinId === 'string' && typeof d.sedeId === 'string') {
+          items.push(d);
+        }
+      });
+      items.sort((a, b) => {
+        const msA = typeof a.createdAt?.toMillis === 'function' ? a.createdAt.toMillis() : 0;
+        const msB = typeof b.createdAt?.toMillis === 'function' ? b.createdAt.toMillis() : 0;
+        return msA - msB;
+      });
+      onItems(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'raspberry_nfc_checkins');
+      } catch (wrapped: any) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function markRaspberryNfcCheckinAppliedFirestore(checkinId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const cleanId = String(checkinId || '').trim();
+  if (!/^rnfc-[a-zA-Z0-9_\-]+$/.test(cleanId)) return;
+  try {
+    await updateDoc(doc(db, 'raspberry_nfc_checkins', cleanId), {
+      status: 'applied',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {}
+}
+
 
 
 

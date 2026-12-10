@@ -1,7 +1,12 @@
 import { TimbraturaVolontario } from '../types/adminTypes';
 import { Volontario } from '../components/DatabaseVolontariModal';
 import { addDaysISODate, formatDateItaly, formatISODateItaly, formatTimeItaly, parseItalianDateTimeMs } from './italianTime';
-import { isTimbraturaConUscitaValida, isTimbraturaNfc, isTimbraturaNfcScaduta24h } from './raspberryDisplayConfig';
+import {
+  isTimbraturaAutoChiusa12hNonIdonea,
+  isTimbraturaConUscitaValida,
+  isTimbraturaNfc,
+  isTimbraturaNfcScaduta24h,
+} from './raspberryDisplayConfig';
 
 export type ModalitaPeriodoTimbrature = 'tutto' | 'giornaliero' | 'settimanale' | 'personalizzato';
 
@@ -156,6 +161,9 @@ export function formatDurataTimbratura(t: TimbraturaVolontario): string {
   if (isTimbraturaNfcScaduta24h(t)) {
     return '—';
   }
+  if (isTimbraturaAutoChiusa12hNonIdonea(t)) {
+    return 'Non idonea';
+  }
   if (t.orarioIngresso && t.orarioUscita) {
     const calc = calcolaDurataTimbratura(t.orarioIngresso, t.orarioUscita, t.data, t.dataUscita);
     if (calc.durataTesto !== '—') return calc.durataTesto;
@@ -205,8 +213,8 @@ function calcolaRiepilogoPerVolontario(
 ): RigaRiepilogoVolontario[] {
   const map = new Map<string, RigaRiepilogoVolontario>();
   for (const t of timbrature) {
-    // Le chiusure automatiche NFC >24h non hanno alcuna validità ai fini dei conteggi presenze
-    if (isTimbraturaNfcScaduta24h(t)) continue;
+    // Le chiusure automatiche NFC >24h e auto-uscite +12h non idonee non entrano nel conteggio ore regolari
+    if (isTimbraturaNfcScaduta24h(t) || isTimbraturaAutoChiusa12hNonIdonea(t)) continue;
     const vol = trovaVolontarioRecord(t, volontari);
     const key = vol?.id || t.volontarioId || t.volontarioNome.trim().toLowerCase();
     const nominativo = vol ? `${vol.nome} ${vol.cognome}`.trim() : t.volontarioNome;
@@ -293,7 +301,9 @@ function pulisciNotePerExport(note?: string): string {
  */
 export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams): string {
   const { timbrature, volontari, etichettaVolontario, etichettaPeriodo, filtroSede, filtroTesto } = params;
-  const timbratureValidePerConteggio = timbrature.filter((t) => !isTimbraturaNfcScaduta24h(t));
+  const timbratureValidePerConteggio = timbrature.filter(
+    (t) => !isTimbraturaNfcScaduta24h(t) && !isTimbraturaAutoChiusa12hNonIdonea(t)
+  );
   const totaleOre =
     Math.round(
       timbratureValidePerConteggio.reduce(
@@ -341,9 +351,12 @@ export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams)
   const dataRows = timbrature.map((t, idx) => {
     const vol = trovaVolontarioRecord(t, volontari);
     const scadutaNfc = isTimbraturaNfcScaduta24h(t);
+    const auto12hNonIdonea = isTimbraturaAutoChiusa12hNonIdonea(t);
     const hasUscitaValida = isTimbraturaConUscitaValida(t);
     const stato = scadutaNfc
       ? 'Solo Entrata NFC (senza uscita)'
+      : auto12hNonIdonea
+      ? 'Uscita Automatica (+12h) - Non idonea'
       : !hasUscitaValida
       ? isTimbraturaNfc(t)
         ? 'Turno in Corso (NFC)'
@@ -355,6 +368,8 @@ export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams)
     const uscitaVal = scadutaNfc ? '' : t.orarioUscita || 'In Turno';
     const oreVal = scadutaNfc
       ? ''
+      : auto12hNonIdonea
+      ? '0,00'
       : hasUscitaValida && typeof t.oreTotali === 'number'
       ? t.oreTotali.toFixed(2).replace('.', ',')
       : '0,00';
@@ -451,7 +466,9 @@ export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams)
  */
 export function esportaReportTimbratureExcel(params: ExportReportTimbratureParams): string {
   const { timbrature, volontari, etichettaVolontario, etichettaPeriodo, filtroSede, filtroTesto } = params;
-  const timbratureValidePerConteggio = timbrature.filter((t) => !isTimbraturaNfcScaduta24h(t));
+  const timbratureValidePerConteggio = timbrature.filter(
+    (t) => !isTimbraturaNfcScaduta24h(t) && !isTimbraturaAutoChiusa12hNonIdonea(t)
+  );
   const totaleOre =
     Math.round(
       timbratureValidePerConteggio.reduce(
@@ -465,9 +482,12 @@ export function esportaReportTimbratureExcel(params: ExportReportTimbratureParam
     .map((t, idx) => {
       const vol = trovaVolontarioRecord(t, volontari);
       const scadutaNfc = isTimbraturaNfcScaduta24h(t);
+      const auto12hNonIdonea = isTimbraturaAutoChiusa12hNonIdonea(t);
       const hasUscitaValida = isTimbraturaConUscitaValida(t);
       const stato = scadutaNfc
         ? 'Solo Entrata NFC (senza uscita)'
+        : auto12hNonIdonea
+        ? 'Uscita Automatica (+12h) - Non idonea'
         : !hasUscitaValida
         ? isTimbraturaNfc(t)
           ? 'In Corso (NFC)'
@@ -477,6 +497,8 @@ export function esportaReportTimbratureExcel(params: ExportReportTimbratureParam
         : 'Originale GPS/App';
       const oreVal = scadutaNfc
         ? ''
+        : auto12hNonIdonea
+        ? '0,00'
         : hasUscitaValida && typeof t.oreTotali === 'number'
         ? t.oreTotali.toFixed(2).replace('.', ',')
         : '0,00';
