@@ -19,6 +19,7 @@ import { comprimiFotoOperativa } from '../utils/fotoCompressione';
 import {
   analizzaAnomaliaRifornimento,
   getRifornimentiMezzi,
+  hasPrimoPienoCompletoConfermato,
   salvaRifornimentiMezzi,
 } from '../utils/rifornimentiStore';
 import { realtime } from '../services/realtime';
@@ -38,6 +39,7 @@ interface ModalRifornimentoRapidoTurnoProps {
   volontarioId?: string;
   volontarioNome: string;
   sezioneNome?: string;
+  isOperatoreCentrale?: boolean;
   onAggiornaKmMezzo?: (mezzoSigla: string, nuovoKm: number) => void;
   onRifornimentoRegistrato?: (rifornimento: RifornimentoCarburante) => void;
   onNotificaRadio?: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
@@ -51,6 +53,7 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
   volontarioId,
   volontarioNome,
   sezioneNome,
+  isOperatoreCentrale = false,
   onAggiornaKmMezzo,
   onRifornimentoRegistrato,
   onNotificaRadio,
@@ -85,11 +88,12 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
   );
   const [distributore, setDistributore] = useState('');
   const [note, setNote] = useState('');
+  const [pienoCompletoScelta, setPienoCompletoScelta] = useState<'si' | 'no' | null>(null);
   const [fotoScontrino, setFotoScontrino] = useState<string | undefined>(undefined);
   const [caricamentoFoto, setCaricamentoFoto] = useState(false);
   const [cameraAperta, setCameraAperta] = useState(false);
   const [errore, setErrore] = useState<string | null>(null);
-  const [esitoSuccesso, setEsitoSuccesso] = useState<{ msg: string; anomalia?: string } | null>(null);
+  const [esitoSuccesso, setEsitoSuccesso] = useState<{ msg: string; anomalia?: string; attesaCentrale?: boolean } | null>(null);
   const galleriaInputRef = useRef<HTMLInputElement | null>(null);
 
   const metodoSelezionatoObj = useMemo(
@@ -131,6 +135,7 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     setMetodoPagamento(getMetodoPagamentoPredefinitoPerVolontario(siglaIniziale, tuttiMetodiPagamento));
     setDistributore('');
     setNote('');
+    setPienoCompletoScelta(null);
     setFotoScontrino(undefined);
     setCameraAperta(false);
     setErrore(null);
@@ -141,6 +146,11 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     () => mezziFlotta.find((m) => m.sigla === mezzoSigla),
     [mezziFlotta, mezzoSigla]
   );
+
+  const richiedeDichiarazionePrimoPieno = useMemo(() => {
+    if (!aperta || !mezzoSigla || tipoCarburante === 'AdBlue') return false;
+    return !hasPrimoPienoCompletoConfermato(getRifornimentiMezzi(), mezzoSigla);
+  }, [aperta, mezzoSigla, tipoCarburante]);
 
   const prezzoAlLitro = useMemo(() => {
     const l = parseFloat(litri.replace(',', '.'));
@@ -195,7 +205,37 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     }
 
     const storico = getRifornimentiMezzi();
+    const isPrimoRifMezzo =
+      tipoCarburante !== 'AdBlue' && !hasPrimoPienoCompletoConfermato(storico, mezzoSigla);
+
+    if (isPrimoRifMezzo && isOperatoreCentrale && pienoCompletoScelta === null) {
+      setErrore('Come Operatore di Centrale, dichiara se questo primo rifornimento del mezzo è un pieno completo oppure parziale.');
+      return;
+    }
+
     const now = Date.now();
+    const dataOraIt = new Date(now).toLocaleString('it-IT', {
+      timeZone: 'Europe/Rome',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const campiDichiarazione: Partial<RifornimentoCarburante> = {};
+    if (isPrimoRifMezzo) {
+      if (isOperatoreCentrale) {
+        campiDichiarazione.pienoCompleto = pienoCompletoScelta === 'si';
+        campiDichiarazione.inAttesaDichiarazionePienoCentrale = false;
+        campiDichiarazione.dichiarazionePienoOperatore = volontarioNome;
+        campiDichiarazione.dichiarazionePienoDataOra = dataOraIt;
+        campiDichiarazione.dichiarazionePienoAt = now;
+      } else {
+        campiDichiarazione.inAttesaDichiarazionePienoCentrale = true;
+      }
+    }
+
     const bozza: RifornimentoCarburante = {
       id: `rif-${now}`,
       mezzoSigla,
@@ -215,9 +255,10 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
       creatoDaTurno: true,
       updatedAt: now,
       note: note.trim() || undefined,
+      ...campiDichiarazione,
     };
 
-    const controllo = analizzaAnomaliaRifornimento(bozza, storico);
+    const controllo = analizzaAnomaliaRifornimento(bozza, storico, mezzoCorrente?.capacitaSerbatoio);
     const nuovo: RifornimentoCarburante = {
       ...bozza,
       consumoAnomalo: controllo.anomalo,
@@ -232,7 +273,12 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
       onAggiornaKmMezzo?.(mezzoSigla, kmNum);
     }
 
-    if (controllo.anomalo) {
+    if (nuovo.inAttesaDichiarazionePienoCentrale) {
+      onNotificaRadio?.(
+        `⛽ 1° RIFORNIMENTO ${mezzoSigla} (${volontarioNome}): ${nuovo.litri} L • € ${nuovo.costoTotale.toFixed(2)} • Km ${kmNum}. Richiesta dichiarazione "Pieno Completo" all'Operatore di Centrale.`,
+        'centrale'
+      );
+    } else if (controllo.anomalo) {
       onNotificaRadio?.(
         `⚠️ ANOMALIA RIFORNIMENTO ${mezzoSigla} (${volontarioNome}): ${nuovo.litri} L • € ${nuovo.costoTotale.toFixed(2)} • ${controllo.nota}`,
         'allarme'
@@ -247,6 +293,7 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
     setEsitoSuccesso({
       msg: `Rifornimento registrato su ${mezzoSigla} (${nuovo.litri} L • € ${nuovo.costoTotale.toFixed(2)}). Collegato automaticamente a Consumi Mezzi e Contabilità.`,
       anomalia: controllo.anomalo ? controllo.nota : undefined,
+      attesaCentrale: Boolean(nuovo.inAttesaDichiarazionePienoCentrale),
     });
   };
 
@@ -288,6 +335,15 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
               </div>
               <h4 className="text-base font-black text-white uppercase">Rifornimento Salvato!</h4>
               <p className="text-xs text-slate-200 leading-relaxed">{esitoSuccesso.msg}</p>
+              {esitoSuccesso.attesaCentrale && (
+                <div className="p-3 rounded-xl bg-indigo-950/70 border border-indigo-400/60 text-left text-xs text-indigo-100 flex items-start gap-2">
+                  <Fuel className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block text-amber-300 uppercase text-[10px]">Richiesta inviata alla Centrale Operativa</strong>
+                    <span>Un Operatore di Centrale dichiarerà se si tratta di un pieno completo per avviare l&apos;analisi consumi del mezzo {mezzoSigla}.</span>
+                  </div>
+                </div>
+              )}
               {esitoSuccesso.anomalia && (
                 <div className="p-3 rounded-xl bg-amber-950/70 border border-amber-500/60 text-left text-xs text-amber-200 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -314,6 +370,45 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
                 </div>
               )}
 
+              {richiedeDichiarazionePrimoPieno && (
+                isOperatoreCentrale ? (
+                  <div className="p-3 rounded-2xl bg-amber-500/10 border-2 border-amber-500/60 space-y-2">
+                    <div className="text-[11px] text-amber-200 leading-snug">
+                      <strong className="text-amber-300 uppercase block mb-0.5">Dichiarazione Operatore di Centrale (1° Rifornimento {mezzoSigla})</strong>
+                      Dichiara se questo rifornimento è un pieno completo per avviare l&apos;analisi dei consumi del mezzo:
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPienoCompletoScelta('si')}
+                        className={`px-2.5 py-2 rounded-xl border-2 text-[11px] font-black transition-all cursor-pointer ${
+                          pienoCompletoScelta === 'si'
+                            ? 'bg-emerald-600 border-emerald-300 text-white'
+                            : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-emerald-500/70'
+                        }`}
+                      >
+                        ✓ Sì, Pieno Completo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPienoCompletoScelta('no')}
+                        className={`px-2.5 py-2 rounded-xl border-2 text-[11px] font-black transition-all cursor-pointer ${
+                          pienoCompletoScelta === 'no'
+                            ? 'bg-amber-600 border-amber-300 text-white'
+                            : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-amber-500/70'
+                        }`}
+                      >
+                        ⛽ No, Parziale
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-200 text-[11px] leading-snug">
+                    <strong className="text-amber-300">1° Rifornimento per {mezzoSigla}:</strong> al salvataggio la Centrale Operativa riceverà la richiesta per dichiarare se si tratta di un pieno completo.
+                  </div>
+                )
+              )}
+
               {/* Mezzo e Km */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
@@ -325,6 +420,7 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
                     onChange={(e) => {
                       const s = e.target.value;
                       setMezzoSigla(s);
+                      setPienoCompletoScelta(null);
                       const m = mezziFlotta.find((x) => x.sigla === s);
                       if (m?.chilometraggioAttuale) setChilometraggio(String(m.chilometraggioAttuale));
                       setMetodoPagamento(getMetodoPagamentoPredefinitoPerVolontario(s, tuttiMetodiPagamento));
@@ -359,10 +455,17 @@ export const ModalRifornimentoRapidoTurno: React.FC<ModalRifornimentoRapidoTurno
               {/* Litri & Importo */}
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[10px] font-black uppercase text-slate-400 block mb-1 flex items-center gap-1">
-                    <Droplet className="w-3 h-3 text-sky-400" />
-                    <span>Litri *</span>
-                  </label>
+                  <div className="flex items-center justify-between mb-1 gap-1">
+                    <label className="text-[10px] font-black uppercase text-slate-400 flex items-center gap-1">
+                      <Droplet className="w-3 h-3 text-sky-400" />
+                      <span>Litri *</span>
+                    </label>
+                    {mezzoCorrente?.capacitaSerbatoio && (
+                      <span className="text-[9.5px] font-mono text-sky-400 font-bold">
+                        Max {mezzoCorrente.capacitaSerbatoio} L
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     step="0.01"

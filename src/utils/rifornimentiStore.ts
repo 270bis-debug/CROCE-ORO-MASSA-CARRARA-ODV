@@ -89,15 +89,72 @@ export function aggiungiRifornimentoDaCodaVolontario(
 }
 
 /**
+ * Verifica se un mezzo ha già almeno un rifornimento carburante di autotrazione
+ * confermato come "pieno completo" (baseline valida per avviare l'analisi consumi).
+ */
+export function hasPrimoPienoCompletoConfermato(
+  storico: RifornimentoCarburante[],
+  mezzoSigla: string
+): boolean {
+  const target = String(mezzoSigla || '').trim().toUpperCase();
+  if (!target) return false;
+  return (storico || []).some(
+    (r) =>
+      String(r?.mezzoSigla || '').trim().toUpperCase() === target &&
+      r.tipoCarburante !== 'AdBlue' &&
+      !r.inAttesaDichiarazionePienoCentrale &&
+      r.pienoCompleto !== false
+  );
+}
+
+/**
+ * Registra la dichiarazione dell'Operatore di Centrale su un rifornimento
+ * (Pieno Completo vs Rifornimento Parziale) e salva nello store locale.
+ */
+export function dichiaraPienoCompletoRifornimento(
+  rifornimentoId: string,
+  pienoCompleto: boolean,
+  operatoreNome: string
+): { lista: RifornimentoCarburante[]; updatedAt: number; aggiornato?: RifornimentoCarburante } {
+  const locali = getRifornimentiMezzi();
+  const now = Date.now();
+  const dataOraIt = new Date(now).toLocaleString('it-IT', {
+    timeZone: 'Europe/Rome',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  let aggiornato: RifornimentoCarburante | undefined;
+  const next = locali.map((r) => {
+    if (r.id !== rifornimentoId) return r;
+    aggiornato = {
+      ...r,
+      pienoCompleto,
+      inAttesaDichiarazionePienoCentrale: false,
+      dichiarazionePienoOperatore: operatoreNome || 'Operatore di Centrale',
+      dichiarazionePienoDataOra: dataOraIt,
+      dichiarazionePienoAt: now,
+      updatedAt: now,
+    };
+    return aggiornato;
+  });
+  const saved = salvaRifornimentiMezzi(next, now);
+  return { ...saved, aggiornato };
+}
+
+/**
  * Controllo automatico anomalie di rifornimento/consumo rispetto allo storico del mezzo:
  * - Chilometraggio inferiore all'ultimo rifornimento registrato
- * - Litri eccessivi in un singolo pieno (> 115 L)
+ * - Litri superiori alla capacità massima del serbatoio del mezzo (o > 115 L se non configurata)
  * - Consumo calcolato molto peggiore (> 35% sopra la media storica o > 26 L/100km)
  * - Prezzo al litro anomalo (> 2.50 €/L o < 0.80 €/L)
  */
 export function analizzaAnomaliaRifornimento(
   nuovo: RifornimentoCarburante,
-  storico: RifornimentoCarburante[]
+  storico: RifornimentoCarburante[],
+  capacitaSerbatoio?: number
 ): { anomalo: boolean; nota?: string } {
   const motivi: string[] = [];
   const delMezzo = (storico || [])
@@ -108,7 +165,11 @@ export function analizzaAnomaliaRifornimento(
   if (nuovo.tipoCarburante !== 'AdBlue' && (prezzoL > 2.5 || prezzoL < 0.8)) {
     motivi.push(`Prezzo al litro fuori range (${prezzoL.toFixed(3)} €/L)`);
   }
-  if (nuovo.litri > 115) {
+  if (nuovo.tipoCarburante !== 'AdBlue' && capacitaSerbatoio && capacitaSerbatoio > 0) {
+    if (nuovo.litri > capacitaSerbatoio * 1.05) {
+      motivi.push(`Litri riforniti (${nuovo.litri} L) superiori alla capacità serbatoio (${capacitaSerbatoio} L)`);
+    }
+  } else if (nuovo.litri > 115) {
     motivi.push(`Quantità molto elevata in un unico rifornimento (${nuovo.litri} L)`);
   }
 

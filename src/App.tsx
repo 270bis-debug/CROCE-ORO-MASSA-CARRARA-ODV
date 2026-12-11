@@ -494,7 +494,9 @@ import {
 } from './types/adminTypes';
 import { RifornimentoCarburante } from './types/consumiTypes';
 import {
+  RIFORNIMENTI_UPDATED_EVENT,
   creaVoceCostoGestioneDaRifornimento,
+  dichiaraPienoCompletoRifornimento,
   getRifornimentiMezzi,
   salvaRifornimentiMezzi,
 } from './utils/rifornimentiStore';
@@ -1803,6 +1805,24 @@ export default function App() {
     } catch {}
     realtime.syncManutenzioni(nuove);
   };
+
+  // Registro Rifornimenti live (per richieste dichiarazione "Pieno Completo" in Centrale Operativa)
+  const [rifornimentiMezziLive, setRifornimentiMezziLive] = useState<RifornimentoCarburante[]>(() =>
+    getRifornimentiMezzi()
+  );
+  const [fotoScontrinoCentraleAperta, setFotoScontrinoCentraleAperta] = useState<{ src: string; titolo: string } | null>(null);
+  useEffect(() => {
+    const aggiornaRif = () => setRifornimentiMezziLive(getRifornimentiMezzi());
+    window.addEventListener(RIFORNIMENTI_UPDATED_EVENT, aggiornaRif);
+    return () => window.removeEventListener(RIFORNIMENTI_UPDATED_EVENT, aggiornaRif);
+  }, []);
+  const rifornimentiInAttesaDichiarazionePieno = useMemo(
+    () =>
+      rifornimentiMezziLive.filter(
+        (r) => Boolean(r.inAttesaDichiarazionePienoCentrale) && r.tipoCarburante !== 'AdBlue'
+      ),
+    [rifornimentiMezziLive]
+  );
 
   // 4. Magazzino Mezzi (Dotazioni di bordo & Ricambi/Oli/Tagliandi sincronizzati su server)
   const isDemoDotazioneId = (id?: string) => /^dot-00[1-5]$/.test(String(id || ''));
@@ -21271,6 +21291,7 @@ KM TOTALI: ${kmTot} KM`;
               onAggiornaSedi={handleAggiornaSedi}
               operatoreCorrente={utenteCentrale?.nome ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim() : 'Amministratore'}
               isAdmin={isCentraleAdmin}
+              isOperatoreCentrale={canAccessCentraleOperativa}
               isTesoriere={isTesoriereEffettivo}
               puoModificareRegolaScadenze={puoModificareRegolaScadenze}
               caricaConsiglioDirettivo={caricaDirettivoCorr}
@@ -24419,6 +24440,134 @@ KM TOTALI: ${kmTot} KM`;
                 >
                   ✕
                 </button>
+              </div>
+            )}
+
+            {/* BANNER OPERATORE DI CENTRALE: DICHIARAZIONE PIENO COMPLETO AL 1° RIFORNIMENTO MEZZO */}
+            {canAccessCentraleOperativa && rifornimentiInAttesaDichiarazionePieno.length > 0 && (
+              <div className="mb-4 bg-gradient-to-r from-amber-950/95 via-slate-900 to-indigo-950/95 border-2 border-amber-400/80 p-3.5 sm:p-4 rounded-2xl shadow-2xl shadow-amber-500/15 space-y-3 animate-in fade-in">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 font-black uppercase text-amber-300 text-xs sm:text-sm">
+                    <Fuel className="w-5 h-5 text-amber-400 shrink-0" />
+                    <span>
+                      Dichiarazione Operatore di Centrale — 1° Rifornimento Mezzo ({rifornimentiInAttesaDichiarazionePieno.length})
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-amber-200/90">
+                    Conferma se si tratta di pieno completo per avviare l&apos;analisi consumi del mezzo
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {rifornimentiInAttesaDichiarazionePieno.map((r) => {
+                    const mezzoInfo = mezziFlotta.find((mz) => mz.sigla === r.mezzoSigla);
+                    return (
+                      <div
+                        key={r.id}
+                        className="p-3 rounded-xl bg-slate-950/90 border border-amber-500/40 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-2.5 text-xs"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <span className="font-mono font-black text-amber-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-amber-500/40 shrink-0">
+                            {r.mezzoSigla}
+                          </span>
+                          <div className="space-y-0.5">
+                            <div className="font-bold text-white flex items-center gap-2 flex-wrap">
+                              <span>{r.litri} L ({r.tipoCarburante || 'Diesel'})</span>
+                              <span className="text-amber-300 font-mono">• € {r.costoTotale.toFixed(2)}</span>
+                              <span className="text-slate-400 font-mono">• Km {r.chilometraggio.toLocaleString('it-IT')}</span>
+                              {mezzoInfo?.capacitaSerbatoio && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-700/60 text-[10px] font-mono">
+                                  Serbatoio: {mezzoInfo.capacitaSerbatoio} L
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-300">
+                              {r.data} {r.orario ? `ore ${r.orario}` : ''} • Caricato da <strong>{r.volontarioNome || 'Volontario'}</strong>
+                              {r.distributore ? <> • {r.distributore}</> : null}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap self-end lg:self-center">
+                          {r.fotoScontrinoBase64 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFotoScontrinoCentraleAperta({
+                                  src: r.fotoScontrinoBase64!,
+                                  titolo: `Scontrino ${r.mezzoSigla} — ${r.data} (€ ${r.costoTotale.toFixed(2)})`,
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Camera className="w-3.5 h-3.5" />
+                              <span>Scontrino</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = dichiaraPienoCompletoRifornimento(r.id, true, operatoreAuditNome);
+                              setRifornimentiMezziLive(res.lista);
+                              realtime.syncRifornimentiMezzi(res.lista, res.updatedAt);
+                              aggiungiNotifica(
+                                `⛽ DICHIARAZIONE CENTRALE (${operatoreAuditNome}): 1° rifornimento ${r.mezzoSigla} (${r.litri} L) dichiarato PIENO COMPLETO — analisi consumi avviata.`,
+                                'centrale'
+                              );
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] uppercase inline-flex items-center gap-1.5 shadow cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Sì, Pieno Completo</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = dichiaraPienoCompletoRifornimento(r.id, false, operatoreAuditNome);
+                              setRifornimentiMezziLive(res.lista);
+                              realtime.syncRifornimentiMezzi(res.lista, res.updatedAt);
+                              aggiungiNotifica(
+                                `⛽ DICHIARAZIONE CENTRALE (${operatoreAuditNome}): 1° rifornimento ${r.mezzoSigla} (${r.litri} L) dichiarato PARZIALE — in attesa del 1° pieno completo.`,
+                                'centrale'
+                              );
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-bold text-[11px] uppercase cursor-pointer"
+                          >
+                            No, Parziale
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {fotoScontrinoCentraleAperta && (
+              <div
+                className="fixed inset-0 z-[140] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"
+                onClick={() => setFotoScontrinoCentraleAperta(null)}
+              >
+                <div
+                  className="bg-slate-900 border border-amber-500/50 rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-white uppercase">{fotoScontrinoCentraleAperta.titolo}</span>
+                    <button
+                      type="button"
+                      onClick={() => setFotoScontrinoCentraleAperta(null)}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <img
+                    src={fotoScontrinoCentraleAperta.src}
+                    alt="Foto scontrino rifornimento"
+                    className="w-full max-h-[70vh] object-contain rounded-xl bg-slate-950 border border-slate-800"
+                  />
+                </div>
               </div>
             )}
 
@@ -32140,6 +32289,7 @@ KM TOTALI: ${kmTot} KM`;
             volontarioId={sessioneTurnoEffettiva.volontarioId || utenteCentraleLive?.id}
             volontarioNome={sessioneTurnoEffettiva.volontarioNome || operatoreAuditNome}
             sezioneNome={volontarioLoggatoCorrente?.sezioneAppartenenzaNome || sediAssociative[0]?.nome}
+            isOperatoreCentrale={canAccessCentraleOperativa}
             onAggiornaKmMezzo={(sigla, nuovoKm) => {
               const target = mezziFlotta.find((m) => m.sigla === sigla);
               if (target && nuovoKm > (target.chilometraggioAttuale || 0)) {

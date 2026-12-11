@@ -76,6 +76,7 @@ import {
 import {
   RIFORNIMENTI_UPDATED_EVENT,
   analizzaAnomaliaRifornimento,
+  dichiaraPienoCompletoRifornimento,
   getRifornimentiMezzi,
   salvaRifornimentiMezzi
 } from '../../utils/rifornimentiStore';
@@ -119,6 +120,7 @@ interface SezioneMezziProps {
   onAggiornaSedi?: (sedi: SedeAssociativaCompleta[]) => void;
   operatoreCorrente?: string;
   isAdmin?: boolean;
+  isOperatoreCentrale?: boolean;
   isTesoriere?: boolean;
   puoModificareRegolaScadenze?: boolean;
   caricaConsiglioDirettivo?: string;
@@ -157,6 +159,7 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   onAggiornaSedi,
   operatoreCorrente = 'Amministratore',
   isAdmin = true,
+  isOperatoreCentrale,
   isTesoriere = false,
   puoModificareRegolaScadenze,
   caricaConsiglioDirettivo,
@@ -601,7 +604,8 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   };
 
   const handleAggiungiRifornimento = (nuovo: RifornimentoCarburante) => {
-    const anomalia = analizzaAnomaliaRifornimento(nuovo, rifornimenti);
+    const mezzoTarget = mezzi.find(m => m.sigla === nuovo.mezzoSigla);
+    const anomalia = analizzaAnomaliaRifornimento(nuovo, rifornimenti, mezzoTarget?.capacitaSerbatoio);
     const arricchito: RifornimentoCarburante = {
       ...nuovo,
       consumoAnomalo: anomalia.anomalo || nuovo.consumoAnomalo,
@@ -614,7 +618,6 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
     realtime.syncRifornimentiMezzi(saved.lista, saved.updatedAt);
     onRegistraRifornimentoInContabilita?.(arricchito);
     // Aggiorna anche il chilometraggio del mezzo se superiore
-    const mezzoTarget = mezzi.find(m => m.sigla === nuovo.mezzoSigla);
     if (mezzoTarget && nuovo.chilometraggio > mezzoTarget.chilometraggioAttuale) {
       const mezziAggiornati = mezzi.map(m =>
         m.sigla === nuovo.mezzoSigla ? { ...m, chilometraggioAttuale: nuovo.chilometraggio } : m
@@ -629,6 +632,31 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
     setRifornimenti(saved.lista);
     realtime.syncRifornimentiMezzi(saved.lista, saved.updatedAt);
     onRimuoviRifornimentoDaContabilita?.(id);
+  };
+
+  const handleAggiornaCapacitaSerbatoio = (mezzoSigla: string, capacitaLitri: number | undefined) => {
+    const target = String(mezzoSigla || '').trim().toUpperCase();
+    const aggiornati = mezzi.map((m) =>
+      String(m.sigla || '').trim().toUpperCase() === target
+        ? { ...m, capacitaSerbatoio: capacitaLitri }
+        : m
+    );
+    onAggiornaMezzi(aggiornati);
+  };
+
+  const handleDichiaraPienoCompleto = (rifornimentoId: string, pienoCompleto: boolean) => {
+    const res = dichiaraPienoCompletoRifornimento(rifornimentoId, pienoCompleto, operatoreCorrente);
+    setRifornimenti(res.lista);
+    realtime.syncRifornimentiMezzi(res.lista, res.updatedAt);
+    if (res.aggiornato) {
+      const esito = pienoCompleto
+        ? 'PIENO COMPLETO (analisi consumi avviata)'
+        : 'RIFORNIMENTO PARZIALE (in attesa del primo pieno completo)';
+      onNotificaRadio?.(
+        `⛽ DICHIARAZIONE CENTRALE (${operatoreCorrente}): 1° rifornimento ${res.aggiornato.mezzoSigla} (${res.aggiornato.litri} L) confermato come ${esito}.`,
+        'centrale'
+      );
+    }
   };
 
   const handleSalvaEmailResponsabile = () => {
@@ -3396,6 +3424,9 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
           rifornimenti={rifornimenti}
           onAggiungiRifornimento={handleAggiungiRifornimento}
           onEliminaRifornimento={handleEliminaRifornimento}
+          onAggiornaCapacitaSerbatoio={handleAggiornaCapacitaSerbatoio}
+          onDichiaraPienoCompleto={handleDichiaraPienoCompleto}
+          isOperatoreCentrale={isOperatoreCentrale !== undefined ? isOperatoreCentrale : isAdmin}
           operatoreCorrente={operatoreCorrente}
           onNotificaRadio={onNotificaRadio}
           onApriGestionePagamentiCarburante={

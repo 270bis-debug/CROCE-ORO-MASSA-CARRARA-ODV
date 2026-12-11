@@ -17,6 +17,11 @@ export interface RifornimentoCarburante {
   consumoAnomalo?: boolean;
   consumoAnomaloNota?: string;
   creatoDaTurno?: boolean;
+  pienoCompleto?: boolean; // true = pieno completo confermato, false = rifornimento parziale, undefined = in attesa o legacy
+  inAttesaDichiarazionePienoCentrale?: boolean; // true sul 1° rifornimento finché un operatore di centrale non dichiara se è pieno completo
+  dichiarazionePienoOperatore?: string;
+  dichiarazionePienoDataOra?: string;
+  dichiarazionePienoAt?: number;
   updatedAt?: number;
   note?: string;
 }
@@ -27,8 +32,11 @@ export interface StatisticheConsumoMezzo {
   modello?: string;
   tipo?: string;
   flotta?: 'vet' | 'pc';
-  analisiAttiva: boolean; // true dal 1° pieno carburante del mezzo in poi
+  capacitaSerbatoio?: number; // Capacità massima serbatoio in litri
+  analisiAttiva: boolean; // true dal 1° pieno completo carburante del mezzo in poi
   datiConsumoPronti: boolean; // true quando analisiAttiva e ci sono km reali > 0
+  inAttesaDichiarazionePrimoPieno?: boolean; // true se c'è un 1° rifornimento in attesa di dichiarazione dall'Operatore di Centrale
+  rifornimentoInAttesaDichiarazione?: RifornimentoCarburante;
   primoPienoData?: string;
   primoPienoKm?: number;
   kmTotaliRegistrati: number;

@@ -19,11 +19,15 @@ import {
   X,
   CreditCard,
   Droplet,
-  Camera
+  Camera,
+  Edit2,
+  ShieldCheck,
+  Clock
 } from 'lucide-react';
 import { MezzoFlotta, InterventoManutenzione } from '../../types/adminTypes';
 import { RifornimentoCarburante, StatisticheConsumoMezzo } from '../../types/consumiTypes';
 import { calcolaStatisticheFlottaGlobale } from '../../utils/calcoloConsumiFlotta';
+import { hasPrimoPienoCompletoConfermato } from '../../utils/rifornimentiStore';
 import { formatISODateItaly, formatTimeItaly } from '../../utils/italianTime';
 import {
   useMetodiPagamentoCarburante,
@@ -39,6 +43,9 @@ interface SezioneConsumiMezziProps {
   rifornimenti: RifornimentoCarburante[];
   onAggiungiRifornimento: (nuovo: RifornimentoCarburante) => void;
   onEliminaRifornimento?: (id: string) => void;
+  onAggiornaCapacitaSerbatoio?: (mezzoSigla: string, capacitaLitri: number | undefined) => void;
+  onDichiaraPienoCompleto?: (rifornimentoId: string, pienoCompleto: boolean) => void;
+  isOperatoreCentrale?: boolean;
   operatoreCorrente?: string;
   onNotificaRadio?: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
   onApriGestionePagamentiCarburante?: () => void;
@@ -51,6 +58,9 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
   rifornimenti,
   onAggiungiRifornimento,
   onEliminaRifornimento,
+  onAggiornaCapacitaSerbatoio,
+  onDichiaraPienoCompleto,
+  isOperatoreCentrale = false,
   operatoreCorrente = 'Amministratore',
   onNotificaRadio,
   onApriGestionePagamentiCarburante,
@@ -78,13 +88,29 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
     getMetodoPagamentoCarburantePerMezzo(mezzi[0]?.sigla || 'T4606')
   );
   const [formTipoCarburante, setFormTipoCarburante] = useState<RifornimentoCarburante['tipoCarburante']>('Gasolio / Diesel');
+  const [formPienoCompletoScelta, setFormPienoCompletoScelta] = useState<'si' | 'no' | null>(null);
   const [formNote, setFormNote] = useState('');
   const [erroreForm, setErroreForm] = useState<string | null>(null);
   const [fotoScontrinoAperta, setFotoScontrinoAperta] = useState<{ src: string; titolo: string } | null>(null);
 
+  // Modale Modifica Capacità Massima Serbatoio (accessibile a chiunque acceda a Consumi & Costo KM)
+  const [modaleSerbatoioMezzo, setModaleSerbatoioMezzo] = useState<{
+    sigla: string;
+    targa?: string;
+    modello?: string;
+    valoreAttuale?: number;
+  } | null>(null);
+  const [inputCapacitaSerbatoio, setInputCapacitaSerbatoio] = useState<string>('');
+  const [erroreSerbatoio, setErroreSerbatoio] = useState<string | null>(null);
+
   const metodoAssegnatoAlMezzoCorrente = useMemo(
     () => getMetodoOggettoPerMezzo(formMezzoSigla, tuttiMetodiPagamento),
     [formMezzoSigla, tuttiMetodiPagamento]
+  );
+
+  const mezzoFormCorrente = useMemo(
+    () => mezzi.find((m) => m.sigla === formMezzoSigla),
+    [mezzi, formMezzoSigla]
   );
 
   const prevModalOpenRef = React.useRef(false);
@@ -100,6 +126,7 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
     prevMezzoSiglaRef.current = formMezzoSigla;
     if (justOpened || vehicleChanged) {
       setFormMetodo(getMetodoPagamentoCarburantePerMezzo(formMezzoSigla, tuttiMetodiPagamento));
+      setFormPienoCompletoScelta(null);
     }
   }, [modaleRifornimentoAperta, formMezzoSigla, tuttiMetodiPagamento]);
 
@@ -107,6 +134,15 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
   const { statisticheMezzi, globale } = useMemo(() => {
     return calcolaStatisticheFlottaGlobale(mezzi, rifornimenti, serviziArchivio, manutenzioni);
   }, [mezzi, rifornimenti, serviziArchivio, manutenzioni]);
+
+  // Rifornimenti in attesa di dichiarazione "Pieno Completo" dall'Operatore di Centrale
+  const rifornimentiInAttesaDichiarazione = useMemo(
+    () =>
+      (rifornimenti || []).filter(
+        (r) => Boolean(r.inAttesaDichiarazionePienoCentrale) && r.tipoCarburante !== 'AdBlue'
+      ),
+    [rifornimenti]
+  );
 
   // Filtra e ordina i dati della tabella
   const mezziFiltrati = useMemo(() => {
@@ -133,12 +169,9 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
     });
   }, [statisticheMezzi, ricerca, filtroFlotta, ordinamento]);
 
-  // Verifica se il mezzo selezionato nel form sta registrando il suo 1° pieno carburante
+  // Verifica se il mezzo selezionato nel form non ha ancora un 1° pieno completo confermato
   const isPrimoPienoPerMezzoForm = useMemo(() => {
-    const target = String(formMezzoSigla || '').trim().toUpperCase();
-    return !(rifornimenti || []).some(
-      (r) => String(r.mezzoSigla || '').trim().toUpperCase() === target && r.tipoCarburante !== 'AdBlue'
-    );
+    return !hasPrimoPienoCompletoConfermato(rifornimenti, formMezzoSigla);
   }, [formMezzoSigla, rifornimenti]);
 
   // Prezzo calcolato al litro nel form
@@ -150,6 +183,31 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
     }
     return '—';
   }, [formLitri, formCostoTotale]);
+
+  // Invio Form Capacità Serbatoio
+  const handleSalvaCapacitaSerbatoio = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modaleSerbatoioMezzo || !onAggiornaCapacitaSerbatoio) return;
+    setErroreSerbatoio(null);
+    const trimmed = inputCapacitaSerbatoio.trim().replace(',', '.');
+    if (!trimmed) {
+      onAggiornaCapacitaSerbatoio(modaleSerbatoioMezzo.sigla, undefined);
+      setModaleSerbatoioMezzo(null);
+      return;
+    }
+    const val = parseFloat(trimmed);
+    if (isNaN(val) || val <= 0 || val > 500) {
+      setErroreSerbatoio('Inserisci una capacità valida in litri (es. tra 10 e 500 L).');
+      return;
+    }
+    const arrotondato = Math.round(val * 10) / 10;
+    onAggiornaCapacitaSerbatoio(modaleSerbatoioMezzo.sigla, arrotondato);
+    onNotificaRadio?.(
+      `⛽ CAPACITÀ SERBATOIO AGGIORNATA: Mezzo ${modaleSerbatoioMezzo.sigla} • ${arrotondato} L (${operatoreCorrente})`,
+      'sistema'
+    );
+    setModaleSerbatoioMezzo(null);
+  };
 
   // Invio Form Nuovo Rifornimento
   const handleSalvaRifornimento = (e: React.FormEvent) => {
@@ -173,8 +231,39 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
       return;
     }
 
+    const richiedeDichiarazionePrimoPieno =
+      isPrimoPienoPerMezzoForm && formTipoCarburante !== 'AdBlue';
+
+    if (richiedeDichiarazionePrimoPieno && isOperatoreCentrale && formPienoCompletoScelta === null) {
+      setErroreForm('Dichiarazione obbligatoria Operatore di Centrale: indica se questo primo rifornimento è un pieno completo oppure parziale.');
+      return;
+    }
+
+    const now = Date.now();
+    const dataOraIt = new Date(now).toLocaleString('it-IT', {
+      timeZone: 'Europe/Rome',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const campiDichiarazione: Partial<RifornimentoCarburante> = {};
+    if (richiedeDichiarazionePrimoPieno) {
+      if (isOperatoreCentrale) {
+        campiDichiarazione.pienoCompleto = formPienoCompletoScelta === 'si';
+        campiDichiarazione.inAttesaDichiarazionePienoCentrale = false;
+        campiDichiarazione.dichiarazionePienoOperatore = operatoreCorrente;
+        campiDichiarazione.dichiarazionePienoDataOra = dataOraIt;
+        campiDichiarazione.dichiarazionePienoAt = now;
+      } else {
+        campiDichiarazione.inAttesaDichiarazionePienoCentrale = true;
+      }
+    }
+
     const nuovo: RifornimentoCarburante = {
-      id: `rif-${Date.now()}`,
+      id: `rif-${now}`,
       mezzoSigla: formMezzoSigla,
       data: formData,
       orario: formOrario,
@@ -186,23 +275,38 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
       volontarioNome: operatoreCorrente,
       metodoPagamento: formMetodo || 'Non specificato',
       tipoCarburante: formTipoCarburante,
-      note: formNote.trim() || undefined
+      note: formNote.trim() || undefined,
+      ...campiDichiarazione,
     };
 
     onAggiungiRifornimento(nuovo);
-    onNotificaRadio?.(
-      `⛽ RIFORNIMENTO REGISTRATO: Mezzo ${nuovo.mezzoSigla} • ${nuovo.litri} L (${nuovo.tipoCarburante}) • Spesa: € ${nuovo.costoTotale.toFixed(2)}`,
-      'sistema'
-    );
+    if (nuovo.inAttesaDichiarazionePienoCentrale) {
+      onNotificaRadio?.(
+        `⛽ 1° RIFORNIMENTO ${nuovo.mezzoSigla} (${nuovo.litri} L • € ${nuovo.costoTotale.toFixed(2)}): richiesta dichiarazione "Pieno Completo" all'Operatore di Centrale.`,
+        'centrale'
+      );
+    } else if (richiedeDichiarazionePrimoPieno) {
+      const esitoTxt = nuovo.pienoCompleto ? 'PIENO COMPLETO (analisi consumi avviata)' : 'RIFORNIMENTO PARZIALE';
+      onNotificaRadio?.(
+        `⛽ 1° RIFORNIMENTO ${nuovo.mezzoSigla} • ${nuovo.litri} L • € ${nuovo.costoTotale.toFixed(2)} • Dichiarato da ${operatoreCorrente}: ${esitoTxt}`,
+        'sistema'
+      );
+    } else {
+      onNotificaRadio?.(
+        `⛽ RIFORNIMENTO REGISTRATO: Mezzo ${nuovo.mezzoSigla} • ${nuovo.litri} L (${nuovo.tipoCarburante}) • Spesa: € ${nuovo.costoTotale.toFixed(2)}`,
+        'sistema'
+      );
+    }
     setModaleRifornimentoAperta(false);
     setFormNote('');
+    setFormPienoCompletoScelta(null);
   };
 
   // Esporta CSV Rifornimenti
   const handleEsportaCSVRifornimenti = () => {
     if (rifornimenti.length === 0) return;
 
-    const headers = ['Data', 'Ora', 'Mezzo Sigla', 'Chilometraggio', 'Litri', 'Prezzo/Litro (€)', 'Costo Totale (€)', 'Distributore', 'Metodo Pagamento', 'Operatore', 'Note'];
+    const headers = ['Data', 'Ora', 'Mezzo Sigla', 'Chilometraggio', 'Litri', 'Prezzo/Litro (€)', 'Costo Totale (€)', 'Pieno Completo', 'Distributore', 'Metodo Pagamento', 'Operatore', 'Note'];
     const rows = rifornimenti.map(r => [
       `"${r.data}"`,
       `"${r.orario || ''}"`,
@@ -211,6 +315,7 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
       r.litri.toFixed(1).replace('.', ','),
       (r.prezzoAlLitro || 0).toFixed(3).replace('.', ','),
       r.costoTotale.toFixed(2).replace('.', ','),
+      `"${r.inAttesaDichiarazionePienoCentrale ? 'In attesa Centrale' : r.pienoCompleto === true ? 'Sì' : r.pienoCompleto === false ? 'Parziale' : ''}"`,
       `"${r.distributore || ''}"`,
       `"${r.metodoPagamento || ''}"`,
       `"${r.volontarioNome || ''}"`,
@@ -371,6 +476,102 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
         </div>
       </div>
 
+      {/* BANNER RIFORNIMENTI IN ATTESA DI DICHIARAZIONE "PIENO COMPLETO" DALL'OPERATORE DI CENTRALE */}
+      {rifornimentiInAttesaDichiarazione.length > 0 && (
+        <div className="bg-gradient-to-r from-amber-950/90 via-slate-900 to-indigo-950/90 border-2 border-amber-500/70 rounded-2xl p-4 shadow-xl space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-amber-300 font-black text-xs sm:text-sm uppercase tracking-wide">
+              <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0" />
+              <span>
+                Dichiarazione Operatore di Centrale — 1° Rifornimento Mezzo ({rifornimentiInAttesaDichiarazione.length})
+              </span>
+            </div>
+            <span className="text-[11px] text-amber-200/90">
+              {isOperatoreCentrale
+                ? 'Dichiara se il primo rifornimento caricato è un pieno completo per avviare l’analisi consumi.'
+                : 'In attesa che un Operatore di Centrale dichiari se si tratta di pieno completo.'}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {rifornimentiInAttesaDichiarazione.map((r) => {
+              const mezzoInfo = mezzi.find((mz) => mz.sigla === r.mezzoSigla);
+              return (
+                <div
+                  key={r.id}
+                  className="p-3 rounded-xl bg-slate-950/90 border border-amber-500/35 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <span className="font-mono font-black text-amber-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-amber-500/40 shrink-0">
+                      {r.mezzoSigla}
+                    </span>
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-white flex items-center gap-2 flex-wrap">
+                        <span>{r.litri} L ({r.tipoCarburante || 'Diesel'})</span>
+                        <span className="text-amber-300 font-mono">• € {r.costoTotale.toFixed(2)}</span>
+                        <span className="text-slate-400 font-mono">• Km {r.chilometraggio.toLocaleString('it-IT')}</span>
+                        {mezzoInfo?.capacitaSerbatoio && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-700/60 text-[10px] font-mono">
+                            Serbatoio: {mezzoInfo.capacitaSerbatoio} L
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {r.data} {r.orario ? `ore ${r.orario}` : ''} • Caricato da <strong className="text-slate-200">{r.volontarioNome || 'Operatore'}</strong>
+                        {r.distributore ? <> • {r.distributore}</> : null}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap self-end lg:self-center">
+                    {r.fotoScontrinoBase64 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFotoScontrinoAperta({
+                            src: r.fotoScontrinoBase64!,
+                            titolo: `Scontrino ${r.mezzoSigla} — ${r.data} (€ ${r.costoTotale.toFixed(2)})`,
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>Scontrino</span>
+                      </button>
+                    )}
+
+                    {isOperatoreCentrale && onDichiaraPienoCompleto ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onDichiaraPienoCompleto(r.id, true)}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] uppercase inline-flex items-center gap-1.5 shadow cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Sì, Pieno Completo</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDichiaraPienoCompleto(r.id, false)}
+                          className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-bold text-[11px] uppercase cursor-pointer"
+                        >
+                          No, Parziale
+                        </button>
+                      </>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>In attesa Operatore di Centrale</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* BARRA RICERCA E FILTRI */}
       <div className="bg-slate-900 p-3 rounded-2xl border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
         <div className="relative w-full sm:w-72">
@@ -431,6 +632,7 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
             <thead>
               <tr className="bg-slate-900/90 text-slate-400 uppercase text-[10px] font-black border-b border-slate-800">
                 <th className="py-3 px-4">Mezzo</th>
+                <th className="py-3 px-4 font-mono">Serbatoio Max</th>
                 <th className="py-3 px-4">Km Percorsi</th>
                 <th className="py-3 px-4 font-mono">Litri Totali</th>
                 <th className="py-3 px-4 font-mono">Spesa Carburante</th>
@@ -458,6 +660,45 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                           <div className="text-[10px] text-slate-400 truncate max-w-[180px]">{m.modello}</div>
                         </div>
                       </div>
+                    </td>
+
+                    {/* Capacità Massima Serbatoio (inseribile / modificabile) */}
+                    <td className="py-3 px-4 font-mono">
+                      {onAggiornaCapacitaSerbatoio ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModaleSerbatoioMezzo({
+                              sigla: m.mezzoSigla,
+                              targa: m.targa,
+                              modello: m.modello,
+                              valoreAttuale: m.capacitaSerbatoio,
+                            });
+                            setInputCapacitaSerbatoio(
+                              m.capacitaSerbatoio !== undefined ? String(m.capacitaSerbatoio) : ''
+                            );
+                            setErroreSerbatoio(null);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                            m.capacitaSerbatoio
+                              ? 'bg-sky-950/70 hover:bg-sky-900/80 text-sky-300 border-sky-700/60'
+                              : 'bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-amber-300 border-slate-700 border-dashed'
+                          }`}
+                          title={
+                            m.capacitaSerbatoio
+                              ? `Modifica capacità massima serbatoio di ${m.mezzoSigla}`
+                              : `Inserisci capacità massima serbatoio di ${m.mezzoSigla}`
+                          }
+                        >
+                          <Droplet className="w-3 h-3 shrink-0" />
+                          <span>{m.capacitaSerbatoio ? `${m.capacitaSerbatoio} L` : 'Imposta L'}</span>
+                          <Edit2 className="w-3 h-3 opacity-75 shrink-0" />
+                        </button>
+                      ) : (
+                        <span className="text-slate-300">
+                          {m.capacitaSerbatoio ? `${m.capacitaSerbatoio} L` : '—'}
+                        </span>
+                      )}
                     </td>
 
                     {/* Km Registrati */}
@@ -492,9 +733,19 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                     {/* Consumo Medio (km/l) */}
                     <td className="py-3 px-4 font-mono text-center">
                       {!m.analisiAttiva ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-900 text-slate-400 border border-slate-700/80 font-sans">
-                          In attesa 1° pieno
-                        </span>
+                        m.inAttesaDichiarazionePrimoPieno ? (
+                          <div>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-amber-950/90 text-amber-300 border border-amber-500/60 font-sans">
+                              <Clock className="w-3 h-3" />
+                              <span>Attesa conferma Centrale</span>
+                            </span>
+                            <div className="text-[9px] text-amber-200/75 mt-0.5 font-sans">Dichiarare se 1° pieno completo</div>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-900 text-slate-400 border border-slate-700/80 font-sans">
+                            In attesa 1° pieno
+                          </span>
+                        )
                       ) : !m.datiConsumoPronti ? (
                         <div>
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-sky-950/80 text-sky-300 border border-sky-700/60 font-sans">
@@ -559,6 +810,7 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                           setFormCostoTotale('');
                           setFormDistributore('');
                           setFormKm(m.kmTotaliRegistrati || '');
+                          setFormPienoCompletoScelta(null);
                           setErroreForm(null);
                           setModaleRifornimentoAperta(true);
                         }}
@@ -594,7 +846,7 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
           </span>
         </div>
 
-        <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+        <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
           {rifornimenti.length === 0 ? (
             <div className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
               Nessun rifornimento carburante registrato.
@@ -602,7 +854,11 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
           ) : rifornimenti.map((r) => (
             <div
               key={r.id}
-              className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs"
+              className={`p-3 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs ${
+                r.inAttesaDichiarazionePienoCentrale
+                  ? 'bg-amber-950/30 border-amber-500/50'
+                  : 'bg-slate-900 border-slate-800'
+              }`}
             >
               <div className="flex items-center gap-3">
                 <span className="font-mono font-black text-amber-400 bg-slate-950 px-2 py-0.5 rounded border border-slate-700">
@@ -615,6 +871,37 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                     {r.creatoDaTurno && (
                       <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-600/40 text-[9.5px] font-black uppercase">
                         Da Turno
+                      </span>
+                    )}
+                    {r.inAttesaDichiarazionePienoCentrale && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 text-[9.5px] font-black uppercase inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        <span>Attesa Dichiarazione Centrale</span>
+                      </span>
+                    )}
+                    {!r.inAttesaDichiarazionePienoCentrale && r.pienoCompleto === true && (
+                      <span
+                        className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-600/50 text-[9.5px] font-black uppercase inline-flex items-center gap-1"
+                        title={
+                          r.dichiarazionePienoOperatore
+                            ? `Dichiarato Pieno Completo da ${r.dichiarazionePienoOperatore}${r.dichiarazionePienoDataOra ? ` il ${r.dichiarazionePienoDataOra}` : ''}`
+                            : 'Pieno completo confermato'
+                        }
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Pieno Completo</span>
+                      </span>
+                    )}
+                    {!r.inAttesaDichiarazionePienoCentrale && r.pienoCompleto === false && (
+                      <span
+                        className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-600 text-[9.5px] font-bold uppercase"
+                        title={
+                          r.dichiarazionePienoOperatore
+                            ? `Dichiarato Rifornimento Parziale da ${r.dichiarazionePienoOperatore}${r.dichiarazionePienoDataOra ? ` il ${r.dichiarazionePienoDataOra}` : ''}`
+                            : 'Rifornimento parziale'
+                        }
+                      >
+                        Parziale
                       </span>
                     )}
                     {r.consumoAnomalo && (
@@ -630,6 +917,9 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                   <div className="text-[11px] text-slate-400">
                     {r.data} {r.orario ? `ore ${r.orario}` : ''} • Distributore: <span className="text-slate-300 font-semibold">{r.distributore || 'N.D.'}</span> • Pagamento: <span className="text-slate-300">{r.metodoPagamento || 'Carta'}</span>
                     {r.volontarioNome ? <> • Op: <span className="text-slate-300">{r.volontarioNome}</span></> : null}
+                    {r.dichiarazionePienoOperatore && !r.inAttesaDichiarazionePienoCentrale ? (
+                      <> • Dichiarato da: <span className="text-emerald-300">{r.dichiarazionePienoOperatore}</span></>
+                    ) : null}
                   </div>
                   {r.consumoAnomalo && r.consumoAnomaloNota && (
                     <div className="text-[10.5px] text-rose-300 mt-0.5 font-semibold">
@@ -639,7 +929,26 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5 self-end sm:self-center">
+              <div className="flex items-center gap-2 flex-wrap self-end sm:self-center">
+                {r.inAttesaDichiarazionePienoCentrale && isOperatoreCentrale && onDichiaraPienoCompleto && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onDichiaraPienoCompleto(r.id, true)}
+                      className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase cursor-pointer"
+                    >
+                      ✓ Pieno Completo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDichiaraPienoCompleto(r.id, false)}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 text-[10px] font-bold uppercase cursor-pointer"
+                    >
+                      Parziale
+                    </button>
+                  </>
+                )}
+
                 {r.fotoScontrinoBase64 && (
                   <button
                     type="button"
@@ -707,10 +1016,108 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
         </div>
       )}
 
+      {/* MODALE CAPACITÀ MASSIMA SERBATOIO */}
+      {modaleSerbatoioMezzo && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in"
+          onClick={() => setModaleSerbatoioMezzo(null)}
+        >
+          <div
+            className="bg-slate-900 border-2 border-sky-500/60 rounded-3xl w-full max-w-md p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-400 flex items-center justify-center">
+                  <Droplet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-white uppercase">
+                    Capacità Serbatoio — {modaleSerbatoioMezzo.sigla}
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    {modaleSerbatoioMezzo.modello || 'Automezzo'}{modaleSerbatoioMezzo.targa ? ` • ${modaleSerbatoioMezzo.targa}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModaleSerbatoioMezzo(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {erroreSerbatoio && (
+              <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-600 text-rose-200 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{erroreSerbatoio}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSalvaCapacitaSerbatoio} className="space-y-3.5">
+              <div>
+                <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1">
+                  Capacità Massima Serbatoio (Litri)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="1"
+                  max="500"
+                  autoFocus
+                  value={inputCapacitaSerbatoio}
+                  onChange={(e) => setInputCapacitaSerbatoio(e.target.value)}
+                  placeholder="es. 75 oppure 90"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono font-black text-sky-300 focus:outline-none focus:border-sky-400"
+                />
+                <p className="text-[11px] text-slate-400 mt-1.5">
+                  Usata come riferimento durante i rifornimenti, per verificare i pieni completi e segnalare eventuali litri anomali.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                {modaleSerbatoioMezzo.valoreAttuale !== undefined ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAggiornaCapacitaSerbatoio?.(modaleSerbatoioMezzo.sigla, undefined);
+                      setModaleSerbatoioMezzo(null);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 text-rose-300 border border-rose-800/70 text-xs font-bold cursor-pointer"
+                  >
+                    Rimuovi
+                  </button>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModaleSerbatoioMezzo(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs uppercase shadow-lg cursor-pointer"
+                  >
+                    Salva Capacità
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* MODALE NUOVO RIFORNIMENTO CARBURANTE */}
       {modaleRifornimentoAperta && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-slate-900 border-2 border-amber-500/60 rounded-3xl w-full max-w-xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in overflow-y-auto">
+          <div className="bg-slate-900 border-2 border-amber-500/60 rounded-3xl w-full max-w-xl p-5 shadow-2xl space-y-4 my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center">
@@ -731,12 +1138,49 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
             </div>
 
             {isPrimoPienoPerMezzoForm && formTipoCarburante !== 'AdBlue' && (
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
-                <Sparkles className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span>
-                  <strong>1° Pieno Carburante ({formMezzoSigla}):</strong> dal salvataggio di questo rifornimento partirà automaticamente l&apos;analisi dei consumi (km/L, L/100km), del costo al km e dell&apos;efficienza per questo mezzo.
-                </span>
-              </div>
+              isOperatoreCentrale ? (
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border-2 border-amber-500/60 space-y-2.5">
+                  <div className="flex items-start gap-2 text-amber-200 text-xs">
+                    <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Dichiarazione Operatore di Centrale — 1° Rifornimento ({formMezzoSigla}):</strong> indica se questo rifornimento è un <strong>pieno completo</strong>. L&apos;analisi dei consumi partirà dal primo pieno completo dichiarato.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFormPienoCompletoScelta('si')}
+                      className={`px-3 py-2 rounded-xl border-2 text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                        formPienoCompletoScelta === 'si'
+                          ? 'bg-emerald-600 border-emerald-300 text-white shadow-lg'
+                          : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-emerald-500/70'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Sì, è Pieno Completo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormPienoCompletoScelta('no')}
+                      className={`px-3 py-2 rounded-xl border-2 text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                        formPienoCompletoScelta === 'no'
+                          ? 'bg-amber-600 border-amber-300 text-white shadow-lg'
+                          : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-amber-500/70'
+                      }`}
+                    >
+                      <Fuel className="w-4 h-4" />
+                      <span>No, Rifornimento Parziale</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>1° Rifornimento Carburante ({formMezzoSigla}):</strong> al salvataggio verrà inviata una richiesta alla <strong>Centrale Operativa</strong> affinché un Operatore di Centrale dichiari se si tratta di un pieno completo per avviare l&apos;analisi consumi.
+                  </span>
+                </div>
+              )
             )}
 
             {erroreForm && (
@@ -808,7 +1252,14 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
 
                 {/* Litri */}
                 <div>
-                  <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1">Litri Carburante (L)</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[10px] uppercase font-bold text-slate-400">Litri Carburante (L)</label>
+                    {mezzoFormCorrente?.capacitaSerbatoio && (
+                      <span className="text-[10px] font-mono text-sky-400 font-bold">
+                        Max serbatoio: {mezzoFormCorrente.capacitaSerbatoio} L
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     step="0.1"
@@ -817,6 +1268,13 @@ export const SezioneConsumiMezzi: React.FC<SezioneConsumiMezziProps> = ({
                     placeholder="es. 68.5"
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono font-bold text-white focus:outline-none focus:border-amber-400"
                   />
+                  {mezzoFormCorrente?.capacitaSerbatoio &&
+                    formTipoCarburante !== 'AdBlue' &&
+                    parseFloat(String(formLitri)) > mezzoFormCorrente.capacitaSerbatoio && (
+                      <p className="text-[10px] text-amber-300 font-semibold mt-1">
+                        ⚠️ I litri inseriti superano la capacità del serbatoio ({mezzoFormCorrente.capacitaSerbatoio} L)
+                      </p>
+                    )}
                 </div>
 
                 {/* Costo Totale */}

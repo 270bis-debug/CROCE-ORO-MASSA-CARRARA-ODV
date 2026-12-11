@@ -83,8 +83,29 @@ export function calcolaStatisticheMezzo(
   const kmServizi = Math.round(calcolaKmServiziPerMezzo(mezzo.sigla, serviziArchivio));
   const odoAttuale = getMaxOdometerMezzo(mezzo, rifMezzo, serviziArchivio);
 
-  // L'analisi consumi si avvia dal primo pieno carburante del mezzo
-  const analisiAttiva = rifCarburante.length >= 1;
+  // Ordine cronologico / odometrico di tutti i rifornimenti di autotrazione
+  const sortedCarbTutti = [...rifCarburante].sort((a, b) => {
+    const cmpDate = `${a.data} ${a.orario || ''}`.localeCompare(`${b.data} ${b.orario || ''}`);
+    if (cmpDate !== 0) return cmpDate;
+    return (Number(a.chilometraggio) || 0) - (Number(b.chilometraggio) || 0);
+  });
+
+  // Rifornimento in attesa di dichiarazione "Pieno Completo" da parte di un Operatore di Centrale
+  const rifornimentoInAttesaDichiarazione = sortedCarbTutti.find(
+    (r) => Boolean(r.inAttesaDichiarazionePienoCentrale)
+  );
+
+  // Trova il 1° pieno completo confermato (esclude parziali e in attesa di dichiarazione Centrale)
+  const idxPrimoPieno = sortedCarbTutti.findIndex(
+    (r) => !r.inAttesaDichiarazionePienoCentrale && r.pienoCompleto !== false
+  );
+
+  // L'analisi consumi si avvia solo dal 1° pieno completo confermato del mezzo
+  const analisiAttiva = idxPrimoPieno !== -1;
+
+  const prezzoMedioAlLitro = litriCarburante > 0
+    ? Math.round((spesaSoloCarburante / litriCarburante) * 1000) / 1000
+    : 0;
 
   if (!analisiAttiva) {
     return {
@@ -93,15 +114,18 @@ export function calcolaStatisticheMezzo(
       modello: mezzo.modello,
       tipo: mezzo.tipo,
       flotta: mezzo.flotta,
+      capacitaSerbatoio: mezzo.capacitaSerbatoio,
       analisiAttiva: false,
       datiConsumoPronti: false,
+      inAttesaDichiarazionePrimoPieno: Boolean(rifornimentoInAttesaDichiarazione),
+      rifornimentoInAttesaDichiarazione,
       kmTotaliRegistrati: odoAttuale,
       kmServiziPercorsi: kmServizi,
       litriTotaliRiforniti: Math.round(litriTotali * 10) / 10,
       spesaCarburanteTotale: Math.round(spesaCarburanteTotale * 100) / 100,
       spesaManutenzioniTotale: Math.round(spesaManutenzioniTotale * 100) / 100,
       spesaTotaleEsercizio: Math.round(spesaTotaleEsercizio * 100) / 100,
-      prezzoMedioAlLitro: 0,
+      prezzoMedioAlLitro,
       numeroRifornimenti: rifMezzo.length,
       consumoMedioKmL: 0,
       consumoMedioL100Km: 0,
@@ -114,12 +138,10 @@ export function calcolaStatisticheMezzo(
     };
   }
 
-  // Ordine cronologico / odometrico dal 1° pieno in poi
-  const sortedCarb = [...rifCarburante].sort((a, b) => {
-    const cmpDate = `${a.data} ${a.orario || ''}`.localeCompare(`${b.data} ${b.orario || ''}`);
-    if (cmpDate !== 0) return cmpDate;
-    return (Number(a.chilometraggio) || 0) - (Number(b.chilometraggio) || 0);
-  });
+  // Sequenza valida dal 1° pieno completo in poi (escludendo eventuali rifornimenti ancora in attesa)
+  const sortedCarb = sortedCarbTutti
+    .slice(idxPrimoPieno)
+    .filter((r) => !r.inAttesaDichiarazionePienoCentrale);
   const primoPieno = sortedCarb[0];
   const ultimoPieno = sortedCarb[sortedCarb.length - 1];
 
@@ -129,8 +151,8 @@ export function calcolaStatisticheMezzo(
     : 0;
 
   let kmCalcolati = 0;
-  let litriPerConsumo = litriCarburante;
-  let spesaPerCostoKm = spesaCarburanteTotale;
+  let litriPerConsumo = sortedCarb.reduce((acc, r) => acc + (Number(r.litri) || 0), 0);
+  let spesaPerCostoKm = sortedCarb.reduce((acc, r) => acc + (Number(r.costoTotale) || 0), 0);
 
   if (sortedCarb.length >= 2) {
     const deltaKmTraPieni = Math.max(0, (Number(ultimoPieno.chilometraggio) || 0) - primoPienoKm);
@@ -138,7 +160,7 @@ export function calcolaStatisticheMezzo(
     const spesaDaSecondoPieno = sortedCarb.slice(1).reduce((acc, r) => acc + (Number(r.costoTotale) || 0), 0);
 
     if (deltaKmTraPieni > 0 && litriDaSecondoPieno > 0) {
-      // Calcolo pieno-su-pieno reale tra il 1° pieno (baseline) e l'ultimo pieno
+      // Calcolo pieno-su-pieno reale tra il 1° pieno completo (baseline) e l'ultimo rifornimento
       kmCalcolati = deltaKmTraPieni;
       litriPerConsumo = litriDaSecondoPieno;
       spesaPerCostoKm = spesaDaSecondoPieno;
@@ -146,13 +168,9 @@ export function calcolaStatisticheMezzo(
       kmCalcolati = Math.max(deltaKmPostPrimoPieno, kmServizi);
     }
   } else {
-    // Al 1° pieno carburante: usa subito i km reali già percorsi dal mezzo (odometro dal 1° pieno o servizi conclusi)
+    // Al 1° pieno completo: usa subito i km reali percorsi dopo il 1° pieno o dai servizi conclusi
     kmCalcolati = Math.max(deltaKmPostPrimoPieno, kmServizi);
   }
-
-  const prezzoMedioAlLitro = litriCarburante > 0
-    ? Math.round((spesaSoloCarburante / litriCarburante) * 1000) / 1000
-    : 0;
 
   const datiConsumoPronti = kmCalcolati > 0 && litriPerConsumo > 0;
 
@@ -189,8 +207,10 @@ export function calcolaStatisticheMezzo(
     modello: mezzo.modello,
     tipo: mezzo.tipo,
     flotta: mezzo.flotta,
+    capacitaSerbatoio: mezzo.capacitaSerbatoio,
     analisiAttiva: true,
     datiConsumoPronti,
+    inAttesaDichiarazionePrimoPieno: false,
     primoPienoData: primoPieno.data,
     primoPienoKm: primoPienoKm || undefined,
     kmTotaliRegistrati: odoAttuale,

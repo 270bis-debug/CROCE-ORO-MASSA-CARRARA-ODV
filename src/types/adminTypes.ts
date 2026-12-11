@@ -103,6 +103,7 @@ export interface MezzoFlotta {
   flotta: 'vet' | 'pc'; // Veterinario / Emergenza o Protezione Civile
   stato: 'Operativo' | 'Fuori Servizio' | 'In Manutenzione' | 'In Sanificazione';
   chilometraggioAttuale: number;
+  capacitaSerbatoio?: number; // Capacità massima serbatoio carburante in litri
   sedeStazionamento: string; // es. Massa (Le Jare)
   sedeId?: string; // ID immutabile della Sede associativa per resilienza alle rinomine
   scadenzaRevisione: string; // YYYY-MM-DD
