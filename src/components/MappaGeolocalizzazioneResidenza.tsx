@@ -3,6 +3,11 @@ import { APIProvider, Map as GoogleMap, AdvancedMarker, Pin } from '@vis.gl/reac
 import { MapPin, Navigation, Search, Check, RefreshCw, AlertCircle, Compass } from 'lucide-react';
 import { realtime } from '../services/realtime';
 import {
+  IndirizzoAutocompleteInput,
+  RisultatoSelezioneIndirizzo,
+  AddressParts
+} from './IndirizzoAutocompleteInput';
+import {
   GMP_ATTRIBUTION_IDS,
   GMP_MAP_ID,
   GoogleMapCameraSync,
@@ -26,6 +31,53 @@ interface MappaGeolocalizzazioneResidenzaProps {
 
 const DEFAULT_LAT = 44.0365;
 const DEFAULT_LNG = 10.1423;
+
+function extractTypedCivico(rawInput: string): string {
+  const clean = String(rawInput || '').trim();
+  const match = clean.match(/(?:,|\s+n\.?|\s+nr\.?|\s+)(\d{1,4}(?:\/[a-zA-Z0-9]+|[a-zA-Z])?)\s*$/i);
+  if (!match) return '';
+  const candidate = match[1].trim();
+  if (/^\d{5}$/.test(candidate)) return '';
+  return candidate;
+}
+
+function extractCleanVia(
+  parts: AddressParts | undefined,
+  formattedFallback: string,
+  typedQuery: string
+): string {
+  const rawVia = (parts?.via || parts?.route || '').trim();
+  const typedCivico = extractTypedCivico(typedQuery) || extractTypedCivico(formattedFallback.split(',')[0] || '');
+
+  if (rawVia) {
+    if (parts?.civico) {
+      return rawVia;
+    }
+    const alreadyHasNumber = /\b\d{1,4}(?:\/[a-zA-Z0-9]+|[a-zA-Z])?\b/.test(rawVia);
+    if (!alreadyHasNumber && typedCivico) {
+      return `${rawVia}, ${typedCivico}`;
+    }
+    return rawVia;
+  }
+
+  // Fallback da formattedAddress tipo "Via Roma, 15, 54100 Massa MS, Italia"
+  const segments = String(formattedFallback || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length >= 2 && /^\d{1,4}(?:\/[a-zA-Z0-9]+|[a-zA-Z])?$/.test(segments[1])) {
+    return `${segments[0]}, ${segments[1]}`;
+  }
+  if (segments.length >= 1) {
+    const firstClean = segments[0].replace(/\s+\d{5}\b.*$/, '').trim();
+    const alreadyHasNumber = /\b\d{1,4}(?:\/[a-zA-Z0-9]+|[a-zA-Z])?\b/.test(firstClean);
+    if (!alreadyHasNumber && typedCivico && firstClean) {
+      return `${firstClean}, ${typedCivico}`;
+    }
+    return firstClean;
+  }
+  return typedQuery.trim();
+}
 
 export const MappaGeolocalizzazioneResidenza: React.FC<MappaGeolocalizzazioneResidenzaProps> = ({
   dati,
@@ -194,6 +246,99 @@ export const MappaGeolocalizzazioneResidenza: React.FC<MappaGeolocalizzazioneRes
     );
   };
 
+  // Selezione di un suggerimento da Google Maps: autocompila Via/Piazza, Comune, CAP, Provincia e coordinate
+  // senza salvare l'indirizzo nell'archivio dei luoghi censiti dall'app.
+  const handleSelectGoogleSuggestion = async (info: RisultatoSelezioneIndirizzo) => {
+    const typedBeforeSelect = dati.indirizzo;
+    let parts: AddressParts | undefined = info.addressParts;
+    let lat = info.lat;
+    let lng = info.lng;
+
+    // Fallback a Geocoding API se mancano Comune, CAP, Provincia o coordinate
+    if (
+      !parts ||
+      !parts.comune ||
+      !parts.cap ||
+      !parts.provincia ||
+      typeof lat !== 'number' ||
+      typeof lng !== 'number'
+    ) {
+      try {
+        setInRicerca(true);
+        setMessaggioStato('Recupero Comune, CAP, Provincia e coordinate da Google Maps...');
+        setTipoMessaggio('info');
+
+        const baseUrl = realtime.getApiBaseUrl();
+        const res = await fetch(`${baseUrl}/api/maps/geocode`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ address: info.indirizzo })
+        });
+        const geoData = await res.json().catch(() => ({}));
+        if (geoData?.quotaExceeded) {
+          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        }
+        const geoParts: AddressParts | undefined = geoData?.result?.addressParts;
+        if (geoParts || parts) {
+          parts = {
+            route: parts?.route || geoParts?.route,
+            civico: parts?.civico || geoParts?.civico,
+            via: parts?.via || geoParts?.via,
+            comune: parts?.comune || geoParts?.comune,
+            cap: parts?.cap || geoParts?.cap,
+            provincia: parts?.provincia || geoParts?.provincia
+          };
+        }
+        if (typeof lat !== 'number' && typeof geoData?.result?.lat === 'number') {
+          lat = geoData.result.lat;
+        }
+        if (typeof lng !== 'number' && typeof geoData?.result?.lng === 'number') {
+          lng = geoData.result.lng;
+        }
+      } catch {
+        // Continua con i dati già ricevuti da Place Details
+      } finally {
+        setInRicerca(false);
+      }
+    }
+
+    const viaFinale = extractCleanVia(parts, info.indirizzo, typedBeforeSelect) || typedBeforeSelect;
+    const comuneDetected = (parts?.comune || '').trim();
+    const comuneChanged = Boolean(
+      comuneDetected &&
+        dati.comune &&
+        comuneDetected.toLowerCase() !== dati.comune.trim().toLowerCase()
+    );
+    const comuneFinale = comuneDetected || dati.comune;
+    const capFinale =
+      (parts?.cap || '').replace(/\D/g, '').slice(0, 5) || (comuneChanged ? '' : dati.cap);
+    const provFinale =
+      (parts?.provincia || '').trim().toUpperCase().slice(0, 2) ||
+      (comuneChanged ? '' : dati.provincia);
+
+    onChange({
+      indirizzo: viaFinale,
+      comune: comuneFinale,
+      cap: capFinale,
+      provincia: provFinale,
+      lat:
+        typeof lat === 'number' && !Number.isNaN(lat) ? Number(lat.toFixed(6)) : dati.lat,
+      lng:
+        typeof lng === 'number' && !Number.isNaN(lng) ? Number(lng.toFixed(6)) : dati.lng
+    });
+
+    const riepilogo = [
+      viaFinale,
+      capFinale,
+      comuneFinale,
+      provFinale ? `(${provFinale})` : ''
+    ]
+      .filter(Boolean)
+      .join(', ');
+    setMessaggioStato(`✓ Indirizzo completato da Google Maps: ${riepilogo}`);
+    setTipoMessaggio('success');
+  };
+
   return (
     <div className="space-y-3">
       {/* 4 Campi Separati di Residenza */}
@@ -203,13 +348,23 @@ export const MappaGeolocalizzazioneResidenza: React.FC<MappaGeolocalizzazioneRes
             <MapPin className="w-3.5 h-3.5 text-amber-400" />
             <span>Indirizzo di Residenza (Via/Piazza e civico) *</span>
           </label>
-          <input
-            type="text"
-            required
+          <IndirizzoAutocompleteInput
             value={dati.indirizzo}
-            onChange={(e) => onChange({ ...dati, indirizzo: e.target.value })}
+            onChange={(val) => onChange({ ...dati, indirizzo: val })}
+            onClear={() => onChange({ ...dati, indirizzo: '' })}
+            onSelectAddress={(info) => {
+              void handleSelectGoogleSuggestion(info);
+            }}
+            knownAddresses={[]}
+            vetStructures={[]}
+            sediCroceOro={[]}
+            onlyGoogleMaps={true}
+            skipOnChangeOnSelect={true}
+            accentTheme="amber"
+            leftIcon="pin"
+            hasClearButton={true}
+            required={true}
             placeholder="Es: Via Roma 15 / Piazza Garibaldi 8"
-            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
           />
         </div>
 
@@ -223,7 +378,7 @@ export const MappaGeolocalizzazioneResidenza: React.FC<MappaGeolocalizzazioneRes
             value={dati.comune}
             onChange={(e) => onChange({ ...dati, comune: e.target.value })}
             placeholder="Es: Massa"
-            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
+            className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none"
           />
         </div>
 
@@ -237,7 +392,7 @@ export const MappaGeolocalizzazioneResidenza: React.FC<MappaGeolocalizzazioneRes
             value={dati.cap}
             onChange={(e) => onChange({ ...dati, cap: e.target.value.replace(/\D/g, '') })}
             placeholder="54100"
-            className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-amber-300 text-xs font-mono text-center focus:ring-1 focus:ring-amber-500 focus:outline-none"
+            className="w-full px-2.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-amber-300 text-xs font-mono text-center focus:ring-1 focus:ring-amber-500 focus:outline-none"
           />
         </div>
 
@@ -251,7 +406,7 @@ export const MappaGeolocalizzazioneResidenza: React.FC<MappaGeolocalizzazioneRes
             value={dati.provincia}
             onChange={(e) => onChange({ ...dati, provincia: e.target.value.toUpperCase().slice(0, 2) })}
             placeholder="MS"
-            className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-amber-300 text-xs font-mono uppercase text-center focus:ring-1 focus:ring-amber-500 focus:outline-none font-bold"
+            className="w-full px-2.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-amber-300 text-xs font-mono uppercase text-center focus:ring-1 focus:ring-amber-500 focus:outline-none font-bold"
           />
         </div>
       </div>

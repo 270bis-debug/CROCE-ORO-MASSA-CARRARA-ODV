@@ -84,6 +84,7 @@ interface TabelloneTurniSettimanaleProps {
   onAggiornaTurni?: (turni: TurnoSedeOperativa[]) => void;
   onRefreshAutomatico?: () => void;
   onNotificaRadio?: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
+  isAdminPreviewVolontario?: boolean;
 }
 
 // Funzione helper per ottenere il lunedì della settimana contenente una data ISO YYYY-MM-DD
@@ -120,7 +121,8 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
   onApriTurniRipetuti,
   onAggiornaTurni,
   onRefreshAutomatico,
-  onNotificaRadio
+  onNotificaRadio,
+  isAdminPreviewVolontario = false
 }) => {
   // Se è attivo un link dedicato a una singola sezione (?sede=...), risolviamo la sede bloccata
   const sedeBloccata = useMemo(() => {
@@ -194,6 +196,12 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
   const volontariCandidabili = useMemo(() => {
     return (volontari || []).filter((v) => v.id !== 'vol-admin' && v.pin !== '4451');
   }, [volontari]);
+
+  const isAdminVistaVolontarioActive = Boolean(
+    isAdminPreviewVolontario ||
+    volontarioLoggatoId === 'vol-admin' ||
+    volontarioLoggatoId === 'admin-centrale-root'
+  );
 
   // Sedi autorizzate per la visualizzazione dei tabelloni turni:
   // Se è attivo un link dedicato per sezione (lockedSedeId), blocca rigidamente su quella singola sezione.
@@ -289,6 +297,12 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
   };
 
   const apriModaleCandidatura = (t: TurnoSedeOperativa, ruoloDefault?: RuoloTurno) => {
+    if (isAdminVistaVolontarioActive) {
+      mostraAvviso(
+        "👁️ Modalità Visualizzazione Amministratore: puoi consultare il Tabellone Turni come un volontario, ma l'Amministratore non compare né può iscriversi nei turni."
+      );
+      return;
+    }
     setTurnoPerCandidatura(t);
     setCandErrore(null);
 
@@ -524,6 +538,10 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
   const handleInviaCandidatura = (e: React.FormEvent) => {
     e.preventDefault();
     if (!turnoPerCandidatura) return;
+    if (isAdminVistaVolontarioActive) {
+      setCandErrore("L'Amministratore non può candidarsi nei turni.");
+      return;
+    }
     setCandErrore(null);
 
     const nomeFinale = candVolontarioNome.trim();
@@ -536,6 +554,15 @@ export const TabelloneTurniSettimanale: React.FC<TabelloneTurniSettimanaleProps>
       (v) => (candVolontarioId && v.id === candVolontarioId) ||
              (nomeFinale && `${v.nome} ${v.cognome}`.toLowerCase().trim() === nomeFinale.toLowerCase().trim())
     );
+    if (
+      candVolontarioId === 'vol-admin' ||
+      candVolontarioId === 'admin-centrale-root' ||
+      volTrovato?.id === 'vol-admin' ||
+      volTrovato?.pin === '4451'
+    ) {
+      setCandErrore("L'Amministratore non può candidarsi nei turni.");
+      return;
+    }
 
     // Controllo abilitazione mansione: ogni volontario può iscriversi solo nelle mansioni assegnate
     if (volTrovato) {

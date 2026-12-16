@@ -7467,6 +7467,7 @@ async function startServer() {
         googleMapsUri?: string;
         typeLabel?: string;
         needsDetails?: boolean;
+        addressParts?: ReturnType<typeof extractItalianAddressParts>;
         source: 'google_maps';
       }> = [];
 
@@ -7537,7 +7538,7 @@ async function startServer() {
               'Content-Type': 'application/json',
               'X-Goog-Api-Key': apiKey,
               'X-Goog-FieldMask':
-                'places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.primaryTypeDisplayName',
+                'places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.primaryTypeDisplayName,places.addressComponents',
               'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID
             },
             body: JSON.stringify({
@@ -7570,6 +7571,9 @@ async function startServer() {
                 googleMapsUri: p?.googleMapsUri,
                 typeLabel: p?.primaryTypeDisplayName?.text,
                 needsDetails: false,
+                addressParts: Array.isArray(p?.addressComponents)
+                  ? extractItalianAddressParts(p.addressComponents)
+                  : undefined,
                 source: 'google_maps'
               });
             }

@@ -246,6 +246,7 @@ interface PannelloTimbraturaVolontarioProps {
     tipologiaServizio?: string;
     mezzoAssegnato?: string;
   } | null;
+  readOnlyAdminPreview?: boolean;
 }
 
 export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontarioProps> = ({
@@ -263,7 +264,8 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
   turni,
   onTimbraPresenzaGPSCorso,
   onTimbraturaServizioRegistrata,
-  servizioAttivo = null
+  servizioAttivo = null,
+  readOnlyAdminPreview = false
 }) => {
   // Stato espansione storico timbrature
   const [mostraStorico, setMostraStorico] = useState(false);
@@ -282,6 +284,12 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
   }, []);
 
   const handleAvviaTimbraturaWebNfc = async () => {
+    if (readOnlyAdminPreview) {
+      setNfcMessaggioInfo(
+        "👁️ Modalità Visualizzazione Amministratore: consultazione interfaccia volontario (l'Amministratore non registra timbrature a sistema)."
+      );
+      return;
+    }
     if (!webNfcDisponibile) {
       setNfcMessaggioInfo(
         'Su questo dispositivo avvicina direttamente il telefono (con NFC attivo) al lettore NFC USB collegato al computer Raspberry della sede: la timbratura entrata/uscita viene registrata automaticamente.'
@@ -802,6 +810,12 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
 
   // Azione Timbratura Ingresso / Uscita (Singolo pulsante unificato con orario HH:MM:SS e verifica GPS affidabile anche su iPhone)
   const handleEseguiTimbratura = async () => {
+    if (readOnlyAdminPreview) {
+      setErroreGps(
+        "👁️ Modalità Visualizzazione Amministratore: puoi consultare la schermata Timbratura come un volontario, ma l'Amministratore non registra timbrature né compare nei registri ore."
+      );
+      return;
+    }
     if (timbraturaInVerificaGps) return;
     setErroreGps(null);
 
@@ -1120,6 +1134,17 @@ export const PannelloTimbraturaVolontario: React.FC<PannelloTimbraturaVolontario
       </div>
 
       <div className="p-2.5 sm:p-4 space-y-3">
+        {readOnlyAdminPreview && (
+          <div className="p-2.5 rounded-xl bg-amber-950/75 border border-amber-500/60 text-amber-100 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="leading-snug">
+              <strong className="text-amber-300 uppercase text-[10.5px] block">
+                Modalità Visualizzazione Amministratore
+              </strong>
+              Consultazione della vista volontario. L'Amministratore non registra timbrature e non compare nei registri presenze.
+            </div>
+          </div>
+        )}
         {luogoDedicatoTurnoAttivo && (
           <div className="p-2.5 rounded-xl bg-teal-950/75 border border-teal-500/50 text-teal-100 text-xs flex items-start gap-2">
             <MapPin className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />

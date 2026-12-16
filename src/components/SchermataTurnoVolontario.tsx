@@ -100,6 +100,7 @@ interface SchermataTurnoVolontarioProps {
   invitoAvvioDismissed?: boolean;
   onDismissInvitoAvvio?: () => void;
   onApriChecklistInCorso?: () => void;
+  isAdminPreview?: boolean;
 }
 
 export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> = ({
@@ -130,7 +131,8 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
   checklistCompilataOggi = false,
   invitoAvvioDismissed = false,
   onDismissInvitoAvvio,
-  onApriChecklistInCorso
+  onApriChecklistInCorso,
+  isAdminPreview = false
 }) => {
   const [volontarioSelezionatoId, setVolontarioSelezionatoId] = useState<string>(
     utenteCentraleAutenticato?.id && utenteCentraleAutenticato.id !== 'admin-centrale-root'
@@ -754,7 +756,11 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <div
               className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                timbraturaAttiva ? 'bg-emerald-400 animate-pulse' : 'bg-sky-400'
+                isAdminPreview
+                  ? 'bg-amber-400'
+                  : timbraturaAttiva
+                  ? 'bg-emerald-400 animate-pulse'
+                  : 'bg-sky-400'
               }`}
             />
             <div className="min-w-0 flex-1">
@@ -764,12 +770,18 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
                 </span>
                 <span
                   className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full border whitespace-nowrap shrink-0 ${
-                    timbraturaAttiva
+                    isAdminPreview
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                      : timbraturaAttiva
                       ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
                       : 'bg-sky-500/20 text-sky-200 border-sky-400/50'
                   }`}
                 >
-                  {timbraturaAttiva ? 'Di Turno' : 'Loggato'}
+                  {isAdminPreview
+                    ? 'Vista Volontario (Admin)'
+                    : timbraturaAttiva
+                    ? 'Di Turno'
+                    : 'Loggato'}
                 </span>
               </div>
               <span className="text-[10px] text-slate-300 block truncate">
@@ -778,7 +790,9 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
                     Mezzo: <strong className="text-amber-400">{sessione.mezzoScelto}</strong> ·{' '}
                   </>
                 ) : null}
-                {timbraturaAttiva
+                {isAdminPreview
+                  ? 'Consultazione Terminale Volontario (solo visualizzazione)'
+                  : timbraturaAttiva
                   ? `Dalle ${sessione.orarioInizio}`
                   : `Dalle ${sessione.orarioInizio} · Timbra per entrare in turno`}
               </span>

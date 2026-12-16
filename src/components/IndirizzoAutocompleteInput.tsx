@@ -3,6 +3,15 @@ import { MapPin, Navigation, Search, PlusCircle, RefreshCw, Compass, AlertCircle
 import { IndirizzoCollezionato } from '../types/adminTypes';
 import { realtime } from '../services/realtime';
 
+export interface AddressParts {
+  route?: string;
+  civico?: string;
+  via?: string;
+  comune?: string;
+  cap?: string;
+  provincia?: string;
+}
+
 export interface RisultatoSelezioneIndirizzo {
   indirizzo: string;
   nome?: string;
@@ -10,6 +19,7 @@ export interface RisultatoSelezioneIndirizzo {
   lng?: number;
   placeId?: string;
   googleMapsUri?: string;
+  addressParts?: AddressParts;
   isNewOnline: boolean;
 }
 
@@ -43,6 +53,8 @@ interface IndirizzoAutocompleteInputProps {
   leftIcon?: 'pin' | 'nav';
   hasClearButton?: boolean;
   required?: boolean;
+  onlyGoogleMaps?: boolean;
+  skipOnChangeOnSelect?: boolean;
 }
 
 interface OnlinePlaceResult {
@@ -54,6 +66,7 @@ interface OnlinePlaceResult {
   googleMapsUri?: string;
   typeLabel?: string;
   needsDetails?: boolean;
+  addressParts?: AddressParts;
   source: 'google_maps';
 }
 
@@ -138,7 +151,9 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
   accentTheme = 'sky',
   leftIcon = 'pin',
   hasClearButton = true,
-  required = false
+  required = false,
+  onlyGoogleMaps = false,
+  skipOnChangeOnSelect = false
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sessionTokenRef = useRef<string>('');
@@ -168,6 +183,7 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
   // Suggerimenti da TUTTO l'archivio locale (Indirizzi Collezionati, Archivio Servizi, Rubrica Contatti, Sedi, Cliniche Vet)
   // con ricerca flessibile a token (ignora virgole, accenti, punteggiatura e ordine delle parole)
   const suggerimentiNoti = useMemo(() => {
+    if (onlyGoogleMaps) return [];
     if (query.length < 2) return [];
     const normQuery = normalizeSearchText(query);
     if (!normQuery) return [];
@@ -265,7 +281,7 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
 
     out.sort((a, b) => b.score - a.score);
     return out.slice(0, 10);
-  }, [query, knownAddresses, vetStructures, sediCroceOro]);
+  }, [onlyGoogleMaps, query, knownAddresses, vetStructures, sediCroceOro]);
 
   // Ricerca su Google Maps Places API (New) con session token:
   // parte automaticamente se non ci sono corrispondenze in archivio oppure se forzata dall'operatore
@@ -371,7 +387,9 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
   const handleSelectOnlineCrea = async (place?: OnlinePlaceResult) => {
     if (!place) {
       sessionTokenRef.current = '';
-      onChange(query);
+      if (!skipOnChangeOnSelect) {
+        onChange(query);
+      }
       onSelectAddress?.({
         indirizzo: query,
         isNewOnline: true
@@ -383,8 +401,14 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
 
     let resolved: OnlinePlaceResult = place;
 
-    // Se è una prediction da Places Autocomplete senza lat/lng, risolvi con Place Details usando lo STESSO sessionToken
-    if (place.placeId && (place.needsDetails || typeof place.lat !== 'number' || typeof place.lng !== 'number')) {
+    // Se è una prediction da Places Autocomplete senza lat/lng o senza addressParts, risolvi con Place Details usando lo STESSO sessionToken
+    if (
+      place.placeId &&
+      (place.needsDetails ||
+        typeof place.lat !== 'number' ||
+        typeof place.lng !== 'number' ||
+        !place.addressParts)
+    ) {
       setInDettaglioLuogo(true);
       try {
         const baseUrl = realtime.getApiBaseUrl();
@@ -412,6 +436,7 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
             lng: typeof data.result.lng === 'number' ? data.result.lng : place.lng,
             googleMapsUri: data.result.googleMapsUri || place.googleMapsUri,
             placeId: data.result.placeId || place.placeId,
+            addressParts: data.result.addressParts || place.addressParts,
             source: 'google_maps'
           };
         }
@@ -438,7 +463,9 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
         ? `${chosenName}, ${chosenAddress}`
         : chosenAddress;
 
-    onChange(finalText);
+    if (!skipOnChangeOnSelect) {
+      onChange(finalText);
+    }
     onSelectAddress?.({
       indirizzo: finalText,
       nome: chosenName,
@@ -446,6 +473,7 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
       lng: resolved.lng,
       placeId: resolved.placeId,
       googleMapsUri: resolved.googleMapsUri,
+      addressParts: resolved.addressParts,
       isNewOnline: true
     });
     setAperto(false);
@@ -571,7 +599,11 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
               <div className="px-3 py-1.5 bg-slate-950/90 border-b border-slate-800 text-[11px] font-semibold text-amber-300 flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5">
                   <Search className="w-3.5 h-3.5" />
-                  <span>Google Maps (CREA nuovo indirizzo)</span>
+                  <span>
+                    {onlyGoogleMaps
+                      ? 'Suggerimenti Indirizzo (Google Maps)'
+                      : 'Google Maps (CREA nuovo indirizzo)'}
+                  </span>
                 </span>
                 {cercaOnlineForzato && suggerimentiNoti.length > 0 && (
                   <button
@@ -592,7 +624,7 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-400" />
                   <span>
                     {inDettaglioLuogo
-                      ? 'Recupero coordinate GPS esatte da Google Maps...'
+                      ? 'Recupero dettagli indirizzo e coordinate da Google Maps...'
                       : 'Ricerca indirizzo con civico su Google Maps in corso...'}
                   </span>
                 </div>
@@ -602,7 +634,9 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                 <div className="px-3 py-2 text-[11px] text-amber-300 bg-amber-950/30 border-b border-slate-800 flex items-start gap-2">
                   <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
                   <span>
-                    Chiave Google Maps non ancora configurata: puoi comunque salvare l&apos;indirizzo esatto con &quot;Salva così&quot; qui sotto.
+                    {onlyGoogleMaps
+                      ? 'Chiave Google Maps non ancora configurata: puoi comunque compilare manualmente i campi qui sotto.'
+                      : 'Chiave Google Maps non ancora configurata: puoi comunque salvare l\'indirizzo esatto con "Salva così" qui sotto.'}
                   </span>
                 </div>
               )}
@@ -627,9 +661,11 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white">
-                        <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-black text-[10px] tracking-wide">
-                          CREA
-                        </span>
+                        {!onlyGoogleMaps && (
+                          <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-black text-[10px] tracking-wide">
+                            CREA
+                          </span>
+                        )}
                         <span>{place.formattedAddress}</span>
                       </div>
                       {place.displayName &&
@@ -651,29 +687,46 @@ export const IndirizzoAutocompleteInput: React.FC<IndirizzoAutocompleteInputProp
                         )}
                       </div>
                     </div>
-                    <PlusCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    {onlyGoogleMaps ? (
+                      <MapPin className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <PlusCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    )}
                   </button>
                 ))}
 
-                {/* Opzione diretta CREA <testo digitato> sempre disponibile con civico esatto */}
-                <button
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    void handleSelectOnlineCrea(undefined);
-                  }}
-                  className="w-full text-left px-3 py-2.5 bg-slate-950/60 hover:bg-amber-950/40 transition-colors cursor-pointer flex items-center justify-between gap-2"
-                >
-                  <div className="text-xs text-amber-200 font-semibold truncate">
-                    <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-black text-[10px]">
-                      CREA
+                {onlyGoogleMaps &&
+                  !inRicercaOnline &&
+                  !inDettaglioLuogo &&
+                  !missingApiKey &&
+                  !erroreRicercaOnline &&
+                  risultatiOnline.length === 0 && (
+                    <div className="px-3 py-2.5 text-[11px] text-slate-400">
+                      Nessun suggerimento Google Maps trovato. Puoi continuare a scrivere manualmente.
+                    </div>
+                  )}
+
+                {/* Opzione diretta CREA <testo digitato> sempre disponibile quando archiviabili */}
+                {!onlyGoogleMaps && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      void handleSelectOnlineCrea(undefined);
+                    }}
+                    className="w-full text-left px-3 py-2.5 bg-slate-950/60 hover:bg-amber-950/40 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                  >
+                    <div className="text-xs text-amber-200 font-semibold truncate">
+                      <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-black text-[10px]">
+                        CREA
+                      </span>
+                      <span>{query}</span>
+                    </div>
+                    <span className="text-[11px] text-amber-400 font-semibold whitespace-nowrap shrink-0">
+                      Salva così
                     </span>
-                    <span>{query}</span>
-                  </div>
-                  <span className="text-[11px] text-amber-400 font-semibold whitespace-nowrap shrink-0">
-                    Salva così
-                  </span>
-                </button>
+                  </button>
+                )}
               </div>
             </div>
           )}

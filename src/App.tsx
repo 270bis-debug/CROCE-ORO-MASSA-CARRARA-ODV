@@ -3063,6 +3063,10 @@ export default function App() {
 
   // Gestione Iscrizione e Timbratura Presenza GPS per il Volontario
   const handleIscrivitiAlCorso = (corsoId: string, vol: Volontario) => {
+    if (isAdminVistaVolontario || vol.id === 'vol-admin' || vol.id === 'admin-centrale-root' || vol.pin === '4451') {
+      aggiungiNotifica("👁️ Modalità Visualizzazione Amministratore: l'Amministratore non può iscriversi nei corsi.", 'sistema');
+      return;
+    }
     const nomeCompleto = `${vol.nome} ${vol.cognome}`.trim();
     setCorsiFormazione(prev => {
       const agg = prev.map(c => {
@@ -3121,6 +3125,10 @@ export default function App() {
     lezioneId?: string,
     luogoUscitaNome?: string
   ) => {
+    if (isAdminVistaVolontario || vol.id === 'vol-admin' || vol.id === 'admin-centrale-root' || vol.pin === '4451') {
+      aggiungiNotifica("👁️ Modalità Visualizzazione Amministratore: l'Amministratore non può timbrare presenze nei corsi.", 'sistema');
+      return;
+    }
     const nomeCompleto = `${vol.nome} ${vol.cognome}`.trim();
     const orarioAdesso = formatOrarioConSecondi(new Date());
     const dataOggi = formatDateItaly();
@@ -6315,7 +6323,25 @@ export default function App() {
     return isVeroAdminOPresidente;
   }, [accountSimulato, isVeroAdminOPresidente]);
 
-  // Sessione di bordo effettiva (usa la sessione simulata quando Admin/Presidente simula la vista Volontario)
+  // Amministratore root loggato in Centrale/Avanzato (non è un volontario in anagrafica)
+  const isAdminMasterLoggato = Boolean(
+    !accountSimulato &&
+    utenteCentrale &&
+    (utenteCentrale.pin === '4451' ||
+      utenteCentrale.id === 'vol-admin' ||
+      utenteCentrale.id === 'admin-centrale-root' ||
+      (utenteCentrale.isAdmin && !utenteCentrale.id))
+  );
+
+  // Quando l'Amministratore clicca "Accesso Volontario", visualizza il terminale volontario in anteprima virtuale
+  // senza creare o inserire alcun record Amministratore in anagrafica, contabilità, vestiario, turni o timbrature
+  const isAdminVistaVolontario = Boolean(
+    isAdminMasterLoggato &&
+    ruolo === 'volontario' &&
+    !sessioneTurno.attivo
+  );
+
+  // Sessione di bordo effettiva (usa la sessione simulata o la vista volontario dell'Amministratore)
   const sessioneTurnoEffettiva = useMemo<SessioneTurno>(() => {
     if (accountSimulato && ruolo === 'volontario') {
       return {
@@ -6326,8 +6352,20 @@ export default function App() {
         orarioInizio: 'Simulazione'
       };
     }
+    if (isAdminVistaVolontario) {
+      const nomeAdmin = utenteCentrale?.nome
+        ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
+        : 'Amministratore Centrale';
+      return {
+        attivo: true,
+        volontarioId: utenteCentrale?.id || 'admin-centrale-root',
+        volontarioNome: nomeAdmin || 'Amministratore Centrale',
+        qualificaTurno: 'Amministratore',
+        orarioInizio: 'Vista Volontario'
+      };
+    }
     return sessioneTurno;
-  }, [accountSimulato, ruolo, sessioneTurno]);
+  }, [accountSimulato, isAdminVistaVolontario, ruolo, sessioneTurno, utenteCentrale?.nome, utenteCentrale?.cognome, utenteCentrale?.id]);
 
   // Volontario attualmente loggato su questo terminale (fallback anche per nome/cognome in caso di riallineamento ID)
   const volontarioLoggatoCorrente = useMemo(() => {
@@ -6363,7 +6401,7 @@ export default function App() {
       return estraiSoloNome(accountSimulato.nome, accountSimulato.cognome);
     }
 
-    if (ruolo === 'admin') {
+    if (ruolo === 'admin' || isAdminVistaVolontario) {
       const matchAnag =
         (utenteCentrale?.id && volontari.find((v) => v.id === utenteCentrale.id)) ||
         (utenteCentrale?.pin && volontari.find((v) => v.pin === utenteCentrale.pin)) ||
@@ -6402,6 +6440,7 @@ export default function App() {
     return '';
   }, [
     accountSimulato,
+    isAdminVistaVolontario,
     ruolo,
     utenteCentrale?.id,
     utenteCentrale?.pin,
@@ -9597,6 +9636,11 @@ export default function App() {
 
   const handleLogoutVolontario = (forzato: boolean | unknown = false) => {
     const isForzato = forzato === true;
+
+    if (isAdminVistaVolontario) {
+      handleCambiaRuolo();
+      return;
+    }
 
     // Se non vi è alcuna sessione turno attiva (schermata accesso PIN volontario), esci direttamente alla scelta ruolo
     if (!sessioneTurnoRef.current.attivo && !sessioneTurno.attivo) {
@@ -13849,6 +13893,21 @@ export default function App() {
   // Switch ruolo intelligente: chi ha accesso ad almeno un database o sottosezione entra in Accesso Avanzato senza rieffettuare il login
   const handleCambiaRuolo = () => {
     if (ruolo === 'volontario') {
+      if (isAdminVistaVolontario && utenteCentrale) {
+        aggiornaStatoLoginCentrale(utenteCentrale.id || 'vol-admin', true);
+        setRuolo('admin');
+        setProfiloScelto('admin');
+        setAdminSection('dashboard');
+        setLayoutView(typeof window !== 'undefined' && window.innerWidth >= 1280 ? 'both' : 'centrale');
+        try {
+          localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
+          localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
+        } catch {}
+        void markExplicitLoginInPersistenceVault(APP_VERSION);
+        aggiungiNotifica("Ritorno diretto ad Accesso Avanzato (Amministrazione / Centrale).", "centrale");
+        return;
+      }
+
       if (volontarioLoggatoCorrente) {
         if (haAccessoCentraleODatabase(volontarioLoggatoCorrente)) {
           const isPres = Boolean(
@@ -14694,6 +14753,14 @@ export default function App() {
 
   // Avvio autonomo di un Servizio d'Istituto o di Protezione Civile da parte del Volontario
   const handleAvviaServizioAutonomo = (dati: DatiNuovoServizioAutonomo) => {
+    if (isAdminVistaVolontario) {
+      setModalNuovoServizioAutonomoAperta(false);
+      aggiungiNotifica(
+        "👁️ Modalità Visualizzazione Amministratore: consultazione modulo Servizio Autonomo (l'Amministratore non avvia servizi reali a bordo mezzo).",
+        'sistema'
+      );
+      return;
+    }
     try {
       const sessCorr = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current : sessioneTurno;
       const mezzoEffettivo = (dati.mezzo || sessCorr.mezzoScelto || '').trim();
@@ -20246,6 +20313,7 @@ KM TOTALI: ${kmTot} KM`;
 
         const canSwitchRuolo =
           ruolo === 'admin' ||
+          isAdminMasterLoggato ||
           (() => {
             if (volontarioLoggatoCorrente) {
               return haAccessoCentraleODatabase(volontarioLoggatoCorrente);
@@ -22061,6 +22129,7 @@ KM TOTALI: ${kmTot} KM`;
                           });
                           setModalChecklistPostTimbraturaAperta(true);
                         }}
+                        isAdminPreview={isAdminVistaVolontario}
                       />
 
                       {/* Telemetria GPS in Tempo Reale Bordo Mezzo (senza pulsante Servizio Autonomo duplicato) */}
@@ -24431,31 +24500,44 @@ KM TOTALI: ${kmTot} KM`;
                 <div className={`mt-auto border-t border-slate-200 bg-slate-50/95 px-6 py-3 flex items-center justify-center z-20 ${
                   layoutView === 'smartphone' ? 'rounded-b-xl sm:rounded-b-2xl' : 'rounded-b-[26px]'
                 }`}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (sessioneTurno.attivo) {
-                        const haServizioAttivo = Boolean(
-                          (missione || missioneVisualizzata) &&
-                          !(missione?.archiviata || missioneVisualizzata?.archiviata) &&
-                          !(missione?.annullata || missioneVisualizzata?.annullata) &&
-                          !schedaCompletataBloccata
-                        );
-                        if (haServizioAttivo) {
-                          handleLogoutVolontario(false);
+                  {isAdminVistaVolontario ? (
+                    <button
+                      type="button"
+                      onClick={handleCambiaRuolo}
+                      className="w-full max-w-[260px] py-2.5 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all cursor-pointer border border-amber-700"
+                      style={{ backgroundColor: '#f59e0b', color: '#020617' }}
+                      title="Torna alla postazione Amministrazione / Centrale Operativa"
+                    >
+                      <Unlock className="w-4 h-4 shrink-0" />
+                      <span>Torna ad Accesso Avanzato</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (sessioneTurno.attivo) {
+                          const haServizioAttivo = Boolean(
+                            (missione || missioneVisualizzata) &&
+                            !(missione?.archiviata || missioneVisualizzata?.archiviata) &&
+                            !(missione?.annullata || missioneVisualizzata?.annullata) &&
+                            !schedaCompletataBloccata
+                          );
+                          if (haServizioAttivo) {
+                            handleLogoutVolontario(false);
+                          } else {
+                            setModalConfermaFineTurnoVolontario(true);
+                          }
                         } else {
-                          setModalConfermaFineTurnoVolontario(true);
+                          handleLogoutVolontario(false);
                         }
-                      } else {
-                        handleLogoutVolontario(false);
-                      }
-                    }}
-                    className="w-full max-w-[220px] py-2.5 px-5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-red-600/20 active:scale-95 transition-all cursor-pointer border border-red-700"
-                    title="Esci dall'account e termina l'eventuale turno registrando l'uscita"
-                  >
-                    <LogOut className="w-4 h-4 text-white shrink-0" />
-                    <span>Esci</span>
-                  </button>
+                      }}
+                      className="w-full max-w-[220px] py-2.5 px-5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-red-600/20 active:scale-95 transition-all cursor-pointer border border-red-700"
+                      title="Esci dall'account e termina l'eventuale turno registrando l'uscita"
+                    >
+                      <LogOut className="w-4 h-4 text-white shrink-0" />
+                      <span>Esci</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -30322,7 +30404,7 @@ KM TOTALI: ${kmTot} KM`;
         })();
         const isRootMasterAdmin =
           !accountSimulato &&
-          ruolo === 'admin' &&
+          (ruolo === 'admin' || isAdminVistaVolontario) &&
           (!utenteCentraleLive?.id || utenteCentraleLive.id === 'admin-centrale-root') &&
           Boolean(utenteCentraleLive?.isAdmin || utenteCentraleLive?.pin === '4451');
 
@@ -30564,7 +30646,7 @@ KM TOTALI: ${kmTot} KM`;
       )}
 
       {/* MODALE DEDICATA TIMBRATURA PRESENZA GPS VOLONTARIO (APERTA DAL BOTTONE PENNELLO O AL LOGIN IN TURNO) */}
-      {modalTimbraturaVolontarioAperta && sessioneTurno.attivo && (
+      {modalTimbraturaVolontarioAperta && sessioneTurnoEffettiva.attivo && (
         <div
           className="fixed inset-0 bg-black/85 z-[9995] flex items-center justify-center p-2 sm:p-4"
           onClick={(e) => {
@@ -30582,7 +30664,7 @@ KM TOTALI: ${kmTot} KM`;
                     Timbratura Presenza & Ore di Servizio
                   </h3>
                   <p className="text-[10px] text-slate-400 truncate">
-                    {sessioneTurno.volontarioNome} • GPS Raggio 20m & Registro Annuale
+                    {sessioneTurnoEffettiva.volontarioNome} • GPS Raggio 20m & Registro Annuale
                   </p>
                 </div>
               </div>
@@ -30619,9 +30701,9 @@ KM TOTALI: ${kmTot} KM`;
               style={{ WebkitOverflowScrolling: 'touch' }}
             >
               <PannelloTimbraturaVolontario
-                volontarioId={sessioneTurno.volontarioId || ''}
-                volontarioNome={sessioneTurno.volontarioNome || 'Volontario'}
-                qualifica={sessioneTurno.qualificaTurno}
+                volontarioId={sessioneTurnoEffettiva.volontarioId || ''}
+                volontarioNome={sessioneTurnoEffettiva.volontarioNome || 'Volontario'}
+                qualifica={sessioneTurnoEffettiva.qualificaTurno}
                 posizioneGps={posizioneVolontario}
                 onAggiornaPosizioneGps={setPosizioneVolontario}
                 sedi={sediAssociative}
@@ -30631,6 +30713,7 @@ KM TOTALI: ${kmTot} KM`;
                 luoghiTimbratura={luoghiTimbratura}
                 corsiFormazione={corsiFormazione}
                 turni={turniSedi}
+                readOnlyAdminPreview={isAdminVistaVolontario}
                 servizioAttivo={(() => {
                   const mTarget =
                     (missioneVisualizzata && !missioneVisualizzata.archiviata ? missioneVisualizzata : null) ||
@@ -32345,6 +32428,7 @@ KM TOTALI: ${kmTot} KM`;
               volontarioLoggatoId={sessioneTurnoEffettiva.volontarioId}
               isAdmin={false}
               isMonitorMode={false}
+              isAdminPreviewVolontario={isAdminVistaVolontario}
               onAggiornaTurni={handleAggiornaTurni}
               onRefreshAutomatico={() => {
                 realtime.refreshPublicBoard().catch(() => {});
@@ -32504,7 +32588,7 @@ KM TOTALI: ${kmTot} KM`;
             ? volontari.find((v) => v.id === utenteCentraleLive.id)?.pinHash
             : undefined)
         }
-        isAdmin={isCentraleAdmin}
+        isAdmin={isCentraleAdmin && !isAdminVistaVolontario}
         isPresidente={Boolean(volontarioLoggatoCorrente?.caricaConsiglioDirettivo?.toLowerCase().includes('presidente') || utenteCentraleLive?.caricaConsiglioDirettivo?.toLowerCase().includes('presidente'))}
         sezioneVolontarioNome={(() => {
           const accountRef = volontarioLoggatoCorrente || utenteCentraleLive;
@@ -32778,11 +32862,11 @@ KM TOTALI: ${kmTot} KM`;
       {/* MODALE AVVIO SERVIZIO AUTONOMO (ISTITUTO O PROTEZIONE CIVILE) */}
       {/* ------------------------------------------------------------- */}
       <ModalNuovoServizioAutonomo
-        isOpen={modalNuovoServizioAutonomoAperta && Boolean(profiloScelto) && ruolo === 'volontario' && sessioneTurno.attivo}
+        isOpen={modalNuovoServizioAutonomoAperta && Boolean(profiloScelto) && ruolo === 'volontario' && sessioneTurnoEffettiva.attivo}
         onClose={() => setModalNuovoServizioAutonomoAperta(false)}
-        volontarioNome={sessioneTurno.volontarioNome || 'Volontario'}
-        volontarioId={sessioneTurno.volontarioId}
-        mezzoPredefinito={sessioneTurno.mezzoScelto || ''}
+        volontarioNome={sessioneTurnoEffettiva.volontarioNome || 'Volontario'}
+        volontarioId={sessioneTurnoEffettiva.volontarioId}
+        mezzoPredefinito={sessioneTurnoEffettiva.mezzoScelto || ''}
         flottaMezzi={FLOTTA_COMPLETA}
         getKmInizialiSuggeriti={getUltimiKmMezzo}
         knownAddresses={tuttiIndirizziNotiArchivio}
