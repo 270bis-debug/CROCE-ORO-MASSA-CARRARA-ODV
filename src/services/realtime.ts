@@ -508,6 +508,62 @@ export interface CloudSaveStatus {
   lastError: string | null;
 }
 
+export type SyncBadgeStatus = 'synced' | 'pending' | 'syncing' | 'offline_error';
+
+export interface SyncBadgeState {
+  status: SyncBadgeStatus;
+  pendingCount: number;
+  lastError?: string;
+}
+
+function isVolatileConfigDiffKey(key: string): boolean {
+  return (
+    key === 'createdAt' ||
+    key === 'updatedAt' ||
+    key === 'syncedAt' ||
+    key === 'lastSyncedAt' ||
+    key.endsWith('UpdatedAt')
+  );
+}
+
+function canonicalizeConfigForDiff(value: any): any {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+    return undefined;
+  }
+  if (value === null || typeof value !== 'object') {
+    if (typeof value === 'number' && !Number.isFinite(value)) return 0;
+    return value;
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => {
+      const normalized = canonicalizeConfigForDiff(item);
+      return normalized === undefined ? null : normalized;
+    });
+  }
+  const out: Record<string, any> = {};
+  const keys = Object.keys(value).sort();
+  for (const k of keys) {
+    if (isVolatileConfigDiffKey(k)) continue;
+    const normalized = canonicalizeConfigForDiff(value[k]);
+    if (normalized !== undefined) {
+      out[k] = normalized;
+    }
+  }
+  return out;
+}
+
+function computeConfigPayloadSignature(payload: Record<string, any> | null | undefined): string {
+  if (!payload || typeof payload !== 'object') return '';
+  try {
+    return JSON.stringify(canonicalizeConfigForDiff(payload));
+  } catch {
+    return '';
+  }
+}
+
 const SHARD_LABELS_IT: Record<SyncShardId, string> = {
   mission: 'Centrale & Missione',
   volontari: 'Volontari & Anagrafiche',
@@ -623,6 +679,14 @@ class RealtimeService {
   private shardDirtyTimers: Partial<Record<SyncShardId, any>> = {};
   private firestoreFlushInFlight: Partial<Record<SyncShardId, boolean>> = {};
   private firestoreNeedsFollowup: Partial<Record<SyncShardId, boolean>> = {};
+  private readonly CONFIG_DEBOUNCE_MS = 5000;
+  private readonly CONFIG_LOW_PRIORITY_DEBOUNCE_MS = 60000;
+  private readonly CONFIG_CACHE_STORAGE_KEY = 'CROCE_ORO_CONFIG_SHARD_CACHE_V1';
+  private configDebounceTargetAt: number = 0;
+  private configFollowupDebounceMs: number = 0;
+  private lastSyncedConfigPayloadSig: string = '';
+  private syncBadgeInFlightShards: Set<SyncShardId> = new Set();
+  private lastEmittedSyncBadgeSig: string = '';
   private pinSyncFlushInFlight: Partial<Record<SyncShardId, boolean>> = {};
   private pinSyncNeedsFollowup: Partial<Record<SyncShardId, boolean>> = {};
   private readonly VOLUNTEER_SAFE_PIN_SHARDS = new Set<SyncShardId>(['mission', 'turni', 'bacheca']);
@@ -1023,10 +1087,28 @@ class RealtimeService {
     const low = String(msg || '').toLowerCase();
     return (
       low.includes('resource-exhausted') ||
+      low.includes('resource_exhausted') ||
       low.includes('quota') ||
       low.includes('too many requests') ||
       low.includes('429')
     );
+  }
+
+  private isPermissionDeniedErrorMessage(msg?: string): boolean {
+    const low = String(msg || '').toLowerCase();
+    return (
+      low.includes('permission-denied') ||
+      low.includes('permission_denied') ||
+      low.includes('missing or insufficient permissions')
+    );
+  }
+
+  private persistConfigShardCacheToLocalStorage() {
+    if (typeof window === 'undefined') return;
+    try {
+      const snapshot = this.getShardPayloadFromCache('config');
+      localStorage.setItem(this.CONFIG_CACHE_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {}
   }
 
   private persistDirtyLocalShards() {
@@ -1109,6 +1191,14 @@ class RealtimeService {
         break;
       }
       case 'config': {
+        const cachedConfig = readJson(this.CONFIG_CACHE_STORAGE_KEY);
+        if (cachedConfig && typeof cachedConfig === 'object' && !Array.isArray(cachedConfig)) {
+          for (const [k, v] of Object.entries(cachedConfig)) {
+            if (v !== undefined && this.cloudState[k] === undefined) {
+              this.cloudState[k] = v;
+            }
+          }
+        }
         const sedi = readJson('CROCE_ORO_SEDI_COMPLETE');
         if (Array.isArray(sedi)) this.cloudState.sedi = normalizzaListaSediAssociative(sedi);
         setIfArray('mezziFlotta', 'CROCE_ORO_MEZZI_FLOTTA');
@@ -1165,10 +1255,11 @@ class RealtimeService {
       shardId,
       updatedAt: Date.now(),
       reason,
-      lastError: lastError ?? prev?.lastError,
+      lastError: reason === 'pending_sync' ? undefined : (lastError ?? prev?.lastError),
       attempts: reason === 'pending_sync' ? (prev?.attempts || 0) : (prev?.attempts || 0) + 1,
     };
     this.persistDirtyLocalShards();
+    this.emitSyncBadgeState();
     if (immediateNotify || reason !== 'pending_sync') {
       this.emitCloudSaveStatus();
     } else {
@@ -1181,10 +1272,13 @@ class RealtimeService {
   }
 
   private markShardCloudSynced(shardId: SyncShardId) {
-    if (!this.dirtyLocalShards[shardId]) return;
-    delete this.dirtyLocalShards[shardId];
-    this.persistDirtyLocalShards();
-    this.emitCloudSaveStatus();
+    const hadDirty = Boolean(this.dirtyLocalShards[shardId]);
+    if (hadDirty) {
+      delete this.dirtyLocalShards[shardId];
+      this.persistDirtyLocalShards();
+      this.emitCloudSaveStatus();
+    }
+    this.emitSyncBadgeState();
   }
 
   public hasActiveCloudWriteChannel(): boolean {
@@ -1268,6 +1362,89 @@ class RealtimeService {
 
   private emitCloudSaveStatus() {
     this.emit('cloud_save_status', this.getCloudSaveStatus());
+    this.emitSyncBadgeState();
+  }
+
+  private computeSyncBadgeState(): SyncBadgeState {
+    const pendingSet = new Set<SyncShardId>();
+    for (const sid of Object.keys(this.dirtyLocalShards) as SyncShardId[]) {
+      if (this.dirtyLocalShards[sid]) pendingSet.add(sid);
+    }
+    for (const sid of Object.keys(this.shardDirtyTimers) as SyncShardId[]) {
+      if (this.shardDirtyTimers[sid]) pendingSet.add(sid);
+    }
+    for (const sid of Object.keys(this.shardRetryTimers) as SyncShardId[]) {
+      if (this.shardRetryTimers[sid]) pendingSet.add(sid);
+    }
+
+    const inFlightCount =
+      this.syncBadgeInFlightShards.size +
+      (Object.keys(this.firestoreFlushInFlight) as SyncShardId[]).filter(
+        (sid) => this.firestoreFlushInFlight[sid] && !this.syncBadgeInFlightShards.has(sid)
+      ).length;
+
+    const pendingCount = pendingSet.size;
+    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+    const records = Object.values(this.dirtyLocalShards)
+      .filter((r): r is DirtyLocalShardRecord => Boolean(r))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+
+    const hasWriter = this.hasActiveCloudWriteChannel();
+    const authBooting = this.isCloudAuthStillInitializing();
+    const errorRecord = records.find(
+      (r) =>
+        r.reason === 'quota_exceeded' ||
+        r.reason === 'network_or_write_error' ||
+        (r.reason === 'no_cloud_session' && !hasWriter && !authBooting)
+    );
+
+    if (inFlightCount > 0 || this.isRetryingDirtyShards) {
+      return {
+        status: 'syncing',
+        pendingCount: Math.max(pendingCount, inFlightCount),
+      };
+    }
+
+    if (pendingCount > 0 && (!isOnline || Boolean(errorRecord))) {
+      return {
+        status: 'offline_error',
+        pendingCount,
+        lastError:
+          errorRecord?.lastError ||
+          (!isOnline ? 'Dispositivo offline: modifiche salvate in locale.' : undefined),
+      };
+    }
+
+    if (pendingCount > 0) {
+      return {
+        status: 'pending',
+        pendingCount,
+      };
+    }
+
+    return {
+      status: 'synced',
+      pendingCount: 0,
+    };
+  }
+
+  public getSyncBadgeState(): SyncBadgeState {
+    return this.computeSyncBadgeState();
+  }
+
+  private emitSyncBadgeState() {
+    const next = this.computeSyncBadgeState();
+    const sig = `${next.status}|${next.pendingCount}|${next.lastError || ''}`;
+    if (sig === this.lastEmittedSyncBadgeSig) return;
+    this.lastEmittedSyncBadgeSig = sig;
+    this.emit('sync_badge_state', next);
+  }
+
+  public subscribeSyncBadgeState(cb: (state: SyncBadgeState) => void): () => void {
+    try {
+      cb(this.getSyncBadgeState());
+    } catch {}
+    return this.on('sync_badge_state', cb);
   }
 
   private withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
@@ -1702,7 +1879,31 @@ class RealtimeService {
         if (this.shardDirtyTimers[shardId]) {
           clearTimeout(this.shardDirtyTimers[shardId]);
           delete this.shardDirtyTimers[shardId];
-          this.flushShardToFirestore(shardId).catch(() => {});
+          if (shardId === 'config') {
+            this.configDebounceTargetAt = 0;
+            if (this.firebaseSession.isAuthorized && !this.firestoreFlushInFlight['config']) {
+              this.firestoreFlushInFlight['config'] = true;
+              this.flushShardToFirestore('config', { preferRest: true, keepalive: true })
+                .catch((err) => {
+                  const errMsg = err?.message || 'Errore salvataggio Cloud (config)';
+                  const isQuota = this.isQuotaErrorMessage(errMsg);
+                  this.markShardDirtyLocal(
+                    'config',
+                    isQuota ? 'quota_exceeded' : 'network_or_write_error',
+                    errMsg,
+                    true
+                  );
+                })
+                .finally(() => {
+                  this.firestoreFlushInFlight['config'] = false;
+                  this.emitSyncBadgeState();
+                });
+            } else {
+              this.emitSyncBadgeState();
+            }
+          } else {
+            this.flushShardToFirestore(shardId).catch(() => {});
+          }
         }
       });
       (Object.keys(this.pinSyncWriteTimers) as SyncShardId[]).forEach((shardId) => {
@@ -1792,9 +1993,11 @@ class RealtimeService {
     window.addEventListener('pagehide', flushPending);
     window.addEventListener('offline', () => {
       this.emitOfflineQueueStatus();
+      this.emitSyncBadgeState();
     });
     window.addEventListener('online', () => {
       this.emitOfflineQueueStatus();
+      this.emitSyncBadgeState();
       this.forceReconnectWebSocket();
       wakeTransport();
       setTimeout(() => {
@@ -1808,6 +2011,9 @@ class RealtimeService {
         flushPending();
       } else if (document.visibilityState === 'visible') {
         wakeTransport();
+        if (this.dirtyLocalShards['config'] && navigator.onLine !== false) {
+          void this.retryDirtyLocalShards();
+        }
       }
     });
   }
@@ -1824,6 +2030,9 @@ class RealtimeService {
       }
       if (res.data.payload && typeof res.data.payload === 'object') {
         this.applyCloudShardPayload(shardId, res.data.payload, true);
+        if (shardId === 'config' && !this.dirtyLocalShards['config']) {
+          this.lastSyncedConfigPayloadSig = computeConfigPayloadSignature(res.data.payload);
+        }
       }
     }
   }
@@ -5106,6 +5315,9 @@ class RealtimeService {
               }
             } else if (!fromLocalPendingWrite || isFirstSnapshot) {
               this.applyCloudShardPayload(shardId, payload, !isFirstSnapshot && !fromLocalPendingWrite);
+              if (shardId === 'config' && !fromLocalPendingWrite && !this.dirtyLocalShards['config']) {
+                this.lastSyncedConfigPayloadSig = computeConfigPayloadSignature(payload);
+              }
             }
             if (shardId === 'bacheca') {
               if (this.pendingBachecaAcksQueue.length > 0) {
@@ -6712,8 +6924,35 @@ class RealtimeService {
     this.emit('POLL_SYNC', { ...this.cloudState });
   }
 
-  private scheduleShardWrite(shardId: SyncShardId, patch: Record<string, any>) {
+  private scheduleConfigDebounceTimer(debounceMs: number) {
+    const delayMs = Math.max(this.CONFIG_DEBOUNCE_MS, debounceMs);
+    if (this.shardDirtyTimers['config']) {
+      // Se è già attivo un timer (5s o 60s) e la nuova richiesta è a bassa priorità (>= 60s), accoda sul timer esistente
+      if (delayMs >= this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS && this.configDebounceTargetAt > 0) {
+        this.emitSyncBadgeState();
+        return;
+      }
+      clearTimeout(this.shardDirtyTimers['config']);
+      delete this.shardDirtyTimers['config'];
+    }
+    this.configDebounceTargetAt = Date.now() + delayMs;
+    this.shardDirtyTimers['config'] = setTimeout(() => {
+      delete this.shardDirtyTimers['config'];
+      this.configDebounceTargetAt = 0;
+      this.flushShardToFirestoreWithRetry('config');
+    }, delayMs);
+    this.emitSyncBadgeState();
+  }
+
+  private scheduleShardWrite(
+    shardId: SyncShardId,
+    patch: Record<string, any>,
+    options?: { debounceMs?: number }
+  ) {
     Object.assign(this.cloudState, patch);
+    if (shardId === 'config') {
+      this.persistConfigShardCacheToLocalStorage();
+    }
 
     const hasFirestoreWriter = Boolean(this.firebaseSession.isAuthorized);
     const hasPinSyncWriter = Boolean(this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured');
@@ -6780,7 +7019,33 @@ class RealtimeService {
       delete this.shardRetryTimers[shardId];
     }
 
-    // Salvataggio Cloud ISTANTANEO (leading-edge 0ms):
+    if (shardId === 'config') {
+      const patchKeys = Object.keys(patch || {});
+      const isLowPriorityConfigOnly =
+        patchKeys.length > 0 &&
+        patchKeys.every((k) => k === 'auditLog' || /^promemoria.*Inviat/i.test(k));
+      const debounceMs =
+        typeof options?.debounceMs === 'number'
+          ? Math.max(this.CONFIG_DEBOUNCE_MS, options.debounceMs)
+          : isLowPriorityConfigOnly
+          ? this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS
+          : this.CONFIG_DEBOUNCE_MS;
+
+      if (this.firestoreFlushInFlight['config']) {
+        this.firestoreNeedsFollowup['config'] = true;
+        this.configFollowupDebounceMs =
+          this.configFollowupDebounceMs > 0
+            ? Math.min(this.configFollowupDebounceMs, debounceMs)
+            : debounceMs;
+        this.emitSyncBadgeState();
+        return;
+      }
+
+      this.scheduleConfigDebounceTimer(debounceMs);
+      return;
+    }
+
+    // Salvataggio Cloud ISTANTANEO (leading-edge 0ms) per gli altri shard operativi:
     // raggruppa solo le chiamate sincrone nello stesso tick e, se una scrittura è già in volo, accoda 1 solo follow-up immediato.
     if (this.firestoreFlushInFlight[shardId]) {
       this.firestoreNeedsFollowup[shardId] = true;
@@ -6793,6 +7058,7 @@ class RealtimeService {
       delete this.shardDirtyTimers[shardId];
       this.flushShardToFirestoreWithRetry(shardId);
     }, 0);
+    this.emitSyncBadgeState();
   }
 
   private getPinSyncEndpointUrl(): string {
@@ -7274,6 +7540,7 @@ class RealtimeService {
 
   private flushShardToFirestoreWithRetry(shardId: SyncShardId, attempt = 0) {
     this.firestoreFlushInFlight[shardId] = true;
+    this.emitSyncBadgeState();
     this.withTimeout(
       this.flushShardToFirestore(shardId),
       35000,
@@ -7293,7 +7560,8 @@ class RealtimeService {
         this.lastError = errMsg;
         this.recomputeConnectionStatus();
         const isQuota = this.isQuotaErrorMessage(errMsg);
-        if (!isQuota && attempt < 2 && this.firebaseSession.isAuthorized) {
+        const isPermDenied = this.isPermissionDeniedErrorMessage(errMsg);
+        if (!isQuota && !isPermDenied && attempt < 2 && this.firebaseSession.isAuthorized) {
           const backoffMs = attempt === 0 ? 1500 : 4500;
           if (this.shardRetryTimers[shardId]) {
             clearTimeout(this.shardRetryTimers[shardId]);
@@ -7302,10 +7570,13 @@ class RealtimeService {
             delete this.shardRetryTimers[shardId];
             this.flushShardToFirestoreWithRetry(shardId, attempt + 1);
           }, backoffMs);
+          this.emitSyncBadgeState();
         } else {
-          // Tutti i tentativi falliti o quota Firebase esaurita: segnala subito all'utente e mantieni protetto in locale!
+          // Tutti i tentativi falliti, quota Firebase esaurita o permessi negati definitivi: mantieni protetto in locale!
           const friendlyMsg = isQuota
             ? 'Quota giornaliera Firebase raggiunta: le modifiche restano protette in locale sul dispositivo.'
+            : isPermDenied
+            ? `Permessi Firestore negati (${errMsg}): le modifiche restano protette in locale.`
             : `Salvataggio Cloud non riuscito (${errMsg}): le modifiche restano protette in locale.`;
           this.markShardDirtyLocal(
             shardId,
@@ -7319,8 +7590,15 @@ class RealtimeService {
         this.firestoreFlushInFlight[shardId] = false;
         if (this.firestoreNeedsFollowup[shardId] && this.firebaseSession.isAuthorized) {
           delete this.firestoreNeedsFollowup[shardId];
-          this.flushShardToFirestoreWithRetry(shardId, 0);
+          if (shardId === 'config') {
+            const nextDelay = this.configFollowupDebounceMs || this.CONFIG_DEBOUNCE_MS;
+            this.configFollowupDebounceMs = 0;
+            this.scheduleConfigDebounceTimer(nextDelay);
+          } else {
+            this.flushShardToFirestoreWithRetry(shardId, 0);
+          }
         }
+        this.emitSyncBadgeState();
       });
   }
 
@@ -7554,44 +7832,72 @@ class RealtimeService {
     }
   }
 
-  private async flushShardToFirestore(shardId: SyncShardId) {
+  private async flushShardToFirestore(
+    shardId: SyncShardId,
+    options?: { preferRest?: boolean; keepalive?: boolean }
+  ) {
     if (!this.firebaseSession.isAuthorized) return;
     const payload = this.getShardPayloadFromCache(shardId);
-    const newVer = await writeShardDoc(
-      shardId,
-      payload,
-      this.shardVersions[shardId] || 0,
-      this.shardExists[shardId]
-    );
-    this.shardExists[shardId] = true;
-    this.shardVersions[shardId] = newVer;
-    this.markShardCloudSynced(shardId);
-    if (shardId === 'volontari' && Array.isArray(payload?.volontari)) {
-      syncPinResetProfilesFirestore(payload.volontari, this.pinResetProfilesReconciling).catch(() => {});
-      syncPublicVolunteerRosterFirestore(payload.volontari, payload.volontariEliminatiIds).catch(() => {});
+    const configSig = shardId === 'config' ? computeConfigPayloadSignature(payload) : '';
+    if (
+      shardId === 'config' &&
+      this.shardExists['config'] &&
+      this.lastSyncedConfigPayloadSig &&
+      configSig &&
+      configSig === this.lastSyncedConfigPayloadSig
+    ) {
+      this.syncBadgeInFlightShards.delete(shardId);
+      this.markShardCloudSynced('config');
+      return;
     }
-    if (shardId === 'turni' || shardId === 'config') {
-      const currTurni = shardId === 'turni' && Array.isArray(payload?.turni)
-        ? payload.turni
-        : Array.isArray(this.cloudState.turni)
-          ? this.cloudState.turni
-          : [];
-      const currSedi = shardId === 'config' && Array.isArray(payload?.sedi)
-        ? payload.sedi
-        : Array.isArray(this.cloudState.sedi)
-          ? this.cloudState.sedi
-          : [];
-      if (currTurni.length > 0 || currSedi.length > 0) {
-        syncPublicBoardFirestore(currTurni, currSedi).catch(() => {});
+
+    this.syncBadgeInFlightShards.add(shardId);
+    this.emitSyncBadgeState();
+    try {
+      const newVer = await writeShardDoc(
+        shardId,
+        payload,
+        this.shardVersions[shardId] || 0,
+        this.shardExists[shardId],
+        options
+      );
+      this.shardExists[shardId] = true;
+      this.shardVersions[shardId] = newVer;
+      if (shardId === 'config' && configSig) {
+        this.lastSyncedConfigPayloadSig = configSig;
       }
-    }
-    if (shardId === 'bacheca' || shardId === 'timbrature' || shardId === 'config') {
-      const overrides: { bacheca?: any[]; sedi?: any[]; timbrature?: any[] } = {};
-      if (shardId === 'bacheca' && Array.isArray(payload?.bacheca)) overrides.bacheca = payload.bacheca;
-      if (shardId === 'config' && Array.isArray(payload?.sedi)) overrides.sedi = payload.sedi;
-      if (shardId === 'timbrature' && Array.isArray(payload?.timbrature)) overrides.timbrature = payload.timbrature;
-      // force=false: pubblica su public_raspberry solo se la firma dei dati è realmente cambiata
-      this.publishRaspberryBoardNow(overrides, false).catch(() => {});
+      this.syncBadgeInFlightShards.delete(shardId);
+      this.markShardCloudSynced(shardId);
+      if (shardId === 'volontari' && Array.isArray(payload?.volontari)) {
+        syncPinResetProfilesFirestore(payload.volontari, this.pinResetProfilesReconciling).catch(() => {});
+        syncPublicVolunteerRosterFirestore(payload.volontari, payload.volontariEliminatiIds).catch(() => {});
+      }
+      if (shardId === 'turni' || shardId === 'config') {
+        const currTurni = shardId === 'turni' && Array.isArray(payload?.turni)
+          ? payload.turni
+          : Array.isArray(this.cloudState.turni)
+            ? this.cloudState.turni
+            : [];
+        const currSedi = shardId === 'config' && Array.isArray(payload?.sedi)
+          ? payload.sedi
+          : Array.isArray(this.cloudState.sedi)
+            ? this.cloudState.sedi
+            : [];
+        if (currTurni.length > 0 || currSedi.length > 0) {
+          syncPublicBoardFirestore(currTurni, currSedi).catch(() => {});
+        }
+      }
+      if (shardId === 'bacheca' || shardId === 'timbrature' || shardId === 'config') {
+        const overrides: { bacheca?: any[]; sedi?: any[]; timbrature?: any[] } = {};
+        if (shardId === 'bacheca' && Array.isArray(payload?.bacheca)) overrides.bacheca = payload.bacheca;
+        if (shardId === 'config' && Array.isArray(payload?.sedi)) overrides.sedi = payload.sedi;
+        if (shardId === 'timbrature' && Array.isArray(payload?.timbrature)) overrides.timbrature = payload.timbrature;
+        // force=false: pubblica su public_raspberry solo se la firma dei dati è realmente cambiata
+        this.publishRaspberryBoardNow(overrides, false).catch(() => {});
+      }
+    } finally {
+      this.syncBadgeInFlightShards.delete(shardId);
+      this.emitSyncBadgeState();
     }
   }
 
@@ -7758,6 +8064,9 @@ class RealtimeService {
           }
           if (res.data.payload && typeof res.data.payload === 'object') {
             this.applyCloudShardPayload(shardId, res.data.payload, false);
+            if (shardId === 'config' && !this.dirtyLocalShards['config']) {
+              this.lastSyncedConfigPayloadSig = computeConfigPayloadSignature(res.data.payload);
+            }
             shardsRead.push(shardId);
           }
         }
@@ -10142,39 +10451,61 @@ class RealtimeService {
       case 'UPDATE_PROMEMORIA_COMPLEANNI':
         if (data?.promemoriaCompleanniInviati && typeof data.promemoriaCompleanniInviati === 'object') {
           const merged = this.mergePromemoriaCompleanniMap(data.promemoriaCompleanniInviati);
-          this.scheduleShardWrite('config', {
-            promemoriaCompleanniInviati: merged,
-          });
+          this.scheduleShardWrite(
+            'config',
+            { promemoriaCompleanniInviati: merged },
+            { debounceMs: this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS }
+          );
         }
         break;
       case 'UPDATE_PROMEMORIA_TURNI':
         if (data?.promemoriaTurniInviati && typeof data.promemoriaTurniInviati === 'object') {
           const merged = this.mergeSimpleReminderMap('CROCE_ORO_PROMEMORIA_TURNI_LOG_V1', 'promemoriaTurniInviati', data.promemoriaTurniInviati, 21);
-          this.scheduleShardWrite('config', { promemoriaTurniInviati: merged });
+          this.scheduleShardWrite(
+            'config',
+            { promemoriaTurniInviati: merged },
+            { debounceMs: this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS }
+          );
         }
         break;
       case 'UPDATE_PROMEMORIA_SCADENZE_FISCALI':
         if (data?.promemoriaScadenzeFiscaliInviate && typeof data.promemoriaScadenzeFiscaliInviate === 'object') {
           const merged = this.mergeSimpleReminderMap('CROCE_ORO_PROMEMORIA_FISCALI_LOG_V1', 'promemoriaScadenzeFiscaliInviate', data.promemoriaScadenzeFiscaliInviate, 120);
-          this.scheduleShardWrite('config', { promemoriaScadenzeFiscaliInviate: merged });
+          this.scheduleShardWrite(
+            'config',
+            { promemoriaScadenzeFiscaliInviate: merged },
+            { debounceMs: this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS }
+          );
         }
         break;
       case 'UPDATE_PROMEMORIA_SCADENZE_MEZZI':
         if (data?.promemoriaScadenzeMezziInviate && typeof data.promemoriaScadenzeMezziInviate === 'object') {
           const merged = this.mergeSimpleReminderMap('CROCE_ORO_PROMEMORIA_MEZZI_LOG_V1', 'promemoriaScadenzeMezziInviate', data.promemoriaScadenzeMezziInviate, 45);
-          this.scheduleShardWrite('config', { promemoriaScadenzeMezziInviate: merged });
+          this.scheduleShardWrite(
+            'config',
+            { promemoriaScadenzeMezziInviate: merged },
+            { debounceMs: this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS }
+          );
         }
         break;
       case 'UPDATE_PROMEMORIA_TURNI_SCOPERTI':
         if (data?.promemoriaTurniScopertiInviati && typeof data.promemoriaTurniScopertiInviati === 'object') {
           const merged = this.mergeSimpleReminderMap('CROCE_ORO_PROMEMORIA_TURNI_SCOPERTI_LOG_V1', 'promemoriaTurniScopertiInviati', data.promemoriaTurniScopertiInviati, 14);
-          this.scheduleShardWrite('config', { promemoriaTurniScopertiInviati: merged });
+          this.scheduleShardWrite(
+            'config',
+            { promemoriaTurniScopertiInviati: merged },
+            { debounceMs: this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS }
+          );
         }
         break;
       case 'UPDATE_AUDIT_LOG':
         if (Array.isArray(data?.auditLog)) {
           const merged = mergeAuditLogEntries(getAuditLogEntries(), data.auditLog);
-          this.scheduleShardWrite('config', { auditLog: merged });
+          this.scheduleShardWrite(
+            'config',
+            { auditLog: merged },
+            { debounceMs: this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS }
+          );
         }
         break;
       case 'UPDATE_LIBRI_SOCIALI':

@@ -602,12 +602,33 @@ function raceWithTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: str
   });
 }
 
+function isNonRetryableFirestoreError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  const status = String(err?.status || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    status === 'RESOURCE_EXHAUSTED' ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('too many requests') ||
+    msg.includes('429') ||
+    code === 'permission-denied' ||
+    status === 'PERMISSION_DENIED' ||
+    msg.includes('permission-denied') ||
+    msg.includes('permission_denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+}
+
 function isTransientFirestoreSdkFailure(err: any): boolean {
+  if (isNonRetryableFirestoreError(err)) {
+    return false;
+  }
   const code = String(err?.code || '').toLowerCase();
   const msg = String(err?.message || '').toLowerCase();
   if (
-    code === 'permission-denied' ||
-    code === 'resource-exhausted' ||
     code === 'invalid-argument' ||
     code === 'unauthenticated'
   ) {
@@ -940,7 +961,8 @@ async function writeShardDocViaRest(
   knownCurrentVersion: number,
   alreadyExists: boolean,
   user: User,
-  email: string
+  email: string,
+  options?: { keepalive?: boolean }
 ): Promise<number> {
   const idToken = await user.getIdToken();
   const dbPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
@@ -958,18 +980,41 @@ async function writeShardDocViaRest(
   const nextVersion = Math.max(1, knownCurrentVersion + 1);
 
   const commitWrite = async (writeObj: Record<string, any>): Promise<Response> => {
-    return fetchWithAbortTimeout(
-      commitUrl,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
+    const bodyStr = JSON.stringify({ writes: [writeObj] });
+    const utf8Len =
+      typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(bodyStr).length : bodyStr.length * 2;
+    const canUseKeepalive = Boolean(options?.keepalive) && utf8Len <= 60000;
+    try {
+      return await fetchWithAbortTimeout(
+        commitUrl,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: bodyStr,
+          ...(canUseKeepalive ? { keepalive: true } : {}),
         },
-        body: JSON.stringify({ writes: [writeObj] }),
-      },
-      FIRESTORE_REST_WRITE_TIMEOUT_MS
-    );
+        FIRESTORE_REST_WRITE_TIMEOUT_MS
+      );
+    } catch (keepaliveErr) {
+      if (canUseKeepalive) {
+        return fetchWithAbortTimeout(
+          commitUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: bodyStr,
+          },
+          FIRESTORE_REST_WRITE_TIMEOUT_MS
+        );
+      }
+      throw keepaliveErr;
+    }
   };
 
   const buildMaskWrite = (ver: number): Record<string, any> => ({
@@ -996,8 +1041,15 @@ async function writeShardDocViaRest(
     const firstErrJson = await firstResp.json().catch(() => null);
     const firstStatus = String(firstErrJson?.error?.status || '');
     const firstMsg = String(firstErrJson?.error?.message || `HTTP ${firstResp.status}`);
-    if (firstStatus === 'RESOURCE_EXHAUSTED' || firstStatus === 'INVALID_ARGUMENT') {
-      throw new Error(`${firstStatus}: ${firstMsg}`);
+    if (
+      firstStatus === 'RESOURCE_EXHAUSTED' ||
+      firstStatus === 'PERMISSION_DENIED' ||
+      firstStatus === 'INVALID_ARGUMENT' ||
+      firstResp.status === 403 ||
+      firstResp.status === 429
+    ) {
+      const errLabel = firstStatus || (firstResp.status === 429 ? 'RESOURCE_EXHAUSTED' : 'PERMISSION_DENIED');
+      throw new Error(`${errLabel}: ${firstMsg}`);
     }
   }
 
@@ -1080,7 +1132,8 @@ export async function writeShardDoc(
   shardId: string,
   payload: Record<string, any>,
   knownCurrentVersion: number,
-  alreadyExists: boolean
+  alreadyExists: boolean,
+  options?: { preferRest?: boolean; keepalive?: boolean }
 ): Promise<number> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -1093,9 +1146,17 @@ export async function writeShardDoc(
   const email = (rawEmail.length >= 3 ? rawEmail : 'operatore@croceoro.org').slice(0, 200);
   const nextVersion = Math.max(1, knownCurrentVersion + 1);
 
-  if (Date.now() < preferRestShardWritesUntil) {
+  if (options?.preferRest || Date.now() < preferRestShardWritesUntil) {
     try {
-      return await writeShardDocViaRest(shardId, sanitizedPayload, knownCurrentVersion, alreadyExists, user, email);
+      return await writeShardDocViaRest(
+        shardId,
+        sanitizedPayload,
+        knownCurrentVersion,
+        alreadyExists,
+        user,
+        email,
+        { keepalive: options?.keepalive }
+      );
     } catch (restErr) {
       handleFirestoreError(restErr, OperationType.WRITE, path);
     }
@@ -1152,18 +1213,19 @@ export async function writeShardDoc(
       });
       return nextVersion;
     } catch (firstErr: any) {
-      // Retry rileggendo versione/esistenza reale dal server in caso di conflitto multi-dispositivo o errore transitorio
+      if (isNonRetryableFirestoreError(firstErr)) {
+        throw firstErr;
+      }
+      // Retry rileggendo versione/esistenza reale dal server solo in caso di conflitto/errore transitorio (mai su permission-denied o RESOURCE_EXHAUSTED)
       const msg = firstErr?.message || '';
       const code = firstErr?.code || '';
       if (
         code === 'not-found' ||
-        code === 'permission-denied' ||
         code === 'aborted' ||
         code === 'unavailable' ||
         code === 'failed-precondition' ||
         code === 'already-exists' ||
-        msg.includes('No document to update') ||
-        msg.includes('Missing or insufficient permissions')
+        msg.includes('No document to update')
       ) {
         const snap = await getDoc(docRef);
         if (!snap.exists()) {
@@ -1180,7 +1242,7 @@ export async function writeShardDoc(
         } else {
           const snapData = snap.data();
           const existingVer = typeof snapData?.version === 'number' ? snapData.version : 1;
-          const bumpedVer = Math.max(nextVersion + 1, existingVer + 1);
+          const bumpedVer = Math.max(nextVersion, existingVer + 1);
           if (!snapData?.createdAt || snapData?.shardId !== shardId) {
             await setDoc(docRef, {
               shardId,
@@ -1214,11 +1276,19 @@ export async function writeShardDoc(
       `Timeout SDK scrittura Firestore (${shardId})`
     );
   } catch (err) {
-    if (isTransientFirestoreSdkFailure(err)) {
+    if (!isNonRetryableFirestoreError(err) && isTransientFirestoreSdkFailure(err)) {
       preferRestShardWritesUntil = Date.now() + 5 * 60 * 1000;
       console.warn(`[Firebase] Fallback HTTPS REST per shard ${shardId}:`, (err as any)?.message || err);
       try {
-        return await writeShardDocViaRest(shardId, sanitizedPayload, knownCurrentVersion, alreadyExists, user, email);
+        return await writeShardDocViaRest(
+          shardId,
+          sanitizedPayload,
+          knownCurrentVersion,
+          alreadyExists,
+          user,
+          email,
+          { keepalive: options?.keepalive }
+        );
       } catch (restErr) {
         handleFirestoreError(restErr, OperationType.WRITE, path);
       }

@@ -87,7 +87,8 @@ import {
   Fuel,
   Vote,
   Library,
-  Link2
+  Link2,
+  Loader2
 } from 'lucide-react';
 import { ModalAccessoWeb } from './components/ModalAccessoWeb';
 import { ModalProfiloAccount } from './components/ModalProfiloAccount';
@@ -244,7 +245,7 @@ const ModalAnteprimaMultipla = lazy(() =>
 import { attivaServiceWorkerEPush, getPushSubscriptionStatus, inviaTestPushRadioLocale, isIosDevice, isRunningInEmbeddedIframe, isStandalonePwaMode, mostraNotificaNativa } from './services/pushManager';
 import { soundEngine } from './services/soundEngine';
 import { vhfRadioEngine } from './services/vhfRadioEngine';
-import { realtime, ConnectionInfo, mergeOperativeTimesImmutable, mergeTurniSediSafe, mergeServiziArchivioSafe } from './services/realtime';
+import { realtime, ConnectionInfo, SyncBadgeState, mergeOperativeTimesImmutable, mergeTurniSediSafe, mergeServiziArchivioSafe } from './services/realtime';
 import {
   cacheActiveVolunteerPinHash,
   completaResetPinProfiloFirestore,
@@ -7529,6 +7530,13 @@ export default function App() {
           setCloudSaveBannerCompatto(false);
         }
       }
+    });
+  }, []);
+
+  const [syncBadgeState, setSyncBadgeState] = useState<SyncBadgeState>(() => realtime.getSyncBadgeState());
+  useEffect(() => {
+    return realtime.subscribeSyncBadgeState((st) => {
+      setSyncBadgeState(st);
     });
   }, []);
 
@@ -20441,6 +20449,71 @@ KM TOTALI: ${kmTot} KM`;
                           : 'Offline'}
                       </span>
                     </button>
+
+                    {/* Indicatore compatto stato salvataggio Cloud (solo stato locale realtime) */}
+                    {(() => {
+                      const syncLabel =
+                        syncBadgeState.status === 'synced'
+                          ? 'Salvato'
+                          : syncBadgeState.status === 'pending'
+                          ? `In attesa (${syncBadgeState.pendingCount})`
+                          : syncBadgeState.status === 'syncing'
+                          ? 'Invio...'
+                          : 'Solo locale';
+                      const syncAriaTitle =
+                        syncBadgeState.status === 'offline_error' && syncBadgeState.lastError
+                          ? `Stato salvataggio cloud: ${syncLabel} — ${syncBadgeState.lastError}`
+                          : `Stato salvataggio cloud: ${syncLabel} (clicca per dettagli)`;
+                      const syncPillClass =
+                        syncBadgeState.status === 'synced'
+                          ? (isWeb
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-900 hover:bg-emerald-100'
+                              : 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/80')
+                          : syncBadgeState.status === 'pending'
+                          ? (isWeb
+                              ? 'bg-amber-50 border-amber-400 text-amber-950 hover:bg-amber-100'
+                              : 'bg-amber-950/70 border-amber-500/50 text-amber-300 hover:bg-amber-900/80')
+                          : syncBadgeState.status === 'syncing'
+                          ? (isWeb
+                              ? 'bg-sky-50 border-sky-400 text-sky-900 hover:bg-sky-100'
+                              : 'bg-sky-950/70 border-sky-500/50 text-sky-300 hover:bg-sky-900/80')
+                          : (isWeb
+                              ? 'bg-red-50 border-red-400 text-red-900 hover:bg-red-100'
+                              : 'bg-red-950/70 border-red-500/50 text-red-300 hover:bg-red-900/80');
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setModalConnessioneAperta(true)}
+                          className={`px-2 py-1 rounded-full border text-[10.5px] sm:text-[11px] font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0 ${syncPillClass}`}
+                          title={syncAriaTitle}
+                          aria-label={syncAriaTitle}
+                        >
+                          {syncBadgeState.status === 'syncing' ? (
+                            <Loader2
+                              className={`w-3 h-3 animate-spin shrink-0 ${isWeb ? 'text-sky-600' : 'text-sky-400'}`}
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                syncBadgeState.status === 'synced'
+                                  ? 'bg-emerald-500'
+                                  : syncBadgeState.status === 'pending'
+                                  ? 'bg-amber-500 animate-pulse'
+                                  : 'bg-red-500'
+                              }`}
+                              aria-hidden="true"
+                            />
+                          )}
+                          {syncBadgeState.status === 'pending' && (
+                            <span className="sm:hidden text-[10px] font-mono font-black tabular-nums">
+                              {syncBadgeState.pendingCount}
+                            </span>
+                          )}
+                          <span className="hidden sm:inline">{syncLabel}</span>
+                        </button>
+                      );
+                    })()}
 
                     {/* Radio PTT */}
                     <button
