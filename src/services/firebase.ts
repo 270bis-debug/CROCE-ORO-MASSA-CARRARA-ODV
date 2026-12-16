@@ -3620,13 +3620,16 @@ export function getCachedVolunteerPinHashes(
   // per account già loggati prima della v5.3.4 o autenticati con Passkey/biometria
   try {
     if (typeof localStorage !== 'undefined') {
-      // Controlla anche la sessione attiva Operatore Centrale (PIN) o Volontario loggato
-      for (const sessionKey of ['CROCE_ORO_UTENTE_CENTRALE', 'CROCE_ORO_VOLONTARIO_LOGGATO']) {
+      // Controlla anche la sessione attiva Operatore Centrale (PIN), Volontario loggato o Sessione Turno
+      for (const sessionKey of ['CROCE_ORO_UTENTE_CENTRALE', 'CROCE_ORO_VOLONTARIO_LOGGATO', 'CROCE_ORO_SESSIONE_TURNO']) {
         const rawSess = localStorage.getItem(sessionKey);
         if (!rawSess) continue;
         const parsedSess = JSON.parse(rawSess);
         if (!parsedSess || typeof parsedSess !== 'object') continue;
-        if (String(parsedSess.id || '').trim() !== volId) continue;
+        const sessVolId = sessionKey === 'CROCE_ORO_SESSIONE_TURNO'
+          ? (parsedSess.attivo === true ? String(parsedSess.volontarioId || '').trim() : '')
+          : String(parsedSess.id || '').trim();
+        if (sessVolId !== volId) continue;
         if (typeof parsedSess.pinHash === 'string') pushValid(parsedSess.pinHash);
         if (typeof parsedSess.pin === 'string' && /^[0-9]{4}$/.test(parsedSess.pin.trim())) {
           pushValid(buildPinResetHash(volId, parsedSess.pin.trim()));

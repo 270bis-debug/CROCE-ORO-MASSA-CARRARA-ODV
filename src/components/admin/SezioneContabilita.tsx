@@ -37,7 +37,8 @@ import {
   Landmark,
   Copy,
   Send,
-  CalendarClock
+  CalendarClock,
+  PawPrint
 } from 'lucide-react';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
@@ -55,7 +56,8 @@ import {
   ProprietarioImmobileData,
   MovimentoAltreEntrateUscite,
   VoceCostoGestione,
-  MetodoPagamentoSelezionatoNota
+  MetodoPagamentoSelezionatoNota,
+  CategoriaContabilitaVeterinaria
 } from '../../types/adminTypes';
 import {
   RichiestaModificaDocumento,
@@ -99,6 +101,10 @@ import { useMetodiPagamentoCustom, formattaEtichettaMetodoPagamento } from '../.
 import { GestioneMetodiPagamentoCustomPanel } from './GestioneMetodiPagamentoCustomPanel';
 import { PannelloScadenzeFiscaliOdv } from './PannelloScadenzeFiscaliOdv';
 import { useScadenzeFiscaliOdv } from '../../utils/scadenzeFiscaliOdv';
+import {
+  SezioneContabilitaVeterinaria,
+  contaDocumentiContabilitaVeterinaria
+} from './SezioneContabilitaVeterinaria';
 
 interface SezioneContabilitaProps {
   serviziArchivio: any[];
@@ -160,16 +166,23 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const puoGestireAutonomamente = Boolean(isAdmin || isTesoriere);
   const nomiSubCustom = useNomiSottosezioniCustom();
   const { scadenze: scadenzeFiscaliOdvLista } = useScadenzeFiscaliOdv();
-  const [sottoTab, setSottoTab] = useState<'donazioni' | 'tesseramento' | 'noteDebito' | 'commercialista' | 'costiServizio' | 'contiCorrenti' | 'altreEntrateUscite' | 'costiGestione' | 'ricevute' | 'scadenzeFiscali'>('donazioni');
+  const [sottoTab, setSottoTab] = useState<'donazioni' | 'tesseramento' | 'noteDebito' | 'commercialista' | 'costiServizio' | 'contiCorrenti' | 'altreEntrateUscite' | 'costiGestione' | 'ricevute' | 'scadenzeFiscali' | 'contabilitaVeterinaria'>('donazioni');
   const canShowSubtab = (id: string) => {
     if (!allowedSubtabs) return true;
     if (id === 'scadenzeFiscali') return allowedSubtabs.includes('scadenzeFiscali') || allowedSubtabs.length > 0;
+    if (id === 'contabilitaVeterinaria') {
+      return (
+        allowedSubtabs.includes('contabilitaVeterinaria') ||
+        allowedSubtabs.includes('ricevute') ||
+        allowedSubtabs.includes('noteDebito')
+      );
+    }
     return allowedSubtabs.includes(id);
   };
 
   useEffect(() => {
     if (!canShowSubtab(sottoTab)) {
-      const ordine = ['donazioni', 'tesseramento', 'noteDebito', 'commercialista', 'costiServizio', 'contiCorrenti', 'altreEntrateUscite', 'costiGestione', 'ricevute', 'scadenzeFiscali'] as const;
+      const ordine = ['donazioni', 'tesseramento', 'noteDebito', 'commercialista', 'costiServizio', 'contiCorrenti', 'altreEntrateUscite', 'costiGestione', 'ricevute', 'scadenzeFiscali', 'contabilitaVeterinaria'] as const;
       const prima = ordine.find((t) => canShowSubtab(t));
       if (prima) setSottoTab(prima);
     }
@@ -268,6 +281,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [formScontoTipo, setFormScontoTipo] = useState<'nessuno' | 'percentuale' | 'fisso'>('nessuno');
   const [formScontoValore, setFormScontoValore] = useState<number>(0);
   const [formScontoDescrizione, setFormScontoDescrizione] = useState<string>('');
+  const [formNotaCategoriaVet, setFormNotaCategoriaVet] = useState<'' | CategoriaContabilitaVeterinaria>('');
 
   // Opzioni selezionabili (uno o piu, minimo 1 obbligatorio) per i metodi di pagamento sulle Note di Debito
   const opzioniMetodiPagamentoNota = React.useMemo<MetodoPagamentoSelezionatoNota[]>(() => {
@@ -604,6 +618,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [formRicImporto, setFormRicImporto] = useState<string>('');
   const [formRicMetodo, setFormRicMetodo] = useState<string>('Contanti');
   const [formRicNote, setFormRicNote] = useState('');
+  const [formRicCategoriaVet, setFormRicCategoriaVet] = useState<'' | CategoriaContabilitaVeterinaria>('');
   const [ricevutaDaAnnullare, setRicevutaDaAnnullare] = useState<RicevutaContabile | null>(null);
   const [motivoAnnullamentoRicevuta, setMotivoAnnullamentoRicevuta] = useState('Errore di compilazione / emissione duplicata');
   const [confermaEliminaRicevutaId, setConfermaEliminaRicevutaId] = useState<string | null>(null);
@@ -1505,6 +1520,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormScontoTipo(nota.scontoTipo || 'nessuno');
     setFormScontoValore(Number(nota.scontoValore || 0));
     setFormScontoDescrizione(nota.scontoDescrizione || '');
+    setFormNotaCategoriaVet(nota.categoriaContabilitaVeterinaria || '');
     if (Array.isArray(nota.metodiPagamentoSelezionati) && nota.metodiPagamentoSelezionati.length > 0) {
       setFormNotaMetodiIds(nota.metodiPagamentoSelezionati.map((m) => m.id));
     } else {
@@ -1614,7 +1630,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       ccPostaleAccredito,
       stato: existingNota?.stato || 'Emessa',
       dataIncasso: existingNota?.dataIncasso,
-      operatoreEmissione: existingNota?.operatoreEmissione || operatoreCorrente
+      operatoreEmissione: existingNota?.operatoreEmissione || operatoreCorrente,
+      categoriaContabilitaVeterinaria: formNotaCategoriaVet || undefined
     };
 
     if (existingNota) {
@@ -1921,6 +1938,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormRicImporto('');
     setFormRicMetodo('Contanti');
     setFormRicNote('');
+    setFormRicCategoriaVet('');
     setModaleNuovaRicevutaAperta(true);
   };
 
@@ -1944,6 +1962,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     setFormRicImporto(String(r.importoTotale ?? ''));
     setFormRicMetodo(r.metodoPagamento || 'Contanti');
     setFormRicNote(r.note || '');
+    setFormRicCategoriaVet(r.categoriaContabilitaVeterinaria || '');
     setModaleNuovaRicevutaAperta(true);
   };
 
@@ -2031,6 +2050,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       stato: existingRic?.stato || 'Emessa',
       motivoAnnullamento: existingRic?.motivoAnnullamento,
       operatoreEmissione: existingRic?.operatoreEmissione || operatoreCorrente,
+      categoriaContabilitaVeterinaria: formRicCategoriaVet || undefined,
       note: formRicNote.trim() || undefined,
       createdAt: existingRic?.createdAt || Date.now()
     };
@@ -3211,6 +3231,23 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           <span className="break-words">10. {getTitoloSottosezione('contabilita', 'scadenzeFiscali', 'Scadenze Fiscali ODV', nomiSubCustom)} ({scadenzeFiscaliOdvLista.filter((s) => s.attiva && s.stato === 'Aperta').length})</span>
         </button>
         )}
+
+        {canShowSubtab('contabilitaVeterinaria') && (
+        <button
+          type="button"
+          onClick={() => setSottoTab('contabilitaVeterinaria')}
+          className={`w-full px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center gap-1.5 text-center leading-tight transition-all cursor-pointer ${
+            sottoTab === 'contabilitaVeterinaria'
+              ? 'bg-teal-500 text-slate-950 shadow-lg shadow-teal-500/30 border border-teal-300 font-black'
+              : 'bg-slate-900 text-teal-300/90 hover:text-teal-200 border border-teal-500/30'
+          }`}
+        >
+          <PawPrint className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="break-words">
+            11. {getTitoloSottosezione('contabilita', 'contabilitaVeterinaria', 'Contabilità Veterinaria', nomiSubCustom)} ({contaDocumentiContabilitaVeterinaria(listaRicevute, noteDiDebito, serviziArchivio)})
+          </span>
+        </button>
+        )}
       </div>
 
       {/* ===================================================================== */}
@@ -3730,6 +3767,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 setFormScontoTipo('nessuno');
                 setFormScontoValore(0);
                 setFormScontoDescrizione('');
+                setFormNotaCategoriaVet('');
                 setModaleNuovaNotaAperta(true);
               }}
               className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
@@ -6548,6 +6586,36 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
         />
       )}
 
+      {/* ===================================================================== */}
+      {/* 11. SOTTO-TAB: CONTABILITÀ VETERINARIA (PRIVATI & ENTI / ISTITUZIONI) */}
+      {/* ===================================================================== */}
+      {sottoTab === 'contabilitaVeterinaria' && canShowSubtab('contabilitaVeterinaria') && (
+        <SezioneContabilitaVeterinaria
+          ricevute={listaRicevute}
+          noteDiDebito={noteDiDebito}
+          serviziArchivio={serviziArchivio}
+          puoModificare={puoGestireAutonomamente || true}
+          onAggiornaCategoriaRicevuta={(ricevutaId, categoria) => {
+            salvaRicevuteContabilita(
+              listaRicevute.map((r) =>
+                r.id === ricevutaId ? { ...r, categoriaContabilitaVeterinaria: categoria } : r
+              )
+            );
+          }}
+          onAggiornaCategoriaNota={(notaId, categoria) => {
+            onAggiornaNoteDiDebito(
+              noteDiDebito.map((n) =>
+                n.id === notaId ? { ...n, categoriaContabilitaVeterinaria: categoria } : n
+              )
+            );
+          }}
+          onScaricaPdfRicevuta={(r) => scaricaRicevutaContabilePDF(r, getTesoriereAttivo(volontari))}
+          onScaricaPdfNota={(n) => scaricaNotaDiDebitoPDF(n, getTesoriereAttivo(volontari))}
+          onModificaRicevuta={(r) => apriModificaRicevuta(r)}
+          onModificaNota={(n) => apriModificaNotaDiDebito(n)}
+        />
+      )}
+
       {/* MODALE EMISSIONE NUOVA RICEVUTA CONTABILE */}
       {modaleNuovaRicevutaAperta && (
         <div
@@ -6926,6 +6994,23 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     placeholder="es. Erogazione liberale a sostegno delle attività istituzionali di pubblica assistenza"
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
                   />
+                </div>
+
+                {/* Classificazione opzionale Contabilità Veterinaria */}
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">
+                    Raggruppamento Contabilità Veterinaria (Opzionale)
+                  </label>
+                  <select
+                    value={formRicCategoriaVet}
+                    onChange={(e) => setFormRicCategoriaVet(e.target.value as '' | CategoriaContabilitaVeterinaria)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    <option value="">Automatico (rileva da servizio CO-VET / causale)</option>
+                    <option value="privati">🐾 Servizio Veterinario — Privati</option>
+                    <option value="enti_istituzioni">🏛️ Servizio Veterinario — Enti &amp; Istituzioni</option>
+                    <option value="escluso">Non includere in Contabilità Veterinaria</option>
+                  </select>
                 </div>
 
                 {/* Metodo Pagamento & Rif. Servizio */}
@@ -7906,6 +7991,23 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-purple-500"
                     placeholder="es. Convenzione Trasporto Sanitario Ordinario Dialisi"
                   />
+                </div>
+
+                {/* Classificazione opzionale Contabilità Veterinaria */}
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">
+                    Raggruppamento Contabilità Veterinaria (Opzionale)
+                  </label>
+                  <select
+                    value={formNotaCategoriaVet}
+                    onChange={(e) => setFormNotaCategoriaVet(e.target.value as '' | CategoriaContabilitaVeterinaria)}
+                    className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    <option value="">Automatico (rileva da servizio CO-VET / causale)</option>
+                    <option value="privati">🐾 Servizio Veterinario — Privati</option>
+                    <option value="enti_istituzioni">🏛️ Servizio Veterinario — Enti &amp; Istituzioni</option>
+                    <option value="escluso">Non includere in Contabilità Veterinaria</option>
+                  </select>
                 </div>
 
                 {/* VOCI TARIFFARIE & VOCI COMPLETAMENTE EDITABILI */}

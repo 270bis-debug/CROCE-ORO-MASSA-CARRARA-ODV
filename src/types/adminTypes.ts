@@ -268,6 +268,8 @@ export interface MetodoPagamentoSelezionatoNota {
   dettagli?: string;
 }
 
+export type CategoriaContabilitaVeterinaria = 'privati' | 'enti_istituzioni' | 'escluso';
+
 export interface NotaDiDebito {
   id: string;
   numeroProgressivo: string; // es. "ND-2026/001"
@@ -305,6 +307,7 @@ export interface NotaDiDebito {
   stato: 'Emessa' | 'Sollecitata' | 'Saldata' | 'Annullata';
   dataIncasso?: string;
   operatoreEmissione: string;
+  categoriaContabilitaVeterinaria?: CategoriaContabilitaVeterinaria;
   note?: string;
 }
 
@@ -333,6 +336,7 @@ export interface RicevutaContabile {
   codiceServizioRiferimento?: string;
   servizioCollegatoId?: string;
   servizioCollegatoData?: string;
+  categoriaContabilitaVeterinaria?: CategoriaContabilitaVeterinaria;
   servizioCollegatoMezzo?: string;
   aggiornaServizioArchivio?: boolean;
   importoTotale: number;

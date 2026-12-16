@@ -56,6 +56,17 @@ function readActivePinIdentityFromStorage(): StoredPinIdentity | null {
     }
   } catch {}
   try {
+    // 3b. Active volunteer shift session stored by App.tsx
+    const rawTurno = localStorage.getItem('CROCE_ORO_SESSIONE_TURNO');
+    if (rawTurno) {
+      const parsed = JSON.parse(rawTurno);
+      const id = String(parsed?.volontarioId || '').trim();
+      if (parsed?.attivo === true && id && id !== 'vol-admin' && id !== 'admin-centrale-root') {
+        return { volId: id };
+      }
+    }
+  } catch {}
+  try {
     const rawSub = String(localStorage.getItem('CROCE_ORO_SUBSCRIBED_VOL_ID') || '').trim();
     if (rawSub && rawSub !== 'vol-admin' && rawSub !== 'admin-centrale-root') {
       return { volId: rawSub };

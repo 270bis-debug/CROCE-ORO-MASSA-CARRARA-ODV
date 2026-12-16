@@ -3542,7 +3542,7 @@ export default function App() {
     ) {
       return false;
     }
-    return realtime.hasPendingAutonomousMission(localMission.codice);
+    return realtime.hasPendingAutonomousMission(localMission.codice) || ruoloRef.current === 'volontario';
   };
 
   useEffect(() => {
@@ -3573,11 +3573,22 @@ export default function App() {
 
   const [schedaCompletataBloccata, setSchedaCompletataBloccata] = useState(false);
 
-  // Stati operativi tempi persistenti in localStorage
+  // Stati operativi tempi persistenti in localStorage (con recupero automatico da eventuale Servizio Autonomo attivo)
   const [tempi, setTempi] = useState<OperativeTimes>(() => {
     try {
-      const salvati = localStorage.getItem('CROCE_ORO_TEMPI_OPERATIVI');
-      if (salvati) return JSON.parse(salvati);
+      let merged: OperativeTimes = {};
+      const salvati = localStorage.getItem('CROCE_ORO_TEMPI_OPERATIVI') || localStorage.getItem('CROCE_ORO_TEMPI');
+      if (salvati) {
+        merged = mergeOperativeTimesImmutable(merged, JSON.parse(salvati));
+      }
+      const pendingAuto = realtime.getPendingAutonomousMission();
+      if (pendingAuto?.times && typeof pendingAuto.times === 'object') {
+        merged = mergeOperativeTimesImmutable(merged, pendingAuto.times);
+      }
+      if (pendingAuto?.archiveItem?.tempi && typeof pendingAuto.archiveItem.tempi === 'object') {
+        merged = mergeOperativeTimesImmutable(merged, pendingAuto.archiveItem.tempi);
+      }
+      return merged;
     } catch {}
     return {};
   });
@@ -4210,6 +4221,37 @@ export default function App() {
           }
           void realtime.activatePinCloudSync(false);
         }
+        // Protezione al rientro dallo standby per Servizio Autonomo in corso su smartphone volontario
+        const pendingAuto = realtime.getPendingAutonomousMission();
+        if (pendingAuto?.mission && pendingAuto.mission.codice !== 'CO-VET-ROSSO-2026-001') {
+          const isAlreadyClosed = archivioPDFRef.current.some(
+            (x) => x && x.codice === pendingAuto.codice && isServizioArchiviatoDefinitivo(x)
+          );
+          if (!isAlreadyClosed) {
+            if (!missioneRef.current || missioneRef.current.codice !== pendingAuto.codice) {
+              missioneRef.current = pendingAuto.mission;
+              setMissione(pendingAuto.mission);
+              setLetturaConfermata(true);
+              if (pendingAuto.kmInizio) setKmInizio(pendingAuto.kmInizio);
+              try {
+                localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(pendingAuto.mission));
+                localStorage.setItem('CROCE_ORO_LETTURA_CONFERMATA', 'true');
+              } catch {}
+            }
+            const recoveredTimes = mergeOperativeTimesImmutable(
+              tempiRef.current,
+              mergeOperativeTimesImmutable(pendingAuto.times || {}, pendingAuto.archiveItem?.tempi || {})
+            );
+            if (Object.keys(recoveredTimes).length > 0 && JSON.stringify(recoveredTimes) !== JSON.stringify(tempiRef.current)) {
+              tempiRef.current = recoveredTimes;
+              setTempi(recoveredTimes);
+              try {
+                localStorage.setItem('CROCE_ORO_TEMPI_OPERATIVI', JSON.stringify(recoveredTimes));
+              } catch {}
+            }
+            realtime.retryPendingAutonomousMissionSync(false);
+          }
+        }
       } catch {}
     };
 
@@ -4219,10 +4261,14 @@ export default function App() {
       }
     };
     document.addEventListener('visibilitychange', onVisibilityResume);
+    window.addEventListener('pageshow', maintainPersistentSession);
+    window.addEventListener('focus', maintainPersistentSession);
     window.addEventListener('online', maintainPersistentSession);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityResume);
+      window.removeEventListener('pageshow', maintainPersistentSession);
+      window.removeEventListener('focus', maintainPersistentSession);
       window.removeEventListener('online', maintainPersistentSession);
       stopVault();
     };
@@ -6046,14 +6092,20 @@ export default function App() {
             localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
             localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
             localStorage.removeItem('CROCE_ORO_TEMPI');
+            localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
           } catch {}
         } else {
           const giaArchiviata = s.serviziArchivio && Array.isArray(s.serviziArchivio) &&
             s.serviziArchivio.some((x: any) => x.codice === s.activeMission.codice && isServizioArchiviatoDefinitivo(x));
           if (!giaArchiviata) {
+            const isSameMission = missioneRef.current?.codice === s.activeMission.codice;
             setMissione(s.activeMission);
-            setLetturaConfermata(s.letturaConfermata);
-            setTempi(s.operativeTimes || {});
+            setLetturaConfermata(Boolean(s.letturaConfermata || s.activeMission.autonomoVolontario));
+            setTempi((prev) =>
+              isSameMission
+                ? mergeOperativeTimesImmutable(prev, s.operativeTimes || {})
+                : (s.operativeTimes || {})
+            );
             if (s.kmInizio) setKmInizio(s.kmInizio);
             if (s.kmFine) setKmFine(s.kmFine);
             if (s.datiDestinazione) setDatiDestinazione(s.datiDestinazione);
@@ -6087,6 +6139,7 @@ export default function App() {
             localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
             localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
             localStorage.removeItem('CROCE_ORO_TEMPI');
+            localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
           } catch {}
         }
       }
@@ -9246,6 +9299,16 @@ export default function App() {
     setRuolo('volontario');
     try {
       localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'volontario');
+      localStorage.setItem(
+        'CROCE_ORO_VOLONTARIO_LOGGATO',
+        JSON.stringify({
+          id: volontario.id,
+          nome: volontario.nome,
+          cognome: volontario.cognome,
+          qualifica: ruolo,
+          ...(volontario.pinHash ? { pinHash: volontario.pinHash } : {}),
+        })
+      );
     } catch {}
     setInvitoAvvioDismissedVolKey(null);
     invitoAutoTriggeredRef.current = volontario.id;
@@ -9686,6 +9749,9 @@ export default function App() {
       );
     }
     aggiornaSessioneTurno({ attivo: false });
+    try {
+      localStorage.removeItem('CROCE_ORO_VOLONTARIO_LOGGATO');
+    } catch {}
     realtime.updateShift({
       attivo: false,
       volontarioId: sessioneCorrente.volontarioId,
@@ -14888,24 +14954,74 @@ export default function App() {
     }
 
     const timeStr = formatTimeItaly();
-    const newTempi = mergeOperativeTimesImmutable(tempi, { [tipo]: timeStr });
+    const newTempi = mergeOperativeTimesImmutable(tempiRef.current, { [tipo]: timeStr });
+    tempiRef.current = newTempi;
+    try {
+      localStorage.setItem('CROCE_ORO_TEMPI_OPERATIVI', JSON.stringify(newTempi));
+    } catch {}
     setTempi(newTempi);
 
     // Trasmette immediatamente il tempo registrato alla Centrale Operativa e a tutti i colleghi di turno
     realtime.updateOperativeTimes(newTempi, etichetta, timeStr, tipo === 'rientro', missione.codice);
 
-    // Per i servizi autonomi ancora aperti (non ancora conclusi), aggiorna live gli orari nella riga lilla di Archivio Fogli di Viaggio
+    // Per i servizi autonomi ancora aperti (non ancora conclusi), aggiorna live (o ricostruisce se mancante) la riga lilla in Archivio Fogli di Viaggio
     if (missione.autonomoVolontario && tipo !== 'rientro') {
-      const currAutoArch = archivioPDF.find((s) => s.codice === missione.codice);
-      if (currAutoArch && currAutoArch.inAttesaInizio) {
-        const updatedAutoArch: PdfArchiveItem = {
-          ...currAutoArch,
-          inAttesaInizio: true,
-          tempi: newTempi,
-          volontarioNome: sessioneTurno.volontarioNome || currAutoArch.volontarioNome,
-          volontarioId: sessioneTurno.volontarioId || currAutoArch.volontarioId,
-        };
-        setArchivioPDF((prev) => prev.map((s) => (s.codice === missione.codice ? updatedAutoArch : s)));
+      const currAutoArch = archivioPDFRef.current.find((s) => s.codice === missione.codice);
+      const isAlreadyClosed = Boolean(currAutoArch && isServizioArchiviatoDefinitivo(currAutoArch));
+      if (!isAlreadyClosed) {
+        const volNomeAuto =
+          missione.creatoDaVolontarioNome ||
+          sessioneTurnoRef.current.volontarioNome ||
+          'Volontario';
+        const volIdAuto =
+          missione.creatoDaVolontarioId ||
+          sessioneTurnoRef.current.volontarioId ||
+          '';
+        const updatedAutoArch: PdfArchiveItem = currAutoArch
+          ? {
+              ...currAutoArch,
+              inAttesaInizio: true,
+              autonomoVolontario: true,
+              tempi: mergeOperativeTimesImmutable(currAutoArch.tempi || {}, newTempi),
+              volontarioNome: sessioneTurnoRef.current.volontarioNome || currAutoArch.volontarioNome,
+              volontarioId: sessioneTurnoRef.current.volontarioId || currAutoArch.volontarioId,
+            }
+          : {
+              id: `DOC-${missione.codice}`,
+              codice: missione.codice,
+              anno: getCurrentYearItaly(),
+              mezzo: missione.mezzoAssegnato || sessioneTurnoRef.current.mezzoScelto || 'Mezzo',
+              data: `${formatDateItaly()}, ${missione.orarioChiamata || timeStr}`,
+              kmInizio: parseFloat(kmInizio || String(missione.kmInizio || '')) || 0,
+              kmFine: 0,
+              kmTotali: 0,
+              inAttesaKm: false,
+              inAttesaInizio: true,
+              autonomoVolontario: true,
+              creatoDaVolontarioNome: volNomeAuto,
+              creatoDaVolontarioId: volIdAuto,
+              tempi: newTempi,
+              testoCompleto: `SERVIZIO AUTONOMO BORDO MEZZO (${missione.codice})\nAmbito: ${missione.ambito || "SERVIZIO D'ISTITUTO"}\nIndirizzo: ${missione.indirizzo || '-'}\nDestinazione: ${missione.destinazione || 'Da definire'}\nVolontario: ${volNomeAuto}`,
+              indirizzoIntervento: missione.indirizzo,
+              destinazione: missione.destinazione,
+              chiamante: missione.chiamante || volNomeAuto,
+              telefono: missione.telefono,
+              urgenza: missione.urgenza || 'VERDE',
+              ambito: missione.ambito || "SERVIZIO D'ISTITUTO",
+              sottoAmbitoVet: missione.sottoAmbitoVet,
+              tipologiaServizio: missione.tipologiaServizio,
+              noteCritiche: missione.noteCritiche,
+              volontarioNome: volNomeAuto,
+              volontarioId: volIdAuto,
+              qualificaTurno: sessioneTurnoRef.current.qualificaTurno,
+              operatoreMittenteNome: missione.operatoreMittenteNome || `Volontario (${volNomeAuto})`,
+              numeroSegreteriaSoupRt: missione.numeroSegreteriaSoupRt,
+              allertaMeteo: missione.allertaMeteo,
+            };
+        setArchivioPDF((prev) => [
+          updatedAutoArch,
+          ...prev.filter((s) => s.codice !== updatedAutoArch.codice),
+        ]);
         realtime.archiveService(updatedAutoArch);
       }
     }
@@ -15332,6 +15448,21 @@ export default function App() {
         missione.datiProprietarioCentrale,
         missione.isStrutturaVeterinaria
       );
+      const currAutoArch = archivioPDFRef.current.find((s) => s.codice === missione.codice);
+      if (currAutoArch && !isServizioArchiviatoDefinitivo(currAutoArch)) {
+        const updatedAutoArch: PdfArchiveItem = {
+          ...currAutoArch,
+          inAttesaInizio: true,
+          autonomoVolontario: true,
+          destinazione: missioneAggiornata.destinazione || currAutoArch.destinazione,
+          tempi: mergeOperativeTimesImmutable(currAutoArch.tempi || {}, tempiRef.current),
+        };
+        setArchivioPDF((prev) => [
+          updatedAutoArch,
+          ...prev.filter((s) => s.codice !== updatedAutoArch.codice),
+        ]);
+        realtime.archiveService(updatedAutoArch);
+      }
       if (destPulita) {
         salvaIndirizzoInCollezione(destPulita, 'destinazione');
       }
@@ -15578,6 +15709,7 @@ KM TOTALI: ${kmTot} KM`;
               localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
               localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
               localStorage.removeItem('CROCE_ORO_TEMPI');
+              localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
             } catch {}
           } else {
             // Se arriva una NUOVA missione dalla Centrale diversa da quella appena conclusa, azzera il countdown e carica la nuova missione
@@ -15593,9 +15725,14 @@ KM TOTALI: ${kmTot} KM`;
               s.serviziArchivio.some((x: any) => x.codice === s.activeMission.codice && isServizioArchiviatoDefinitivo(x));
 
             if (!giaArchiviataCompleta) {
+              const isSameMission = missioneRef.current?.codice === s.activeMission.codice;
               setMissione(s.activeMission);
-              setLetturaConfermata(s.letturaConfermata);
-              setTempi(s.operativeTimes || {});
+              setLetturaConfermata(Boolean(s.letturaConfermata || s.activeMission.autonomoVolontario));
+              setTempi((prev) =>
+                isSameMission
+                  ? mergeOperativeTimesImmutable(prev, s.operativeTimes || {})
+                  : (s.operativeTimes || {})
+              );
               if (s.kmInizio) setKmInizio(s.kmInizio);
               if (s.kmFine) setKmFine(s.kmFine);
               if (s.datiDestinazione) setDatiDestinazione(s.datiDestinazione);
@@ -15644,6 +15781,7 @@ KM TOTALI: ${kmTot} KM`;
                 localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
                 localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
                 localStorage.removeItem('CROCE_ORO_TEMPI');
+                localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
               } catch {}
             }
           }
@@ -15697,7 +15835,17 @@ KM TOTALI: ${kmTot} KM`;
           setRadioEmergency(s.radioEmergency);
         }
         if (s.serviziArchivio && Array.isArray(s.serviziArchivio) && s.serviziArchivio.length > 0) {
-          setArchivioPDF(s.serviziArchivio);
+          const codiciElim = Array.isArray(s.codiciEliminati) ? s.codiciEliminati : realtime.getCodiciEliminatiCached();
+          const localOpenAuto = archivioPDFRef.current.filter(
+            (x) =>
+              x &&
+              x.codice &&
+              !codiciElim.includes(x.codice) &&
+              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+              x.inAttesaInizio &&
+              !isServizioArchiviatoDefinitivo(x)
+          );
+          setArchivioPDF(mergeServiziArchivioSafe(s.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[]);
         }
         if (s.checklistsTemplates && Array.isArray(s.checklistsTemplates) && s.checklistsTemplates.length > 0) {
           setChecklistsTemplates(s.checklistsTemplates);
@@ -16151,6 +16299,7 @@ KM TOTALI: ${kmTot} KM`;
               localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
               localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
               localStorage.removeItem('CROCE_ORO_TEMPI');
+              localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
             } catch {}
           } else {
             // Se arriva una NUOVA missione dalla Centrale diversa da quella appena conclusa, azzera il countdown e carica la nuova missione
@@ -16168,7 +16317,7 @@ KM TOTALI: ${kmTot} KM`;
             if (!giaArchiviataCompleta) {
               if (!missioneRef.current || s.activeMission.codice !== missioneRef.current?.codice) {
                 setMissione(s.activeMission);
-                setLetturaConfermata(s.letturaConfermata);
+                setLetturaConfermata(Boolean(s.letturaConfermata || s.activeMission.autonomoVolontario));
                 setTempi(s.operativeTimes || {});
                 if (s.kmInizio !== undefined && s.kmInizio !== '') setKmInizio(String(s.kmInizio));
                 if (s.kmFine !== undefined && s.kmFine !== '') setKmFine(String(s.kmFine));
@@ -16319,6 +16468,7 @@ KM TOTALI: ${kmTot} KM`;
               localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
               localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
               localStorage.removeItem('CROCE_ORO_TEMPI');
+              localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
             } catch {}
           }
         }
@@ -16465,8 +16615,10 @@ KM TOTALI: ${kmTot} KM`;
         if (!payload || !payload.mission) return;
         if (isBlockedOrGhostMission(payload.mission)) return;
         const codMissione = payload.mission.codice || '';
+        const isSameMission = Boolean(codMissione && missioneRef.current?.codice === codMissione);
+        const isAutonomoIncoming = Boolean(payload.mission.autonomoVolontario);
         const isAlreadyHandled = Boolean(
-          (missioneRef.current?.codice === codMissione && letturaConfermataRef.current) ||
+          (isSameMission && (letturaConfermataRef.current || isAutonomoIncoming)) ||
           (codMissione && isMissioneSilenziosaONotificaLetta(codMissione))
         );
 
@@ -16487,14 +16639,18 @@ KM TOTALI: ${kmTot} KM`;
             }
           }
         }
-        if (!isAlreadyHandled) {
+        if (!isAlreadyHandled && !isSameMission) {
           setSchedaCompletataBloccata(false);
-          setLetturaConfermata(false);
-          setTempi({});
+          setLetturaConfermata(isAutonomoIncoming);
+          if (!isAutonomoIncoming || Object.keys(tempiRef.current || {}).length === 0) {
+            setTempi({});
+          }
           setIsBloccatoPrivacy(false);
           setPrivacyCountdown(null);
           setCountdown30Minuti(null);
           try { localStorage.removeItem('CROCE_ORO_COUNTDOWN_30_MIN'); } catch {}
+        } else if (isAutonomoIncoming && !letturaConfermataRef.current) {
+          setLetturaConfermata(true);
         }
         // Precompila al volontario i km iniziali del servizio con i km finali del servizio precedente effettuato con lo stesso mezzo
         const mezzoMissione = payload.mission.mezzoAssegnato;
@@ -16526,6 +16682,51 @@ KM TOTALI: ${kmTot} KM`;
           setNotificheCentrale(prev =>
             prev.some(n => n.id === payload.notification.id) ? prev : [...prev, payload.notification]
           );
+        }
+
+        if (
+          isAutonomoIncoming &&
+          codMissione &&
+          (ruoloRef.current === 'admin' || layoutViewRef.current === 'both' || layoutViewRef.current === 'centrale') &&
+          !realtime.getCodiciEliminatiCached().includes(codMissione) &&
+          !archivioPDFRef.current.some((s) => s.codice === codMissione)
+        ) {
+          const volAutoNome = payload.mission.creatoDaVolontarioNome || payload.mission.chiamante || 'Volontario';
+          const autoEntryCentrale: PdfArchiveItem = {
+            id: `DOC-${codMissione}`,
+            codice: codMissione,
+            anno: getCurrentYearItaly(),
+            mezzo: payload.mission.mezzoAssegnato || 'Mezzo',
+            data: `${formatDateItaly()}, ${payload.mission.orarioChiamata || formatTimeItaly()}`,
+            kmInizio: Number(payload.mission.kmInizio || 0) || 0,
+            kmFine: 0,
+            kmTotali: 0,
+            inAttesaKm: false,
+            inAttesaInizio: true,
+            autonomoVolontario: true,
+            creatoDaVolontarioNome: volAutoNome,
+            creatoDaVolontarioId: payload.mission.creatoDaVolontarioId || '',
+            tempi: mergeOperativeTimesImmutable(tempiRef.current, {}),
+            testoCompleto: `SERVIZIO AUTONOMO BORDO MEZZO (${codMissione})\nAmbito: ${payload.mission.ambito || "SERVIZIO D'ISTITUTO"}\nIndirizzo: ${payload.mission.indirizzo || '-'}\nDestinazione: ${payload.mission.destinazione || 'Da definire'}\nVolontario: ${volAutoNome}`,
+            indirizzoIntervento: payload.mission.indirizzo,
+            destinazione: payload.mission.destinazione,
+            chiamante: payload.mission.chiamante || volAutoNome,
+            telefono: payload.mission.telefono,
+            urgenza: payload.mission.urgenza || 'VERDE',
+            ambito: payload.mission.ambito || "SERVIZIO D'ISTITUTO",
+            sottoAmbitoVet: payload.mission.sottoAmbitoVet,
+            tipologiaServizio: payload.mission.tipologiaServizio,
+            noteCritiche: payload.mission.noteCritiche,
+            volontarioNome: volAutoNome,
+            volontarioId: payload.mission.creatoDaVolontarioId || '',
+            operatoreMittenteNome: payload.mission.operatoreMittenteNome || `Volontario (${volAutoNome})`,
+            numeroSegreteriaSoupRt: payload.mission.numeroSegreteriaSoupRt,
+            allertaMeteo: payload.mission.allertaMeteo,
+          };
+          setArchivioPDF((prev) => [
+            autoEntryCentrale,
+            ...prev.filter((s) => s.codice !== codMissione),
+          ]);
         }
 
         if (isAlreadyHandled) {
@@ -17770,6 +17971,7 @@ KM TOTALI: ${kmTot} KM`;
             localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
             localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
             localStorage.removeItem('CROCE_ORO_TEMPI');
+            localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
           } catch {}
           pulisciMezzoAssociatoPostServizio();
         }
@@ -17841,7 +18043,17 @@ KM TOTALI: ${kmTot} KM`;
       // 11. Servizio archiviato nel database centrale
       realtime.on('SERVICE_ARCHIVED', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
-          setArchivioPDF(payload.serviziArchivio);
+          const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : realtime.getCodiciEliminatiCached();
+          const localOpenAuto = archivioPDFRef.current.filter(
+            (x) =>
+              x &&
+              x.codice &&
+              !codiciElim.includes(x.codice) &&
+              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+              x.inAttesaInizio &&
+              !isServizioArchiviatoDefinitivo(x)
+          );
+          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[]);
         } else if (payload.servizio) {
           setArchivioPDF(prev => [payload.servizio, ...prev.filter(x => x.codice !== payload.servizio.codice)]);
         }
@@ -17876,7 +18088,16 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('SERVIZI_ARCHIVIO_UPDATED', (payload: any) => {
         if (payload && Array.isArray(payload.serviziArchivio)) {
           const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : [];
-          const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, [], codiciElim) as PdfArchiveItem[];
+          const localOpenAuto = archivioPDFRef.current.filter(
+            (x) =>
+              x &&
+              x.codice &&
+              !codiciElim.includes(x.codice) &&
+              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+              x.inAttesaInizio &&
+              !isServizioArchiviatoDefinitivo(x)
+          );
+          const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[];
           setArchivioPDF(puliti);
           setContatoreMissioni(calcolaProssimoNumeroMissione(puliti, missioneRef.current, getCurrentYearItaly()));
         }
@@ -17885,7 +18106,17 @@ KM TOTALI: ${kmTot} KM`;
       // 12. KM aggiornati da Centrale
       realtime.on('SERVICE_KM_UPDATED', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
-          setArchivioPDF(payload.serviziArchivio);
+          const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : realtime.getCodiciEliminatiCached();
+          const localOpenAuto = archivioPDFRef.current.filter(
+            (x) =>
+              x &&
+              x.codice &&
+              !codiciElim.includes(x.codice) &&
+              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+              x.inAttesaInizio &&
+              !isServizioArchiviatoDefinitivo(x)
+          );
+          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[]);
         } else if (payload.servizio) {
           setArchivioPDF(prev => prev.map(s => s.id === payload.servizio.id || s.codice === payload.servizio.codice ? payload.servizio : s));
         }
@@ -17897,7 +18128,17 @@ KM TOTALI: ${kmTot} KM`;
       // 12-bis. Fogli di Viaggio Firmati dall'Operatore di Centrale
       realtime.on('SERVICES_SIGNED_CENTRALE', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
-          setArchivioPDF(payload.serviziArchivio);
+          const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : realtime.getCodiciEliminatiCached();
+          const localOpenAuto = archivioPDFRef.current.filter(
+            (x) =>
+              x &&
+              x.codice &&
+              !codiciElim.includes(x.codice) &&
+              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+              x.inAttesaInizio &&
+              !isServizioArchiviatoDefinitivo(x)
+          );
+          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[]);
         } else if (Array.isArray(payload.ids) && payload.firmaBase64) {
           setArchivioPDF(prev => prev.map(s => {
             if (payload.ids.includes(s.id) || payload.ids.includes(s.codice)) {
@@ -17920,7 +18161,17 @@ KM TOTALI: ${kmTot} KM`;
       // 12-ter. Foglio di Viaggio Modificato nel Database dall'Operatore di Centrale
       realtime.on('SERVICE_UPDATED', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
-          setArchivioPDF(payload.serviziArchivio);
+          const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : realtime.getCodiciEliminatiCached();
+          const localOpenAuto = archivioPDFRef.current.filter(
+            (x) =>
+              x &&
+              x.codice &&
+              !codiciElim.includes(x.codice) &&
+              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+              x.inAttesaInizio &&
+              !isServizioArchiviatoDefinitivo(x)
+          );
+          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[]);
         } else if (payload.servizio) {
           setArchivioPDF(prev => prev.map(s => s.id === payload.servizio.id || s.codice === payload.servizio.codice ? payload.servizio : s));
         }
@@ -18028,6 +18279,7 @@ KM TOTALI: ${kmTot} KM`;
             localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
             localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
             localStorage.removeItem('CROCE_ORO_TEMPI');
+            localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
           } catch {}
 
           aggiungiNotifica(

@@ -154,6 +154,7 @@ export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezion
     { id: 'costiGestione', numero: '8', titoloDefault: 'Costi di Gestione' },
     { id: 'ricevute', numero: '9', titoloDefault: 'Emissione Ricevute' },
     { id: 'scadenzeFiscali', numero: '10', titoloDefault: 'Scadenze Fiscali ODV' },
+    { id: 'contabilitaVeterinaria', numero: '11', titoloDefault: 'Contabilità Veterinaria (Privati & Enti)' },
   ],
   formazione: [
     { id: 'corsi', numero: '1', titoloDefault: 'Catalogo Corsi & Piano Formativo' },

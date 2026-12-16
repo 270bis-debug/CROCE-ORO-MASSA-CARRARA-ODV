@@ -581,6 +581,7 @@ class RealtimeService {
   private readonly PENDING_AUTONOMOUS_MISSION_KEY = 'CROCE_ORO_AUTONOMO_PENDING_SYNC';
   private lastAutonomousRetryAt: number = 0;
   private lastAutonomousVolunteerOpAt: number = 0;
+  private lastAutonomousSyncedSig: string = '';
 
   private firebaseSession: FirebaseSessionState = {
     ready: false,
@@ -767,6 +768,7 @@ class RealtimeService {
 
   constructor() {
     capturePublicUrlIfApplicable();
+    this.hydratePendingAutonomousMissionFromStorage();
     this.loadOfflineQueueFromStorage();
     this.loadDirtyLocalShardsFromStorage();
     this.initFirebaseRealtime();
@@ -949,12 +951,43 @@ class RealtimeService {
       } catch {}
     };
 
+    const readTurnoSession = () => {
+      try {
+        const raw = localStorage.getItem('CROCE_ORO_SESSIONE_TURNO');
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || parsed.attivo !== true) return;
+        const parsedId = typeof parsed.volontarioId === 'string' ? parsed.volontarioId.trim() : '';
+        if (!id && isUsableVolId(parsedId)) {
+          id = parsedId;
+        }
+        const effectiveId = isUsableVolId(parsedId) ? parsedId : id;
+        if (effectiveId && parsedId === effectiveId && typeof parsed.pinHash === 'string' && parsed.pinHash.trim().length === 64) {
+          extraHashes.push(parsed.pinHash.trim().toLowerCase());
+        }
+        if (!nome) {
+          nome = String(parsed.volontarioNome || '').trim();
+        }
+        if (!qualifica) {
+          qualifica = String(parsed.qualificaTurno || '').trim();
+        }
+        if (!mezzo) {
+          mezzo = String(parsed.mezzoScelto || '').trim();
+        }
+        if (!orarioInizio) {
+          orarioInizio = String(parsed.orarioInizio || '').trim();
+        }
+      } catch {}
+    };
+
     // 2. Sessione attiva: in modalità Centrale dai priorità assoluta a CROCE_ORO_UTENTE_CENTRALE prima di localRadioClientMeta
     if (profiloScelto === 'admin') {
       readSessionObj('CROCE_ORO_UTENTE_CENTRALE');
       readSessionObj('CROCE_ORO_VOLONTARIO_LOGGATO');
+      readTurnoSession();
     } else {
       readSessionObj('CROCE_ORO_VOLONTARIO_LOGGATO');
+      readTurnoSession();
       readSessionObj('CROCE_ORO_UTENTE_CENTRALE');
     }
 
@@ -1679,6 +1712,11 @@ class RealtimeService {
           void this.flushShardToPinSync(shardId, false, true);
         }
       });
+      // Se è attivo un Servizio Autonomo locale, sincronizza stato + orari immediatamente prima dello standby
+      if (this.readPendingAutonomousMission() && navigator.onLine !== false) {
+        this.writeRadioLiveStateToCloud('general');
+        this.retryPendingAutonomousMissionSync(false);
+      }
     };
 
     const wakeTransport = () => {
@@ -3112,17 +3150,64 @@ class RealtimeService {
           }
         }
 
-        // 1g. Mirror Missione Attiva per dispositivi PIN-only (garantisce ricezione completa di tutti i campi della scheda)
+        // 1g. Mirror Missione Attiva + Orari Operativi per sincronia immediata tra terminali PIN-only e Centrale
         if ('activeMissionMirror' in p) {
           const incomingMission = p.activeMissionMirror && typeof p.activeMissionMirror === 'object' ? p.activeMissionMirror : null;
+          const incomingMirrorTimes =
+            p.activeMissionOperativeTimes && typeof p.activeMissionOperativeTimes === 'object'
+              ? p.activeMissionOperativeTimes
+              : null;
+          const codiciElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
           const prevMission = this.cloudState.activeMission || null;
-          if (incomingMission && (!prevMission || prevMission.codice !== incomingMission.codice)) {
-            this.cloudState.activeMission = incomingMission;
-            this.emit('MISSION_DISPATCHED', {
-              mission: incomingMission,
-              ringing: p.ringing || this.cloudState.ringing,
-              source: 'radio_live_state',
-            });
+          if (incomingMission && incomingMission.codice && !codiciElim.includes(incomingMission.codice)) {
+            const archList = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
+            const alreadyClosed = archList.some(
+              (x: any) =>
+                x &&
+                x.codice === incomingMission.codice &&
+                !x.inAttesaInizio &&
+                !x.inAttesaKm &&
+                (Boolean(x.tempi?.rientro) || Number(x.kmFine || 0) > 0 || Boolean(x.pdfBase64) || Boolean(x.annullata))
+            );
+            if (!alreadyClosed) {
+              if (!prevMission || prevMission.codice !== incomingMission.codice) {
+                this.cloudState.activeMission = incomingMission;
+                if (incomingMirrorTimes && Object.keys(incomingMirrorTimes).length > 0) {
+                  this.cloudState.operativeTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, incomingMirrorTimes);
+                }
+                this.emit('MISSION_DISPATCHED', {
+                  mission: incomingMission,
+                  ringing: p.ringing || this.cloudState.ringing,
+                  source: 'radio_live_state',
+                });
+              } else if (incomingMirrorTimes && Object.keys(incomingMirrorTimes).length > 0) {
+                const prevTimesSig = JSON.stringify(this.cloudState.operativeTimes || {});
+                const mergedTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, incomingMirrorTimes);
+                if (JSON.stringify(mergedTimes) !== prevTimesSig) {
+                  this.cloudState.operativeTimes = mergedTimes;
+                  this.emit('OPERATIVE_TIMES_UPDATED', {
+                    times: mergedTimes,
+                    codice: incomingMission.codice,
+                    source: 'radio_live_state',
+                  });
+                }
+              }
+              if (incomingMission.autonomoVolontario && this.firebaseSession.isAuthorized) {
+                if (this.shardLoadedFromCloud['servizi']) {
+                  this.ensureAutonomousArchiveEntryFromMission(
+                    incomingMission,
+                    this.cloudState.operativeTimes || incomingMirrorTimes || {}
+                  );
+                }
+                if (this.shardLoadedFromCloud['mission'] && (!prevMission || prevMission.codice !== incomingMission.codice)) {
+                  this.scheduleShardWrite('mission', {
+                    activeMission: incomingMission,
+                    letturaConfermata: true,
+                    operativeTimes: this.cloudState.operativeTimes || {},
+                  });
+                }
+              }
+            }
           }
         }
 
@@ -3327,6 +3412,7 @@ class RealtimeService {
         notificheServiziProgrammatiUpdatedAt:
           this.cloudState.notificheServiziProgrammatiUpdatedAt || getNotificheServiziProgrammatiUpdatedAt() || 0,
         activeMissionMirror: this.cloudState.activeMission || null,
+        activeMissionOperativeTimes: this.cloudState.operativeTimes || {},
         listaAnimali: Array.isArray(this.cloudState.listaAnimali) ? this.cloudState.listaAnimali : loadListaAnimali(),
         listaAnimaliUpdatedAt: this.cloudState.listaAnimaliUpdatedAt || getListaAnimaliUpdatedAt() || 0,
         posizioniVolontariLive:
@@ -4132,25 +4218,36 @@ class RealtimeService {
             const targetCodTimes = String(parsed.codice || this.cloudState.activeMission?.codice || '').trim();
             if (targetCodTimes) {
               const currArchList = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
-              const idxArch = currArchList.findIndex((x: any) => x && x.codice === targetCodTimes && x.inAttesaInizio);
-              if (idxArch >= 0 && (mergedTimes?.partenza || currArchList[idxArch]?.autonomoVolontario)) {
-                const updatedArchList = currArchList.map((x: any, idx: number) =>
-                  idx === idxArch
-                    ? {
-                        ...x,
-                        // I servizi autonomi restano evidenziati in lilla nell'Archivio Fogli di Viaggio fino alla conclusione/chiusura
-                        inAttesaInizio: Boolean(x.autonomoVolontario),
-                        tempi: mergeOperativeTimesImmutable(x.tempi || {}, mergedTimes),
-                      }
-                    : x
-                );
-                this.cloudState.serviziArchivio = updatedArchList;
-                saveServiziArchivioToLocalStorage(updatedArchList);
-                this.scheduleShardWrite('servizi', { serviziArchivio: updatedArchList });
-                this.emit('SERVIZI_ARCHIVIO_UPDATED', {
-                  serviziArchivio: updatedArchList,
-                  codiciEliminati: this.cloudState.codiciEliminati || [],
-                });
+              const idxArch = currArchList.findIndex((x: any) => x && x.codice === targetCodTimes);
+              if (idxArch >= 0) {
+                const targetItem = currArchList[idxArch];
+                const isClosed =
+                  !targetItem.inAttesaInizio &&
+                  !targetItem.inAttesaKm &&
+                  (Boolean(targetItem.tempi?.rientro) || Number(targetItem.kmFine || 0) > 0 || Boolean(targetItem.pdfBase64) || Boolean(targetItem.annullata));
+                if (!isClosed && (mergedTimes?.partenza || targetItem.autonomoVolontario || targetItem.inAttesaInizio)) {
+                  const updatedArchList = currArchList.map((x: any, idx: number) =>
+                    idx === idxArch
+                      ? {
+                          ...x,
+                          inAttesaInizio: Boolean(x.autonomoVolontario),
+                          tempi: mergeOperativeTimesImmutable(x.tempi || {}, mergedTimes),
+                        }
+                      : x
+                  );
+                  this.cloudState.serviziArchivio = updatedArchList;
+                  saveServiziArchivioToLocalStorage(updatedArchList);
+                  this.scheduleShardWrite('servizi', { serviziArchivio: updatedArchList });
+                  this.emit('SERVIZI_ARCHIVIO_UPDATED', {
+                    serviziArchivio: updatedArchList,
+                    codiciEliminati: this.cloudState.codiciEliminati || [],
+                  });
+                }
+              } else if (
+                this.cloudState.activeMission?.codice === targetCodTimes &&
+                this.cloudState.activeMission?.autonomoVolontario
+              ) {
+                this.ensureAutonomousArchiveEntryFromMission(this.cloudState.activeMission, mergedTimes, op.volontarioNome, op.volontarioId);
               }
             }
             this.emit('OPERATIVE_TIMES_UPDATED', {
@@ -4249,63 +4346,71 @@ class RealtimeService {
             const mission = parsed.mission || parsed;
             if (mission && mission.codice) {
               const kmInizioVal = String(mission.kmInizio ?? '');
+              const mergedTimes = mergeOperativeTimesImmutable(
+                this.cloudState.operativeTimes,
+                mergeOperativeTimesImmutable(parsed.times || {}, parsed.archiveItem?.tempi || {})
+              );
               this.cloudState.activeMission = mission;
               this.cloudState.letturaConfermata = true;
+              if (Object.keys(mergedTimes).length > 0) {
+                this.cloudState.operativeTimes = mergedTimes;
+              }
               if (kmInizioVal) {
                 this.cloudState.kmInizio = kmInizioVal;
               }
               this.scheduleShardWrite('mission', {
                 activeMission: mission,
                 letturaConfermata: true,
+                ...(Object.keys(mergedTimes).length > 0 ? { operativeTimes: mergedTimes } : {}),
                 ...(kmInizioVal ? { kmInizio: kmInizioVal } : {}),
               });
-              // Inserisce subito anche la riga evidenziata in lilla (inAttesaInizio: true) nell'Archivio Fogli di Viaggio su Firestore
-              const archiveItem = parsed.archiveItem && parsed.archiveItem.codice === mission.codice
-                ? parsed.archiveItem
-                : {
-                    id: `DOC-${mission.codice}`,
-                    codice: mission.codice,
-                    anno: new Date().getFullYear(),
-                    mezzo: mission.mezzoAssegnato || 'Mezzo',
-                    data: `${new Date().toLocaleDateString('it-IT')}, ${mission.orarioChiamata || formatTimeItaly()}`,
-                    kmInizio: parseFloat(kmInizioVal) || 0,
-                    kmFine: 0,
-                    kmTotali: 0,
-                    inAttesaKm: false,
-                    inAttesaInizio: true,
-                    autonomoVolontario: true,
-                    creatoDaVolontarioNome: mission.creatoDaVolontarioNome || op.volontarioNome,
-                    creatoDaVolontarioId: mission.creatoDaVolontarioId || op.volontarioId,
-                    volontarioNome: mission.creatoDaVolontarioNome || op.volontarioNome,
-                    volontarioId: mission.creatoDaVolontarioId || op.volontarioId,
-                    tempi: {},
-                    indirizzoIntervento: mission.indirizzo || 'Sede Croce Oro Massa Carrara',
-                    destinazione: mission.destinazione,
-                    chiamante: mission.chiamante,
-                    telefono: mission.telefono,
-                    urgenza: mission.urgenza || 'VERDE',
-                    ambito: mission.ambito || "SERVIZIO D'ISTITUTO",
-                    sottoAmbitoVet: mission.sottoAmbitoVet,
-                    tipologiaServizio: mission.tipologiaServizio,
-                    noteCritiche: mission.noteCritiche,
-                    numeroSegreteriaSoupRt: mission.numeroSegreteriaSoupRt,
-                    allertaMeteo: mission.allertaMeteo,
-                    operatoreMittenteNome: mission.operatoreMittenteNome || `Volontario (${op.volontarioNome})`,
-                    testoCompleto: `SERVIZIO AUTONOMO BORDO MEZZO (${mission.codice}) - IN ATTESA PARTENZA DA SEDE\nAmbito: ${mission.ambito || "SERVIZIO D'ISTITUTO"}\nIndirizzo: ${mission.indirizzo || '-'}\nDestinazione: ${mission.destinazione || 'Da definire'}\nVolontario: ${mission.creatoDaVolontarioNome || op.volontarioNome}`,
-                  };
+              // Inserisce o aggiorna la riga evidenziata in lilla (inAttesaInizio: true) nell'Archivio Fogli di Viaggio su Firestore
+              const baseArchiveItem =
+                parsed.archiveItem && parsed.archiveItem.codice === mission.codice
+                  ? parsed.archiveItem
+                  : this.buildAutonomousArchiveItem(mission, mergedTimes, op.volontarioNome, op.volontarioId);
+              const enrichedArchiveItem = {
+                ...baseArchiveItem,
+                tempi: mergeOperativeTimesImmutable(baseArchiveItem.tempi || {}, mergedTimes),
+              };
               const baseArch = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
               const codiciElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
-              if (!codiciElim.includes(mission.codice) && !baseArch.some((x: any) => x && x.codice === mission.codice)) {
-                const nextArch = [archiveItem, ...baseArch];
-                this.cloudState.serviziArchivio = nextArch;
-                saveServiziArchivioToLocalStorage(nextArch);
-                this.scheduleShardWrite('servizi', { serviziArchivio: nextArch });
-                this.emit('SERVIZI_ARCHIVIO_UPDATED', {
-                  serviziArchivio: nextArch,
-                  codiciEliminati: codiciElim,
+              if (!codiciElim.includes(mission.codice)) {
+                const existingIdx = baseArch.findIndex((x: any) => x && x.codice === mission.codice);
+                let nextArch: any[] | null = null;
+                if (existingIdx === -1) {
+                  nextArch = [enrichedArchiveItem, ...baseArch];
+                } else {
+                  const currItem = baseArch[existingIdx];
+                  const nextTempi = mergeOperativeTimesImmutable(currItem.tempi || {}, mergedTimes);
+                  if (JSON.stringify(nextTempi) !== JSON.stringify(currItem.tempi || {})) {
+                    nextArch = baseArch.map((x: any, idx: number) =>
+                      idx === existingIdx ? { ...x, tempi: nextTempi } : x
+                    );
+                  }
+                }
+                if (nextArch) {
+                  this.cloudState.serviziArchivio = nextArch;
+                  saveServiziArchivioToLocalStorage(nextArch);
+                  this.scheduleShardWrite('servizi', { serviziArchivio: nextArch });
+                  this.emit('SERVIZI_ARCHIVIO_UPDATED', {
+                    serviziArchivio: nextArch,
+                    codiciEliminati: codiciElim,
+                  });
+                }
+              }
+              this.emit('MISSION_DISPATCHED', {
+                mission,
+                ringing: { active: false, source: '', soundType: 'telefono', timestamp: Date.now() },
+                source: 'volunteer_op_autonomous',
+              });
+              if (Object.keys(mergedTimes).length > 0) {
+                this.emit('OPERATIVE_TIMES_UPDATED', {
+                  times: mergedTimes,
+                  codice: mission.codice,
+                  source: 'volunteer_op_autonomous',
                 });
               }
-              this.emit('MISSION_DISPATCHED', mission);
               appliedCount++;
             }
             break;
@@ -5213,6 +5318,7 @@ class RealtimeService {
     archiveItem?: any;
     kmInizio: string;
     createdAt: number;
+    times?: Record<string, any>;
   } | null {
     if (typeof localStorage === 'undefined') return null;
     try {
@@ -5234,6 +5340,7 @@ class RealtimeService {
         archiveItem: parsed.archiveItem,
         kmInizio: typeof parsed.kmInizio === 'string' ? parsed.kmInizio : String(parsed.mission?.kmInizio ?? ''),
         createdAt,
+        times: parsed.times && typeof parsed.times === 'object' ? parsed.times : {},
       };
     } catch {
       return null;
@@ -5246,24 +5353,184 @@ class RealtimeService {
     archiveItem?: any;
     kmInizio: string;
     createdAt: number;
+    times?: Record<string, any>;
   } | null {
     return this.readPendingAutonomousMission();
   }
 
-  private savePendingAutonomousMission(mission: any, archiveItem?: any): void {
+  private hydratePendingAutonomousMissionFromStorage(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const pending = this.readPendingAutonomousMission();
+      let activeM: any = null;
+      const mRaw = localStorage.getItem('CROCE_ORO_MISSIONE_ATTIVA');
+      if (mRaw) {
+        try {
+          activeM = JSON.parse(mRaw);
+        } catch {}
+      }
+      if (!activeM && pending?.mission) {
+        activeM = pending.mission;
+      }
+      if (activeM && activeM.codice && activeM.codice !== 'CO-VET-ROSSO-2026-001') {
+        this.cloudState.activeMission = activeM;
+        this.cloudState.letturaConfermata =
+          Boolean(activeM.autonomoVolontario) || localStorage.getItem('CROCE_ORO_LETTURA_CONFERMATA') === 'true';
+        const kmIni = localStorage.getItem('CROCE_ORO_KM_INIZIO') || pending?.kmInizio || String(activeM.kmInizio ?? '');
+        if (kmIni) this.cloudState.kmInizio = kmIni;
+        let localTimes: Record<string, any> = pending?.times && typeof pending.times === 'object' ? { ...pending.times } : {};
+        const tRaw = localStorage.getItem('CROCE_ORO_TEMPI_OPERATIVI') || localStorage.getItem('CROCE_ORO_TEMPI');
+        if (tRaw) {
+          try {
+            localTimes = mergeOperativeTimesImmutable(localTimes, JSON.parse(tRaw));
+          } catch {}
+        }
+        if (Object.keys(localTimes).length > 0) {
+          this.cloudState.operativeTimes = localTimes;
+        }
+      }
+      const localArch = readServiziArchivioFromLocalStorage();
+      if (localArch.length > 0) {
+        this.cloudState.serviziArchivio = localArch;
+      }
+    } catch {}
+  }
+
+  private buildAutonomousArchiveItem(
+    mission: any,
+    times: Record<string, any> = {},
+    fallbackVolName = '',
+    fallbackVolId = ''
+  ): any {
+    const kmInizioVal = String(mission?.kmInizio ?? this.cloudState.kmInizio ?? '');
+    const volNome = mission?.creatoDaVolontarioNome || fallbackVolName || 'Volontario';
+    const volId = mission?.creatoDaVolontarioId || fallbackVolId || '';
+    return {
+      id: `DOC-${mission.codice}`,
+      codice: mission.codice,
+      anno: new Date().getFullYear(),
+      mezzo: mission.mezzoAssegnato || 'Mezzo',
+      data: `${new Date().toLocaleDateString('it-IT')}, ${mission.orarioChiamata || formatTimeItaly()}`,
+      kmInizio: parseFloat(kmInizioVal) || 0,
+      kmFine: 0,
+      kmTotali: 0,
+      inAttesaKm: false,
+      inAttesaInizio: true,
+      autonomoVolontario: true,
+      creatoDaVolontarioNome: volNome,
+      creatoDaVolontarioId: volId,
+      volontarioNome: volNome,
+      volontarioId: volId,
+      tempi: mergeOperativeTimesImmutable({}, times),
+      indirizzoIntervento: mission.indirizzo || 'Sede Croce Oro Massa Carrara',
+      destinazione: mission.destinazione,
+      chiamante: mission.chiamante,
+      telefono: mission.telefono,
+      urgenza: mission.urgenza || 'VERDE',
+      ambito: mission.ambito || "SERVIZIO D'ISTITUTO",
+      sottoAmbitoVet: mission.sottoAmbitoVet,
+      tipologiaServizio: mission.tipologiaServizio,
+      noteCritiche: mission.noteCritiche,
+      numeroSegreteriaSoupRt: mission.numeroSegreteriaSoupRt,
+      allertaMeteo: mission.allertaMeteo,
+      operatoreMittenteNome: mission.operatoreMittenteNome || `Volontario (${volNome})`,
+      testoCompleto: `SERVIZIO AUTONOMO BORDO MEZZO (${mission.codice}) - IN ATTESA PARTENZA DA SEDE\nAmbito: ${mission.ambito || "SERVIZIO D'ISTITUTO"}\nIndirizzo: ${mission.indirizzo || '-'}\nDestinazione: ${mission.destinazione || 'Da definire'}\nVolontario: ${volNome}`,
+    };
+  }
+
+  private ensureAutonomousArchiveEntryFromMission(
+    mission: any,
+    times: Record<string, any> = {},
+    fallbackVolName = '',
+    fallbackVolId = ''
+  ): void {
+    if (!mission?.codice || !mission?.autonomoVolontario) return;
+    const codiciElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
+    if (codiciElim.includes(mission.codice)) return;
+    const baseArch = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
+    const mergedTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, times);
+    const idx = baseArch.findIndex((x: any) => x && x.codice === mission.codice);
+    let nextArch: any[] | null = null;
+    if (idx === -1) {
+      const item = this.buildAutonomousArchiveItem(mission, mergedTimes, fallbackVolName, fallbackVolId);
+      nextArch = [item, ...baseArch];
+    } else {
+      const curr = baseArch[idx];
+      const isClosed =
+        !curr.inAttesaInizio &&
+        !curr.inAttesaKm &&
+        (Boolean(curr.tempi?.rientro) || Number(curr.kmFine || 0) > 0 || Boolean(curr.pdfBase64) || Boolean(curr.annullata));
+      if (!isClosed) {
+        const nextTempi = mergeOperativeTimesImmutable(curr.tempi || {}, mergedTimes);
+        const nextDest = mission.destinazione || curr.destinazione;
+        if (JSON.stringify(nextTempi) !== JSON.stringify(curr.tempi || {}) || nextDest !== curr.destinazione) {
+          nextArch = baseArch.map((x: any, i: number) =>
+            i === idx ? { ...x, tempi: nextTempi, ...(nextDest ? { destinazione: nextDest } : {}) } : x
+          );
+        }
+      }
+    }
+    if (nextArch) {
+      this.cloudState.serviziArchivio = nextArch;
+      saveServiziArchivioToLocalStorage(nextArch);
+      if (this.firebaseSession.isAuthorized) {
+        this.scheduleShardWrite('servizi', { serviziArchivio: nextArch });
+      }
+      this.emit('SERVIZI_ARCHIVIO_UPDATED', {
+        serviziArchivio: nextArch,
+        codiciEliminati: codiciElim,
+      });
+    }
+  }
+
+  private savePendingAutonomousMission(mission: any, archiveItem?: any, times?: Record<string, any>): void {
     if (typeof localStorage === 'undefined' || !mission?.codice || !mission?.autonomoVolontario) return;
     try {
       const existing = this.readPendingAutonomousMission();
+      const sameCode = existing?.codice === String(mission.codice);
+      let mergedTimes = mergeOperativeTimesImmutable(sameCode ? existing?.times : {}, times || {});
+      const baseArch = archiveItem || (sameCode ? existing?.archiveItem : undefined) || this.buildAutonomousArchiveItem(mission, mergedTimes);
+      if (baseArch?.tempi) {
+        mergedTimes = mergeOperativeTimesImmutable(baseArch.tempi, mergedTimes);
+      }
+      const nextArch = baseArch
+        ? {
+            ...baseArch,
+            tempi: mergedTimes,
+            ...(mission.destinazione ? { destinazione: mission.destinazione } : {}),
+          }
+        : undefined;
       localStorage.setItem(
         this.PENDING_AUTONOMOUS_MISSION_KEY,
         JSON.stringify({
           codice: String(mission.codice),
           mission,
-          archiveItem: archiveItem || (existing?.codice === String(mission.codice) ? existing.archiveItem : undefined),
-          kmInizio: String(mission.kmInizio ?? ''),
-          createdAt: existing?.codice === String(mission.codice) ? existing.createdAt : Date.now(),
+          archiveItem: nextArch,
+          times: mergedTimes,
+          kmInizio: String(mission.kmInizio ?? (sameCode ? existing?.kmInizio : '') ?? ''),
+          createdAt: sameCode ? existing!.createdAt : Date.now(),
         })
       );
+    } catch {}
+  }
+
+  private updatePendingAutonomousMissionState(patch: {
+    mission?: any;
+    times?: Record<string, any>;
+    archiveItem?: any;
+    kmInizio?: string;
+  }): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const existing = this.readPendingAutonomousMission();
+      const baseMission = patch.mission || this.cloudState.activeMission || existing?.mission;
+      if (!baseMission?.codice || !baseMission?.autonomoVolontario) return;
+      const mergedMission = patch.mission ? { ...existing?.mission, ...patch.mission } : baseMission;
+      const mergedTimes = mergeOperativeTimesImmutable(
+        existing?.codice === String(mergedMission.codice) ? existing?.times : {},
+        patch.times || this.cloudState.operativeTimes || {}
+      );
+      this.savePendingAutonomousMission(mergedMission, patch.archiveItem, mergedTimes);
     } catch {}
   }
 
@@ -5272,11 +5539,13 @@ class RealtimeService {
     try {
       if (!codice) {
         localStorage.removeItem(this.PENDING_AUTONOMOUS_MISSION_KEY);
+        this.lastAutonomousSyncedSig = '';
         return;
       }
       const current = this.readPendingAutonomousMission();
       if (!current || current.codice === codice) {
         localStorage.removeItem(this.PENDING_AUTONOMOUS_MISSION_KEY);
+        this.lastAutonomousSyncedSig = '';
       }
     } catch {}
   }
@@ -5292,12 +5561,13 @@ class RealtimeService {
     const pending = this.readPendingAutonomousMission();
     if (!pending) return;
     const now = Date.now();
-    if (!force && now - this.lastAutonomousRetryAt < 5000) return;
-    this.lastAutonomousRetryAt = now;
 
-    // Ripristina sempre la missione locale nella cache cloudState prima di inviare
+    // Ripristina sempre la missione locale + orari operativi nella cache cloudState prima di inviare
     let latestMission = pending.mission;
-    let latestTempi: Record<string, any> = {};
+    let latestTempi: Record<string, any> = mergeOperativeTimesImmutable(
+      pending.times || {},
+      pending.archiveItem?.tempi || {}
+    );
     try {
       const mRaw = localStorage.getItem('CROCE_ORO_MISSIONE_ATTIVA');
       if (mRaw) {
@@ -5310,10 +5580,11 @@ class RealtimeService {
       if (tRaw) {
         const parsedT = JSON.parse(tRaw);
         if (parsedT && typeof parsedT === 'object') {
-          latestTempi = parsedT;
+          latestTempi = mergeOperativeTimesImmutable(latestTempi, parsedT);
         }
       }
     } catch {}
+    latestTempi = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, latestTempi);
 
     this.cloudState.activeMission = latestMission;
     this.cloudState.letturaConfermata = true;
@@ -5321,10 +5592,33 @@ class RealtimeService {
       this.cloudState.kmInizio = pending.kmInizio;
     }
     if (Object.keys(latestTempi).length > 0) {
-      this.cloudState.operativeTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, latestTempi);
+      this.cloudState.operativeTimes = latestTempi;
     }
 
+    const latestArchiveItem = pending.archiveItem
+      ? {
+          ...pending.archiveItem,
+          tempi: mergeOperativeTimesImmutable(pending.archiveItem.tempi || {}, latestTempi),
+          ...(latestMission.destinazione ? { destinazione: latestMission.destinazione } : {}),
+        }
+      : this.buildAutonomousArchiveItem(latestMission, latestTempi);
+    this.savePendingAutonomousMission(latestMission, latestArchiveItem, latestTempi);
+    this.ensureAutonomousArchiveEntryFromMission(latestMission, latestTempi);
+
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    const currentSig = JSON.stringify({
+      codice: latestMission.codice,
+      mezzo: latestMission.mezzo || '',
+      dest: latestMission.destinazione || '',
+      rCode: latestMission.codiceRientro || '',
+      tempi: latestTempi,
+    });
+    const hasChangedSinceLastSync = currentSig !== this.lastAutonomousSyncedSig;
+    if (!force && !hasChangedSinceLastSync && now - this.lastAutonomousRetryAt < 5000) {
+      return;
+    }
+    this.lastAutonomousRetryAt = now;
 
     if (this.firebaseSession.isAuthorized) {
       this.scheduleShardWrite('mission', {
@@ -5333,25 +5627,41 @@ class RealtimeService {
         kmInizio: this.cloudState.kmInizio ?? pending.kmInizio ?? '',
         operativeTimes: this.cloudState.operativeTimes || {},
       });
+      this.writeRadioLiveStateToCloud('general');
+      this.lastAutonomousSyncedSig = currentSig;
       return;
     }
 
-    // Volontario solo PIN: salva subito su Postgres PIN Sync + reinvia coda volunteer_ops (con throttle 30s)
+    // Volontario solo PIN: salva subito su Postgres PIN Sync + live_state + coda volunteer_ops (bypassa throttle se dati cambiati)
     if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
       void this.flushShardToPinSync('mission', false, false);
+      if (this.pinSyncAccessLevel !== 'operator') {
+        void this.sendPinSyncVolunteerAppend('servizio_archivio', latestArchiveItem);
+      } else {
+        void this.flushShardToPinSync('servizi', false, false);
+      }
     } else if (this.hasLocalPinSession()) {
       void this.activatePinCloudSync(false).then((res) => {
         if (res.active) {
           void this.flushShardToPinSync('mission', false, false);
+          if (this.pinSyncAccessLevel !== 'operator') {
+            void this.sendPinSyncVolunteerAppend('servizio_archivio', latestArchiveItem);
+          } else {
+            void this.flushShardToPinSync('servizi', false, false);
+          }
         }
       });
     }
 
-    if (force || now - this.lastAutonomousVolunteerOpAt > 30_000) {
+    this.writeRadioLiveStateToCloud('general');
+
+    if (force || hasChangedSinceLastSync || now - this.lastAutonomousVolunteerOpAt > 20_000) {
       this.lastAutonomousVolunteerOpAt = now;
+      this.lastAutonomousSyncedSig = currentSig;
       this.submitVolunteerOp('mission_autonomous', {
         mission: { ...latestMission, _manualDispatch: true },
-        ...(pending.archiveItem ? { archiveItem: pending.archiveItem } : {}),
+        archiveItem: latestArchiveItem,
+        ...(Object.keys(latestTempi).length > 0 ? { times: latestTempi } : {}),
       }).catch(() => {});
     }
   }
@@ -5452,8 +5762,8 @@ class RealtimeService {
         }
 
         // Protezione anti-cancellazione per Servizio Autonomo avviato localmente prima dello standby:
-        // se il server non ha ancora ricevuto la missione autonoma (activeMission: null) e NON risulta eliminata/archiviata,
-        // mantieni la missione locale e reinviala al server invece di azzerarla!
+        // resta protetto per l'intera durata del servizio finché non risulta chiuso/archiviato definitivamente,
+        // eliminato in codiciEliminati o sostituito da una diversa missione della Centrale.
         const pendingAuto = this.readPendingAutonomousMission();
         if (pendingAuto) {
           const codElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
@@ -5468,14 +5778,20 @@ class RealtimeService {
                 !x.inAttesaKm &&
                 (Boolean(x.tempi?.rientro) || Number(x.kmFine || 0) > 0 || Boolean(x.pdfBase64) || Boolean(x.annullata))
             );
-          if (isDeletedOrArchived) {
+          const replacedByCentralMission = Boolean(
+            payload.activeMission &&
+            payload.activeMission.codice &&
+            payload.activeMission.codice !== pendingAuto.codice &&
+            !payload.activeMission.autonomoVolontario
+          );
+          if (isDeletedOrArchived || replacedByCentralMission) {
             this.clearPendingAutonomousMission(pendingAuto.codice);
-          } else if (payload.activeMission && payload.activeMission.codice === pendingAuto.codice) {
-            this.clearPendingAutonomousMission(pendingAuto.codice);
-          } else if (!payload.activeMission) {
-            protectedPendingAutoMission = true;
+          } else {
             let restoredMission = pendingAuto.mission;
-            let restoredTempi: Record<string, any> = {};
+            let restoredTempi: Record<string, any> = mergeOperativeTimesImmutable(
+              pendingAuto.times || {},
+              pendingAuto.archiveItem?.tempi || {}
+            );
             try {
               const mRaw = localStorage.getItem('CROCE_ORO_MISSIONE_ATTIVA');
               if (mRaw) {
@@ -5488,20 +5804,31 @@ class RealtimeService {
               if (tRaw) {
                 const parsedT = JSON.parse(tRaw);
                 if (parsedT && typeof parsedT === 'object') {
-                  restoredTempi = parsedT;
+                  restoredTempi = mergeOperativeTimesImmutable(restoredTempi, parsedT);
                 }
               }
             } catch {}
-            this.cloudState.activeMission = restoredMission;
-            this.cloudState.letturaConfermata = true;
-            if (!this.cloudState.kmInizio && pendingAuto.kmInizio) {
-              this.cloudState.kmInizio = pendingAuto.kmInizio;
+            restoredTempi = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, restoredTempi);
+
+            if (!payload.activeMission || payload.activeMission.codice !== pendingAuto.codice) {
+              protectedPendingAutoMission = true;
+              this.cloudState.activeMission = restoredMission;
+              this.cloudState.letturaConfermata = true;
+              if (!this.cloudState.kmInizio && pendingAuto.kmInizio) {
+                this.cloudState.kmInizio = pendingAuto.kmInizio;
+              }
+              if (Object.keys(restoredTempi).length > 0) {
+                this.cloudState.operativeTimes = restoredTempi;
+              }
+              this.retryPendingAutonomousMissionSync(false);
+            } else if (Object.keys(restoredTempi).length > 0) {
+              this.cloudState.operativeTimes = restoredTempi;
+              this.savePendingAutonomousMission(payload.activeMission, undefined, restoredTempi);
             }
-            if (Object.keys(restoredTempi).length > 0) {
-              this.cloudState.operativeTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, restoredTempi);
-            }
-            this.retryPendingAutonomousMissionSync(false);
           }
+        }
+        if (this.firebaseSession.isAuthorized && this.cloudState.activeMission?.autonomoVolontario && this.shardLoadedFromCloud['servizi']) {
+          this.ensureAutonomousArchiveEntryFromMission(this.cloudState.activeMission, this.cloudState.operativeTimes || {});
         }
       }
     }
@@ -6032,7 +6359,22 @@ class RealtimeService {
     if (shardId === 'servizi') {
       if (Array.isArray(payload.serviziArchivio)) {
         const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : [];
-        const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, [], codiciElim);
+        const pendingAuto = this.readPendingAutonomousMission();
+        const extraPendingList: any[] = [];
+        if (pendingAuto && pendingAuto.codice && !codiciElim.includes(pendingAuto.codice)) {
+          const pendItem =
+            pendingAuto.archiveItem && pendingAuto.archiveItem.codice === pendingAuto.codice
+              ? {
+                  ...pendingAuto.archiveItem,
+                  tempi: mergeOperativeTimesImmutable(pendingAuto.archiveItem.tempi || {}, pendingAuto.times || this.cloudState.operativeTimes || {}),
+                }
+              : this.buildAutonomousArchiveItem(
+                  pendingAuto.mission,
+                  mergeOperativeTimesImmutable(pendingAuto.times || {}, this.cloudState.operativeTimes || {})
+                );
+          extraPendingList.push(pendItem);
+        }
+        const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, extraPendingList, codiciElim);
         this.cloudState.serviziArchivio = puliti;
         this.cloudState.codiciEliminati = codiciElim;
         saveServiziArchivioToLocalStorage(puliti);
@@ -6450,6 +6792,15 @@ class RealtimeService {
     try {
       if (localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE')) return true;
       if (localStorage.getItem('CROCE_ORO_VOLONTARIO_LOGGATO')) return true;
+      const rawTurno = localStorage.getItem('CROCE_ORO_SESSIONE_TURNO');
+      if (rawTurno) {
+        const parsed = JSON.parse(rawTurno);
+        if (parsed && parsed.attivo === true && typeof parsed.volontarioId === 'string' && parsed.volontarioId.trim()) {
+          return true;
+        }
+      }
+      const servicePhoneSession = getSessioneTelefonoServizio();
+      if (servicePhoneSession && servicePhoneSession.attivo && isTelefonoServizioId(servicePhoneSession.telefonoId)) return true;
     } catch {}
     return false;
   }
@@ -6913,12 +7264,6 @@ class RealtimeService {
       .then(() => {
         this.shardRetryCounts[shardId] = 0;
         this.markShardCloudSynced(shardId);
-        if (shardId === 'mission' && this.cloudState.activeMission?.codice) {
-          const pendingAuto = this.readPendingAutonomousMission();
-          if (pendingAuto && pendingAuto.codice === this.cloudState.activeMission.codice) {
-            this.clearPendingAutonomousMission(pendingAuto.codice);
-          }
-        }
         if (this.lastError && this.lastError.includes(shardId)) {
           this.lastError = null;
           this.recomputeConnectionStatus();
@@ -8520,9 +8865,21 @@ class RealtimeService {
       }
       case 'UPDATE_OPERATIVE_TIMES': {
         const mergedTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, data?.times);
+        this.cloudState.operativeTimes = mergedTimes;
         this.scheduleShardWrite('mission', {
           operativeTimes: mergedTimes,
         });
+        if (this.cloudState.activeMission?.autonomoVolontario || this.readPendingAutonomousMission()) {
+          this.updatePendingAutonomousMissionState({ times: mergedTimes });
+          if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+            if (this.pinSyncWriteTimers['mission']) {
+              clearTimeout(this.pinSyncWriteTimers['mission']);
+              delete this.pinSyncWriteTimers['mission'];
+            }
+            void this.flushShardToPinSync('mission', false, true);
+          }
+          this.writeRadioLiveStateToCloud('general');
+        }
         break;
       }
       case 'UPDATE_KM': {
@@ -8540,6 +8897,12 @@ class RealtimeService {
           };
         }
         this.scheduleShardWrite('mission', patchMission);
+        if (this.cloudState.activeMission?.autonomoVolontario || this.readPendingAutonomousMission()) {
+          this.updatePendingAutonomousMissionState({
+            mission: patchMission.activeMission,
+            kmInizio: patchMission.kmInizio,
+          });
+        }
         break;
       }
       case 'UPDATE_MISSION_DRAFT_DATA': {
@@ -9072,17 +9435,22 @@ class RealtimeService {
         break;
       case 'UPDATE_DESTINATION_RETURN_CODE':
         if (this.cloudState.activeMission) {
+          const nextMission = {
+            ...this.cloudState.activeMission,
+            destinazione: data?.destinazione,
+            codiceRientro: data?.codiceRientro,
+            datiProprietarioCentrale: data?.datiProprietarioCentrale ?? this.cloudState.activeMission.datiProprietarioCentrale,
+            isStrutturaVeterinaria: data?.isStrutturaVeterinaria ?? this.cloudState.activeMission.isStrutturaVeterinaria,
+            decisioneCentraleNonVet: data?.decisioneCentraleNonVet ?? this.cloudState.activeMission.decisioneCentraleNonVet,
+            inAttesaDestinazione: false,
+          };
           this.scheduleShardWrite('mission', {
-            activeMission: {
-              ...this.cloudState.activeMission,
-              destinazione: data?.destinazione,
-              codiceRientro: data?.codiceRientro,
-              datiProprietarioCentrale: data?.datiProprietarioCentrale ?? this.cloudState.activeMission.datiProprietarioCentrale,
-              isStrutturaVeterinaria: data?.isStrutturaVeterinaria ?? this.cloudState.activeMission.isStrutturaVeterinaria,
-              decisioneCentraleNonVet: data?.decisioneCentraleNonVet ?? this.cloudState.activeMission.decisioneCentraleNonVet,
-              inAttesaDestinazione: false,
-            },
+            activeMission: nextMission,
           });
+          if (nextMission.autonomoVolontario) {
+            this.updatePendingAutonomousMissionState({ mission: nextMission });
+            this.ensureAutonomousArchiveEntryFromMission(nextMission, this.cloudState.operativeTimes || {});
+          }
         }
         break;
       case 'UPDATE_DECISIONE_NON_VET':
@@ -9199,6 +9567,11 @@ class RealtimeService {
       case 'ARCHIVE_SERVICE': {
         if (data?.codice && !data?.inAttesaInizio && !data?.inAttesaKm) {
           this.clearPendingAutonomousMission(data.codice);
+        } else if (data?.autonomoVolontario && data?.inAttesaInizio) {
+          this.updatePendingAutonomousMissionState({
+            archiveItem: data,
+            times: data?.tempi,
+          });
         }
         const baseCloud = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
         const baseList = baseCloud.length > 0 ? baseCloud : readServiziArchivioFromLocalStorage();
@@ -9253,6 +9626,9 @@ class RealtimeService {
         break;
       }
       case 'DELETE_SERVICE': {
+        if (data?.codice) {
+          this.clearPendingAutonomousMission(data.codice);
+        }
         const current = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
         const codiciElim = new Set(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []);
         if (data?.codice) codiciElim.add(data.codice);
@@ -10119,12 +10495,15 @@ class RealtimeService {
 
     // 4. Fallback da localStorage (sessione Centrale / Volontario e cache anagrafica volontari)
     if (typeof localStorage !== 'undefined') {
-      for (const sessionKey of ['CROCE_ORO_UTENTE_CENTRALE', 'CROCE_ORO_VOLONTARIO_LOGGATO']) {
+      for (const sessionKey of ['CROCE_ORO_UTENTE_CENTRALE', 'CROCE_ORO_VOLONTARIO_LOGGATO', 'CROCE_ORO_SESSIONE_TURNO']) {
         try {
           const raw = localStorage.getItem(sessionKey);
           if (!raw) continue;
           const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed === 'object' && String(parsed.id || '').trim() === volId) {
+          const sessionVolId = sessionKey === 'CROCE_ORO_SESSIONE_TURNO'
+            ? (parsed?.attivo === true ? String(parsed?.volontarioId || '').trim() : '')
+            : String(parsed?.id || '').trim();
+          if (parsed && typeof parsed === 'object' && sessionVolId === volId) {
             if (typeof parsed.pinHash === 'string') pushHash(parsed.pinHash);
             if (typeof parsed.pin === 'string' && /^\d{4}$/.test(parsed.pin.trim())) {
               pushHash(buildPinResetHash(volId, parsed.pin.trim()));
@@ -10132,21 +10511,23 @@ class RealtimeService {
           }
         } catch {}
       }
-      try {
-        const rawVols = localStorage.getItem('CROCE_ORO_VOLONTARI');
-        if (rawVols) {
-          const parsedVols = JSON.parse(rawVols);
-          if (Array.isArray(parsedVols)) {
-            const localVol = parsedVols.find((v: any) => v && v.id === volId);
-            if (localVol) {
-              if (typeof localVol.pinHash === 'string') pushHash(localVol.pinHash);
-              if (typeof localVol.pin === 'string' && /^\d{4}$/.test(localVol.pin.trim())) {
-                pushHash(buildPinResetHash(volId, localVol.pin.trim()));
+      for (const volDbKey of ['CROCE_ORO_VOLONTARI_DB', 'CROCE_ORO_VOLONTARI']) {
+        try {
+          const rawVols = localStorage.getItem(volDbKey);
+          if (rawVols) {
+            const parsedVols = JSON.parse(rawVols);
+            if (Array.isArray(parsedVols)) {
+              const localVol = parsedVols.find((v: any) => v && v.id === volId);
+              if (localVol) {
+                if (typeof localVol.pinHash === 'string') pushHash(localVol.pinHash);
+                if (typeof localVol.pin === 'string' && /^\d{4}$/.test(localVol.pin.trim())) {
+                  pushHash(buildPinResetHash(volId, localVol.pin.trim()));
+                }
               }
             }
           }
-        }
-      } catch {}
+        } catch {}
+      }
     }
     return ordered;
   }
@@ -11301,7 +11682,11 @@ class RealtimeService {
 
   public archiveService(servizio: any) {
     if (!this.firebaseSession.isAuthorized && this.pinSyncAccessLevel !== 'operator' && servizio) {
-      void this.sendPinSyncVolunteerAppend('servizio_archivio', servizio);
+      void this.sendPinSyncVolunteerAppend('servizio_archivio', servizio).then((ok) => {
+        if (!ok && servizio?.autonomoVolontario) {
+          this.retryPendingAutonomousMissionSync(true);
+        }
+      });
     }
     this.send('ARCHIVE_SERVICE', servizio);
     if (!this.isServerlessStaticHost()) {

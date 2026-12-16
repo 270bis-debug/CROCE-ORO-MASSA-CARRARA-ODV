@@ -35,6 +35,17 @@ export const SESSION_STORAGE_KEYS = [
 
 const SESSION_STORAGE_KEY_SET = new Set<string>(SESSION_STORAGE_KEYS);
 
+const CRITICAL_MISSION_STORAGE_KEYS = new Set<string>([
+  'CROCE_ORO_MISSIONE_ATTIVA',
+  'CROCE_ORO_TEMPI_OPERATIVI',
+  'CROCE_ORO_TEMPI',
+  'CROCE_ORO_AUTONOMO_PENDING_SYNC',
+  'CROCE_ORO_KM_INIZIO',
+  'CROCE_ORO_KM_FINE',
+  'CROCE_ORO_LETTURA_CONFERMATA',
+  'CROCE_ORO_DATI_DESTINAZIONE',
+]);
+
 // Chiavi di sessione da rimuovere ESCLUSIVAMENTE su click esplicito "Esci"
 const CLEARABLE_LOGOUT_KEYS = [
   'CROCE_ORO_PROFILO_SCELTO',
@@ -74,6 +85,7 @@ let vaultStarted = false;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let sessionDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSavedHash = '';
+const explicitlyRemovedMissionKeys = new Set<string>();
 
 function isProtectedStorageKey(key: string): boolean {
   if (!key || EXCLUDED_KEYS.has(key)) return false;
@@ -472,20 +484,26 @@ export async function saveLocalPersistenceVault(
   const currentKeyCount = Object.keys(currentEntries).length;
   if (currentKeyCount === 0) return false;
 
-  const hash = quickHashEntries(currentEntries);
-  if (!extraSnapshotId && hash === lastSavedHash) {
+  const hasPendingMissionDeletions = Array.from(explicitlyRemovedMissionKeys).some((k) => !(k in currentEntries));
+  const hash = `${quickHashEntries(currentEntries)}:${hasPendingMissionDeletions ? Array.from(explicitlyRemovedMissionKeys).sort().join(',') : ''}`;
+  if (!extraSnapshotId && !hasPendingMissionDeletions && hash === lastSavedHash) {
     return true;
   }
 
   const explicitlyOut = isExplicitlyLoggedOut();
 
   // Fusione protettiva con l'ultimo snapshot: se una chiave era piena nel vault e oggi manca in localStorage
-  // prima di una modifica esplicita, la preserviamo nello snapshot di sicurezza.
+  // prima di una modifica esplicita, la preserviamo nello snapshot di sicurezza — MA rispettiamo le rimozioni esplicite delle chiavi missione.
   const previousLatest = await readSnapshotFromDb('latest');
   const mergedEntries: Record<string, string> = {
     ...(previousLatest?.entries || {}),
     ...currentEntries,
   };
+  for (const k of Array.from(explicitlyRemovedMissionKeys)) {
+    if (!(k in currentEntries)) {
+      delete mergedEntries[k];
+    }
+  }
 
   if (explicitlyOut) {
     for (const k of CLEARABLE_LOGOUT_KEYS) {
@@ -507,6 +525,11 @@ export async function saveLocalPersistenceVault(
   const ok = await writeSnapshotToDb(latestSnapshot);
   if (ok) {
     lastSavedHash = hash;
+    for (const k of Array.from(explicitlyRemovedMissionKeys)) {
+      if (!(k in currentEntries)) {
+        explicitlyRemovedMissionKeys.delete(k);
+      }
+    }
   }
 
   if (!explicitlyOut) {
@@ -661,21 +684,21 @@ export function startAutoPersistenceVault(appVersion: string): () => void {
   vaultStarted = true;
   requestPersistentBrowserStorage();
 
-  const scheduleSave = (reason: string) => {
+  const scheduleSave = (reason: string, delayMs = 1500) => {
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       void saveLocalPersistenceVault(reason, appVersion);
-    }, 1500);
+    }, delayMs);
   };
 
   const scheduleFastSessionSave = (reason: string) => {
     if (sessionDebounceTimer) clearTimeout(sessionDebounceTimer);
     sessionDebounceTimer = setTimeout(() => {
       void syncActiveSessionLockSnapshot(reason, appVersion);
-    }, 150);
+    }, 120);
   };
 
-  // Intercetta in modo sicuro le scritture su localStorage per mantenere il vault sempre aggiornato
+  // Intercetta in modo sicuro le scritture/rimozioni su localStorage per mantenere il vault sempre aggiornato
   try {
     const origSetItem = window.localStorage.setItem.bind(window.localStorage);
     const proto = Object.getPrototypeOf(window.localStorage);
@@ -685,12 +708,28 @@ export function startAutoPersistenceVault(appVersion: string): () => void {
         rawProtoSetItem.call(this, key, value);
         const kStr = String(key);
         if (this === window.localStorage && isProtectedStorageKey(kStr)) {
+          if (CRITICAL_MISSION_STORAGE_KEYS.has(kStr)) {
+            explicitlyRemovedMissionKeys.delete(kStr);
+          }
           if (SESSION_STORAGE_KEY_SET.has(kStr)) {
             scheduleFastSessionSave('session_storage_write');
           }
-          scheduleSave('storage_write');
+          scheduleSave('storage_write', CRITICAL_MISSION_STORAGE_KEYS.has(kStr) ? 100 : 1500);
         }
       };
+      if (typeof proto.removeItem === 'function') {
+        const rawProtoRemoveItem = proto.removeItem;
+        proto.removeItem = function (key: string) {
+          rawProtoRemoveItem.call(this, key);
+          const kStr = String(key);
+          if (this === window.localStorage && isProtectedStorageKey(kStr)) {
+            if (CRITICAL_MISSION_STORAGE_KEYS.has(kStr)) {
+              explicitlyRemovedMissionKeys.add(kStr);
+            }
+            scheduleSave('storage_remove', CRITICAL_MISSION_STORAGE_KEYS.has(kStr) ? 100 : 1500);
+          }
+        };
+      }
       (proto as any).__CROCE_ORO_VAULT_WRAPPED__ = true;
     } else {
       void origSetItem;
