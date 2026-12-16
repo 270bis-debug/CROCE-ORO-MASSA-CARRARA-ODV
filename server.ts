@@ -13352,34 +13352,73 @@ async function startServer() {
     }
   });
 
-  // ENDPOINT: Notifica immediata (Email + Radio) a Presidente e Tesoriere per forzatura / modifica cauzione divisa o rimborso
+  // ENDPOINT: Notifica immediata (Email + Radio) per forzatura / modifica cauzione divisa o rimborso (solo destinatari regola + allegato PDF)
   app.post('/api/notifica-forzatura-cauzione', async (req, res) => {
     try {
       const {
-        operatoreNome = 'Operatore',
+        operatoreNome: operatoreNomeInput,
+        operatore: operatoreFallback,
+        operatoreRuolo = '',
         volontarioNome = 'Volontario',
         volontarioMatricola = '',
+        volontarioQualifica = '',
+        isDipendente = false,
         tipoOperazione = 'Modifica / Esenzione Cauzione Vestiario',
-        dettagli = '',
-        dataOra = formatDateTimeItaly()
+        capoNome = 'Voce Vestiario / DPI',
+        taglia = '',
+        importoPrecedente = 0,
+        nuovoImporto = 0,
+        esente = false,
+        cauzioneTotaleAggiornata = 0,
+        dettagli: dettagliInput,
+        dettaglio: dettaglioFallback,
+        dataOra = formatDateTimeItaly(),
+        destinatari: destInput,
+        pdfBase64 = '',
+        nomeFile = ''
       } = req.body || {};
 
+      const operatoreNome = String(operatoreNomeInput || operatoreFallback || 'Operatore');
+      const dettagli = String(dettagliInput || dettaglioFallback || '');
       const MITTENTE_UFFICIALE = 'CROCE ORO MASSA CARRARA OdV - Sistemi Automatizzati';
       const EMAIL_MITTENTE_UFFICIALE = 'sistemiautomatizzati@croceoro.org';
 
-      const emailDirettivo = (state.volontari || [])
-        .filter((v: any) => {
-          const carica = String(v?.caricaConsiglioDirettivo || '').toLowerCase();
-          const targetEmail = String(v?.emailNotifiche || v?.email || '').trim();
-          return (carica.includes('presidente') || carica.includes('tesoriere')) && targetEmail.includes('@');
-        })
-        .map((v: any) => String(v.emailNotifiche || v.email || '').trim().toLowerCase());
+      const hasExplicitDest = Array.isArray(destInput);
+      const explicitEmails = hasExplicitDest
+        ? Array.from(
+            new Set(
+              destInput
+                .map((e: any) => String(e || '').trim().toLowerCase())
+                .filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+            )
+          )
+        : [];
+      const destinatari = hasExplicitDest
+        ? explicitEmails
+        : ['presidenza@croceoro.org', 'tesoreria@croceoro.org'];
 
-      const destinatari = Array.from(new Set([
-        'presidenza@croceoro.org',
-        'tesoreria@croceoro.org',
-        ...emailDirettivo
-      ]));
+      let pdfBuffer: Buffer | null = null;
+      if (typeof pdfBase64 === 'string' && pdfBase64.trim() && pdfBase64.length < 8_000_000) {
+        const cleanB64 = pdfBase64.includes(',') ? pdfBase64.split(',')[1] : pdfBase64;
+        pdfBuffer = Buffer.from(cleanB64, 'base64');
+      }
+      const safeFilename = String(
+        nomeFile || `Forzatura_Vestiario_${String(volontarioNome).replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`
+      ).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+      const escapeLocal = (s: unknown) =>
+        String(s ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+
+      const impAttesoTxt = `€ ${(Number(importoPrecedente) || 0).toFixed(2).replace('.', ',')}`;
+      const impNuovoTxt = esente
+        ? 'ESENTE CAUZIONE (€ 0,00)'
+        : `€ ${Math.max(0, Number(nuovoImporto) || 0).toFixed(2).replace('.', ',')}`;
+      const cauzTotNum = Number(cauzioneTotaleAggiornata) || 0;
 
       const smtpHost = process.env.SMTP_HOST || 'mail.tophost.it';
       const smtpPass = process.env.SMTP_PASS || '';
@@ -13394,53 +13433,67 @@ async function startServer() {
       ].filter(Boolean) as string[]));
 
       let transporter: any = null;
-      for (const candidate of candidateUsers) {
-        try {
-          const t = nodemailer.createTransport({
-            host: smtpHost,
-            port: smtpPort,
-            secure: isSecure,
-            auth: { user: candidate, pass: smtpPass },
-            tls: { rejectUnauthorized: false }
-          });
-          await t.verify();
-          transporter = t;
-          break;
-        } catch {}
+      if (destinatari.length > 0) {
+        for (const candidate of candidateUsers) {
+          try {
+            const t = nodemailer.createTransport({
+              host: smtpHost,
+              port: smtpPort,
+              secure: isSecure,
+              auth: { user: candidate, pass: smtpPass },
+              tls: { rejectUnauthorized: false }
+            });
+            await t.verify();
+            transporter = t;
+            break;
+          } catch {}
+        }
       }
 
       const oggetto = `[ALERT CAUZIONE VESTIARIO] ${tipoOperazione} — ${volontarioNome}`;
       const testoEmail =
-        `Spett.le Presidenza e Tesoreria Croce Oro Massa Carrara OdV,\n\n` +
+        `Spett.li Destinatari configurati Croce Oro Massa Carrara OdV,\n\n` +
         `È stata eseguita una forzatura / variazione sugli importi di cauzione o rimborso DPI:\n\n` +
-        `• Operatore: ${operatoreNome}\n` +
-        `• Account Volontario: ${volontarioNome}${volontarioMatricola ? ` (${volontarioMatricola})` : ''}\n` +
+        `• Operatore autore: ${operatoreNome}${operatoreRuolo ? ` (${operatoreRuolo})` : ''}\n` +
+        `• Soggetto interessato: ${volontarioNome}${volontarioMatricola ? ` (${volontarioMatricola})` : ''}\n` +
         `• Operazione: ${tipoOperazione}\n` +
+        `• Capo / Voce forzata: ${capoNome}${taglia ? ` (Tg. ${taglia})` : ''}\n` +
+        `• Importo atteso -> Nuovo importo: ${impAttesoTxt} -> ${impNuovoTxt}\n` +
+        `• Cauzione totale scheda: € ${cauzTotNum.toFixed(2).replace('.', ',')}\n` +
         `• Dettaglio Variazione:\n${dettagli || 'Nessun dettaglio aggiuntivo'}\n\n` +
-        `• Data e Ora: ${dataOra}\n\n` +
-        `Croce Oro Massa Carrara OdV - Sistemi Automatizzati`;
+        `• Data e Ora: ${dataOra}\n` +
+        (pdfBuffer ? `\nIn allegato: Verbale PDF (${safeFilename}) con il riepilogo completo della forzatura.\n` : '') +
+        `\nCroce Oro Massa Carrara OdV - Sistemi Automatizzati`;
 
       const htmlEmail = `
         <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 650px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background-color: #ffffff;">
           <div style="background-color: #1d1a60; color: #fbbf24; padding: 20px; text-align: center;">
             <h1 style="margin: 0; font-size: 18px; font-weight: 800; color: #fbbf24;">CROCE ORO MASSA CARRARA OdV</h1>
-            <p style="margin: 4px 0 0; font-size: 12px; color: #e2e8f0;">Segnalazione Tesoreria & Presidenza &bull; Gestione Cauzioni DPI</p>
+            <p style="margin: 4px 0 0; font-size: 12px; color: #e2e8f0;">Gestione Volontari &bull; Segnalazione Forzatura Cauzioni DPI</p>
           </div>
           <div style="padding: 22px; font-size: 13px;">
             <div style="display: inline-block; background-color: #fef3c7; border: 1px solid #f59e0b; border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: bold; color: #92400e; margin-bottom: 12px;">
               ⚠️ FORZATURA / MODIFICA IMPORTO CAUZIONE VESTIARIO
             </div>
-            <p style="margin: 6px 0;"><strong>Operatore che ha forzato la modifica:</strong> ${operatoreNome}</p>
-            <p style="margin: 6px 0;"><strong>Volontario interessato:</strong> ${volontarioNome}${volontarioMatricola ? ` (${volontarioMatricola})` : ''}</p>
-            <p style="margin: 6px 0;"><strong>Operazione:</strong> ${tipoOperazione}</p>
-            <p style="margin: 6px 0;"><strong>Data e Ora:</strong> ${dataOra}</p>
-            <div style="margin-top: 12px; padding: 10px; background-color: #f8fafc; border-left: 4px solid #f59e0b; border-radius: 6px; font-family: monospace; font-size: 12px; white-space: pre-wrap;">${dettagli || 'Variazione importo registrata.'}</div>
+            <p style="margin: 6px 0;"><strong>Operatore che ha forzato la modifica:</strong> ${escapeLocal(operatoreNome)}${operatoreRuolo ? ` <span style="color:#64748b;">(${escapeLocal(operatoreRuolo)})</span>` : ''}</p>
+            <p style="margin: 6px 0;"><strong>Soggetto interessato:</strong> ${escapeLocal(volontarioNome)} (${isDipendente ? 'Personale Dipendente' : 'Volontario'}${volontarioQualifica ? ` • ${escapeLocal(volontarioQualifica)}` : ''}${volontarioMatricola ? ` • Matr. ${escapeLocal(volontarioMatricola)}` : ''})</p>
+            <p style="margin: 6px 0;"><strong>Operazione:</strong> ${escapeLocal(tipoOperazione)}</p>
+            <p style="margin: 6px 0;"><strong>Capo / Voce interessata:</strong> ${escapeLocal(capoNome)}${taglia ? ` (Tg. ${escapeLocal(taglia)})` : ''}</p>
+            <p style="margin: 6px 0;"><strong>Variazione importo:</strong> ${escapeLocal(impAttesoTxt)} &rarr; <strong style="color:#b91c1c;">${escapeLocal(impNuovoTxt)}</strong></p>
+            <p style="margin: 6px 0;"><strong>Cauzione totale risultante in scheda:</strong> &euro; ${cauzTotNum.toFixed(2).replace('.', ',')}</p>
+            <p style="margin: 6px 0;"><strong>Data e Ora:</strong> ${escapeLocal(dataOra)}</p>
+            <div style="margin-top: 12px; padding: 10px; background-color: #f8fafc; border-left: 4px solid #f59e0b; border-radius: 6px; font-family: monospace; font-size: 12px; white-space: pre-wrap;">${escapeLocal(dettagli || 'Variazione importo registrata.')}</div>
+            ${
+              pdfBuffer
+                ? `<p style="margin: 12px 0 0; font-size: 12px; font-weight: bold; color: #0f172a;">📎 In allegato: Verbale PDF (${escapeLocal(safeFilename)}) con il dettaglio completo della forzatura.</p>`
+                : ''
+            }
           </div>
         </div>
       `;
 
       let speditoViaSmtp = false;
-      if (transporter) {
+      if (transporter && destinatari.length > 0) {
         try {
           await transporter.sendMail({
             from: { name: MITTENTE_UFFICIALE, address: EMAIL_MITTENTE_UFFICIALE },
@@ -13449,7 +13502,17 @@ async function startServer() {
             to: destinatari,
             subject: oggetto,
             text: testoEmail,
-            html: htmlEmail
+            html: htmlEmail,
+            attachments: pdfBuffer
+              ? [
+                  {
+                    filename: safeFilename,
+                    content: pdfBuffer,
+                    contentType: 'application/pdf',
+                    contentDisposition: 'attachment'
+                  }
+                ]
+              : undefined
           });
           speditoViaSmtp = true;
         } catch (mailErr) {
@@ -13460,7 +13523,7 @@ async function startServer() {
       const notifRadio: RadioNotification = {
         id: generateUniqueNotifId(),
         orario: formatTimeItaly(),
-        testo: `⚠️ FORZATURA CAUZIONE VESTIARIO (Presidente & Tesoriere): ${operatoreNome} ha modificato gli importi precaricati per ${volontarioNome}. ${dettagli}`,
+        testo: `⚠️ FORZATURA CAUZIONE VESTIARIO: ${operatoreNome} ha forzato "${capoNome}${taglia ? ` (Tg. ${taglia})` : ''}" per ${volontarioNome} (${impAttesoTxt} -> ${impNuovoTxt}). ${dettagli}`,
         tipo: 'allarme'
       };
       state.notifiche.push(notifRadio);
@@ -13483,6 +13546,236 @@ async function startServer() {
       return res.json({ success: true, speditoViaSmtp, destinatari });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Errore invio notifica cauzione' });
+    }
+  });
+
+  // ENDPOINT: Notifica email con allegato PDF a presidenza@croceoro.org per consegna ulteriori capi Vestiario & DPI
+  app.post('/api/notifica-consegna-vestiario-aggiuntivo', async (req, res) => {
+    try {
+      const {
+        operatoreNome = 'Operatore Vestiario & DPI',
+        operatoreRuolo = 'Accesso Vestiario & DPI',
+        volontarioNome = 'Volontario / Dipendente',
+        volontarioMatricola = '',
+        volontarioQualifica = '',
+        isDipendente = false,
+        capiInseriti = [],
+        cauzioneTotaleAggiornata = 0,
+        dataOra = formatDateTimeItaly(),
+        pdfBase64 = '',
+        nomeFile = '',
+        destinatari: extraDestInput = []
+      } = req.body || {};
+
+      const MITTENTE_UFFICIALE = 'CROCE ORO MASSA CARRARA OdV - Sistemi Automatizzati';
+      const EMAIL_MITTENTE_UFFICIALE = 'sistemiautomatizzati@croceoro.org';
+
+      const hasExplicitDest = Array.isArray(extraDestInput);
+      const extraEmails = hasExplicitDest
+        ? Array.from(
+            new Set(
+              extraDestInput
+                .map((e: any) => String(e || '').trim().toLowerCase())
+                .filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+            )
+          )
+        : [];
+      const destinatari = hasExplicitDest ? extraEmails : ['presidenza@croceoro.org'];
+      if (destinatari.length === 0) {
+        return res.json({ success: true, speditoViaSmtp: false, destinatari: [] });
+      }
+
+      const capiArr: any[] = Array.isArray(capiInseriti) ? capiInseriti.slice(0, 100) : [];
+      const cauzioneTot = Number(cauzioneTotaleAggiornata) || 0;
+
+      let pdfBuffer: Buffer | null = null;
+      if (typeof pdfBase64 === 'string' && pdfBase64.trim() && pdfBase64.length < 8_000_000) {
+        const cleanB64 = pdfBase64.includes(',') ? pdfBase64.split(',')[1] : pdfBase64;
+        pdfBuffer = Buffer.from(cleanB64, 'base64');
+      }
+      const safeFilename = String(
+        nomeFile || `Scheda_Vestiario_${String(volontarioNome).replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`
+      ).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+      const escapeLocal = (s: unknown) =>
+        String(s ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+
+      const righeHtml = capiArr
+        .map((c: any) => {
+          const qta = Math.max(1, Number(c?.quantita) || 1);
+          const cauz = c?.esenteCauzione
+            ? 'Esente'
+            : Number(c?.cauzioneApplicata) > 0
+            ? `&euro; ${Number(c.cauzioneApplicata).toFixed(2).replace('.', ',')}`
+            : '&euro; 0,00';
+          return `<tr style="border-bottom:1px solid #e2e8f0;">
+            <td style="padding:8px;font-weight:bold;color:#0f172a;">${escapeLocal(c?.nome || 'Capo Vestiario / DPI')}${c?.categoria ? `<br/><span style="font-size:11px;color:#64748b;font-weight:normal;">${escapeLocal(c.categoria)}</span>` : ''}</td>
+            <td style="padding:8px;font-family:monospace;font-weight:bold;">${escapeLocal(c?.taglia || 'N/D')}</td>
+            <td style="padding:8px;text-align:center;font-weight:bold;">${qta}</td>
+            <td style="padding:8px;">${escapeLocal(c?.dataConsegna || '-')}</td>
+            <td style="padding:8px;font-family:monospace;">${cauz}</td>
+            <td style="padding:8px;color:#475569;font-size:12px;">${escapeLocal(c?.note || '-')}</td>
+          </tr>`;
+        })
+        .join('');
+
+      const oggetto = `[VESTIARIO & DPI] Consegna ulteriori capi a ${volontarioNome} — Croce Oro Massa Carrara`;
+      const testoEmail =
+        `CONSEGNA ULTERIORI CAPI VESTIARIO & DPI — Croce Oro Massa Carrara OdV\n\n` +
+        `• Azione eseguita: Inserimento ulteriori capi di vestiario e DPI da voci a sistema\n` +
+        `• Operatore: ${operatoreNome} (${operatoreRuolo})\n` +
+        `• Assegnatario: ${volontarioNome} (${isDipendente ? 'Personale Dipendente' : 'Volontario'}${volontarioMatricola ? ` - ${volontarioMatricola}` : ''})\n` +
+        `• Data/Ora: ${dataOra}\n` +
+        `• Cauzione totale aggiornata: € ${cauzioneTot.toFixed(2)}\n\n` +
+        capiArr
+          .map(
+            (c: any) =>
+              `• ${Math.max(1, Number(c?.quantita) || 1)}x ${c?.nome || 'Capo'} (Tg. ${c?.taglia || 'N/D'}) — Data: ${c?.dataConsegna || '-'}${c?.note ? ` — ${c.note}` : ''}`
+          )
+          .join('\n') +
+        `\n\nIn allegato: Scheda Personale Vestiario & DPI aggiornata in formato PDF.`;
+
+      const htmlEmail = `
+        <div style="font-family:Arial,sans-serif;color:#1e293b;max-width:700px;margin:0 auto;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;background:#ffffff;">
+          <div style="background:#1d1a60;color:#ffffff;padding:20px 24px;border-bottom:4px solid #e7b80b;">
+            <div style="font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#fde047;font-weight:bold;">GESTIONE VOLONTARI • VESTIARIO &amp; D.P.I.</div>
+            <h1 style="margin:6px 0 0;font-size:18px;font-weight:800;color:#ffffff;">${escapeLocal(oggetto)}</h1>
+          </div>
+          <div style="padding:22px 24px;font-size:13px;line-height:1.5;">
+            <div style="background:#fffbeb;border-left:4px solid #f59e0b;padding:12px 16px;border-radius:8px;margin-bottom:16px;">
+              <p style="margin:4px 0;"><strong>🧥 Azione eseguita:</strong> Inserimento ulteriori capi di vestiario e D.P.I. dalle voci di sistema</p>
+              <p style="margin:4px 0;"><strong>👤 Operatore esecutore:</strong> ${escapeLocal(operatoreNome)} <span style="color:#64748b;">(${escapeLocal(operatoreRuolo)})</span></p>
+              <p style="margin:4px 0;"><strong>🦺 Assegnatario:</strong> ${escapeLocal(volontarioNome)} (${isDipendente ? 'Personale Dipendente' : 'Volontario'}${volontarioQualifica ? ` • ${escapeLocal(volontarioQualifica)}` : ''}${volontarioMatricola ? ` • Matr. ${escapeLocal(volontarioMatricola)}` : ''})</p>
+              <p style="margin:4px 0;"><strong>🕒 Data e Ora:</strong> ${escapeLocal(dataOra)}</p>
+              <p style="margin:4px 0;"><strong>💶 Cauzione totale aggiornata:</strong> &euro; ${cauzioneTot.toFixed(2).replace('.', ',')}</p>
+            </div>
+            ${
+              capiArr.length > 0
+                ? `<table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:14px;">
+                    <thead>
+                      <tr style="background:#f8fafc;border-bottom:2px solid #cbd5e1;text-align:left;color:#475569;">
+                        <th style="padding:8px;">Capo / D.P.I.</th>
+                        <th style="padding:8px;">Taglia</th>
+                        <th style="padding:8px;text-align:center;">Q.tà</th>
+                        <th style="padding:8px;">Data Consegna</th>
+                        <th style="padding:8px;">Cauzione</th>
+                        <th style="padding:8px;">Note</th>
+                      </tr>
+                    </thead>
+                    <tbody>${righeHtml}</tbody>
+                  </table>`
+                : ''
+            }
+            <p style="font-size:12px;color:#334155;background:#f1f5f9;padding:10px 12px;border-radius:8px;">
+              📎 <strong>Allegato PDF:</strong> In allegato alla presente email è trasmessa la <strong>Scheda Personale Vestiario &amp; D.P.I.</strong> aggiornata per <strong>${escapeLocal(volontarioNome)}</strong>.
+            </p>
+          </div>
+          <div style="background:#f8fafc;padding:12px 20px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;text-align:center;">
+            Croce Oro Massa Carrara OdV &bull; Sistemi Automatizzati (${EMAIL_MITTENTE_UFFICIALE})
+          </div>
+        </div>
+      `;
+
+      const smtpHost = process.env.SMTP_HOST || 'mail.tophost.it';
+      const smtpPass = process.env.SMTP_PASS || '';
+      const smtpPort = Number(process.env.SMTP_PORT) || 587;
+      const isSecure = smtpPort === 465;
+
+      const candidateUsers = Array.from(
+        new Set(
+          [
+            (process.env.SMTP_USER || '').trim(),
+            'croceoro.org10175',
+            EMAIL_MITTENTE_UFFICIALE,
+            'croceoro.org'
+          ].filter(Boolean)
+        )
+      );
+
+      let speditoViaSmtp = false;
+      let erroreSmtp = '';
+      if (smtpHost && smtpPass && candidateUsers.length > 0) {
+        let lastErr: any = null;
+        for (const candidate of candidateUsers) {
+          try {
+            const t = nodemailer.createTransport({
+              host: smtpHost,
+              port: smtpPort,
+              secure: isSecure,
+              auth: { user: candidate, pass: smtpPass },
+              tls: { rejectUnauthorized: false },
+              connectionTimeout: 10_000,
+              greetingTimeout: 10_000,
+              socketTimeout: 15_000
+            });
+            await t.sendMail({
+              from: { name: MITTENTE_UFFICIALE, address: EMAIL_MITTENTE_UFFICIALE },
+              sender: EMAIL_MITTENTE_UFFICIALE,
+              replyTo: EMAIL_MITTENTE_UFFICIALE,
+              to: destinatari,
+              subject: oggetto,
+              text: testoEmail,
+              html: htmlEmail,
+              ...(pdfBuffer
+                ? {
+                    attachments: [
+                      {
+                        filename: safeFilename,
+                        content: pdfBuffer,
+                        contentType: 'application/pdf',
+                        contentDisposition: 'attachment'
+                      }
+                    ]
+                  }
+                : {})
+            });
+            speditoViaSmtp = true;
+            break;
+          } catch (mailErr: any) {
+            lastErr = mailErr;
+          }
+        }
+        if (!speditoViaSmtp && lastErr) {
+          erroreSmtp = lastErr?.message || 'Errore invio SMTP';
+          console.error('[Notifica Consegna Vestiario Aggiuntivo] Errore SMTP:', lastErr);
+        }
+      } else {
+        erroreSmtp = 'Credenziali SMTP non configurate sul server.';
+      }
+
+      const riepilogoNotif = capiArr
+        .map((c: any) => `${Math.max(1, Number(c?.quantita) || 1)}x ${c?.nome || 'Capo'}${c?.taglia ? ` (${c.taglia})` : ''}`)
+        .join(', ');
+      const notifRadio: RadioNotification = {
+        id: generateUniqueNotifId(),
+        orario: formatTimeItaly(),
+        testo: `👕 VESTIARIO & DPI: ${operatoreNome} ha consegnato ulteriori capi a ${volontarioNome} (${riepilogoNotif}). Email${pdfBuffer ? ' + allegato PDF' : ''} inviata a ${destinatari.join(', ')}.`,
+        tipo: 'centrale'
+      };
+      state.notifiche.push(notifRadio);
+      if (state.notifiche.length > 50) state.notifiche.shift();
+      persistState();
+      broadcast({
+        type: 'NOTIFICATION_BROADCAST',
+        notification: notifRadio
+      });
+
+      return res.json({
+        ok: true,
+        success: true,
+        speditoViaSmtp,
+        inviata: speditoViaSmtp,
+        destinatari,
+        allegatoIncluso: Boolean(pdfBuffer),
+        ...(erroreSmtp && !speditoViaSmtp ? { erroreSmtp } : {})
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore invio notifica vestiario' });
     }
   });
 

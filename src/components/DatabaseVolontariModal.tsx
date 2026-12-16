@@ -117,9 +117,18 @@ import {
   CAUZIONE_PANTALONI,
   CAUZIONE_GIUBBETTO,
   calcolaCauzioneTotale,
-  RiconsegnaVestiarioStoricoItem
+  RiconsegnaVestiarioStoricoItem,
+  CapoAggiuntivoVestiario
 } from '../data/vestiarioDocumenti';
-import { scaricaSchedaVestiarioPDF } from '../utils/pdfSchedaVestiario';
+import {
+  creaCatalogoVociVestiarioSistema,
+  elaboraScaricoMagazzinoPerCapiAggiuntivi,
+  inviaEmailConsegnaVestiarioAggiuntivo,
+  trovaArticoloMagazzinoPerVoce
+} from '../utils/vestiarioAggiuntivoHelper';
+import { scaricaSchedaVestiarioPDF, generaAllegatoForzaturaVestiarioPDFBase64 } from '../utils/pdfSchedaVestiario';
+import { getRegolaForzaturaVestiarioDaImpostazioni } from '../utils/impostazioniMacroCategorieStore';
+import { authFetch } from '../utils/apiAuthFetch';
 import { scaricaPDFRestituzioneDivisa, CapoRestituzioneDettaglio } from '../utils/pdfRestituzioneDivisa';
 import {
   CaricaConsiglioDirettivo,
@@ -253,6 +262,7 @@ interface DatabaseVolontariModalProps {
   onEliminaVolontario?: (id: string) => void;
   onNotificaRadio: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
   isAdmin?: boolean;
+  allowVestiarioAccess?: boolean; // Consente apertura diretta tab Vestiario & DPI anche ad operatori delegati della sezione
   canDelete?: boolean; // Se false, eliminazione inibita e riservata all'amministratore
   operatoreCorrente?: string;
   timbrature?: TimbraturaVolontario[];
@@ -273,6 +283,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   onEliminaVolontario,
   onNotificaRadio,
   isAdmin = true,
+  allowVestiarioAccess = false,
   canDelete,
   operatoreCorrente = 'Amministratore',
   timbrature = [],
@@ -289,6 +300,9 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   const [errorePinAdmin, setErrorePinAdmin] = useState<string | null>(null);
   const isWeb = isAccessoDaWeb();
   const isAdminEffettivo = isAdmin || adminSbloccato;
+  const isAccessoVestiarioDiretto = Boolean(
+    allowVestiarioAccess && initialAction?.directOnly && initialAction?.tab === 'vestiario'
+  );
   // Se canDelete è esplicitamente passato (false per utenti con accesso delegato), ha la precedenza
   const canDeleteEffettivo = canDelete !== undefined ? canDelete : isAdminEffettivo;
 
@@ -513,6 +527,18 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   // Dotazione Vestiario & DPI
   const [formVestiario, setFormVestiario] = useState<DotazioneVestiario>(() => creaDotazioneVuota());
   const [cauzioneDrafts, setCauzioneDrafts] = useState<Record<string, string>>({});
+  // Inserimento illimitato ulteriori capi di vestiario & DPI dalle voci di sistema
+  const catalogoVociSistema = React.useMemo(
+    () => creaCatalogoVociVestiarioSistema(magazzinoVestiario),
+    [magazzinoVestiario]
+  );
+  const [extraVoceId, setExtraVoceId] = useState<string>('');
+  const [extraTaglia, setExtraTaglia] = useState<string>('L');
+  const [extraQuantita, setExtraQuantita] = useState<number>(1);
+  const [extraDataConsegna, setExtraDataConsegna] = useState<string>(() => formatISODateItaly());
+  const [extraCauzioneStr, setExtraCauzioneStr] = useState<string>('0');
+  const [extraEsenteCauzione, setExtraEsenteCauzione] = useState<boolean>(true);
+  const [extraNote, setExtraNote] = useState<string>('');
   // Riconsegna Vestiario & DPI
   const [riconsegnaAperta, setRiconsegnaAperta] = useState(false);
   const [riconsegnaSelezionati, setRiconsegnaSelezionati] = useState<Record<string, boolean>>({});
@@ -854,41 +880,100 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
 
   const notificaForzaturaCauzione = (params: {
     capoNome: string;
+    taglia?: string;
+    tipoOperazione?: string;
     dettaglio: string;
     importoPrecedente: number;
     nuovoImporto: number;
     esente?: boolean;
+    vestiarioOverride?: DotazioneVestiario;
   }) => {
+    const regola = getRegolaForzaturaVestiarioDaImpostazioni();
+    const volLiveBase = buildVolontarioLiveDaForm();
+    const volLive: Volontario = params.vestiarioOverride
+      ? { ...volLiveBase, vestiario: params.vestiarioOverride }
+      : volLiveBase;
     const volNome = `${formNome.trim()} ${formCognome.trim()}`.trim() || 'Nuovo Account';
     const opNome = operatoreCorrente || 'Amministratore';
-    const testoAllarme = `⚠️ FORZATURA CAUZIONE VESTIARIO (Avviso Presidente & Tesoriere): ${opNome} ha modificato "${params.capoNome}" per ${volNome} da € ${params.importoPrecedente.toFixed(2)} a ${
-      params.esente ? 'ESENTE CAUZIONE (€ 0,00)' : `€ ${params.nuovoImporto.toFixed(2)}`
-    }. ${params.dettaglio}`;
-    onNotificaRadio(testoAllarme, 'allarme');
+    const tipoOp =
+      params.tipoOperazione ||
+      (params.esente ? 'Esenzione Cauzione Vestiario' : 'Forzatura / Modifica Cauzione Vestiario');
+    const dataOra = formatDateTimeItaly(undefined, false);
+    const destinatariRegola = Array.isArray(regola.destinatari) ? regola.destinatari : [];
 
-    fetch(`${realtime.getApiBaseUrl()}/api/notifica-forzatura-cauzione`, {
+    if (regola.attiva && regola.inviaInApp) {
+      const testoAllarme = `⚠️ FORZATURA CAUZIONE VESTIARIO: ${opNome} ha forzato "${params.capoNome}${
+        params.taglia ? ` (Tg. ${params.taglia})` : ''
+      }" per ${volNome} da € ${params.importoPrecedente.toFixed(2)} a ${
+        params.esente ? 'ESENTE CAUZIONE (€ 0,00)' : `€ ${params.nuovoImporto.toFixed(2)}`
+      }. ${params.dettaglio}`;
+      onNotificaRadio(testoAllarme, 'allarme');
+    }
+
+    if (!regola.attiva || !regola.inviaEmail || destinatariRegola.length === 0) {
+      return;
+    }
+
+    let pdfBase64 = '';
+    let nomeFile = '';
+    let cauzioneTotaleAggiornata = calcolaCauzioneTotale(volLive.vestiario).totale;
+    try {
+      const pdfRes = generaAllegatoForzaturaVestiarioPDFBase64({
+        volontario: volLive,
+        operatoreNome: opNome,
+        operatoreRuolo: isAdminEffettivo ? 'Amministratore / Direzione' : 'Accesso Vestiario & DPI',
+        tipoOperazione: tipoOp,
+        capoNome: params.capoNome,
+        taglia: params.taglia,
+        importoPrecedente: params.importoPrecedente,
+        nuovoImporto: params.nuovoImporto,
+        esente: Boolean(params.esente),
+        dettaglio: params.dettaglio,
+        dataOra,
+        destinatariEmail: destinatariRegola,
+      });
+      pdfBase64 = pdfRes.pdfBase64;
+      nomeFile = pdfRes.nomeFile;
+      cauzioneTotaleAggiornata = pdfRes.cauzioneTotaleAggiornata;
+    } catch {}
+
+    authFetch(`${realtime.getApiBaseUrl()}/api/notifica-forzatura-cauzione`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         volontarioId: volontarioInModifica?.id || 'nuovo-account',
         volontarioNome: volNome,
+        volontarioMatricola: volLive.matricola || '',
+        volontarioQualifica: volLive.qualifica || '',
+        volontarioCodiceFiscale: volLive.codiceFiscale || '',
+        isDipendente: Boolean(volLive.isDipendente),
         operatore: opNome,
+        operatoreNome: opNome,
+        operatoreRuolo: isAdminEffettivo ? 'Amministratore / Direzione' : 'Accesso Vestiario & DPI',
+        tipoOperazione: tipoOp,
         capoNome: params.capoNome,
+        taglia: params.taglia || '',
         dettaglio: params.dettaglio,
+        dettagli: params.dettaglio,
         importoPrecedente: params.importoPrecedente,
         nuovoImporto: params.nuovoImporto,
         esente: Boolean(params.esente),
-        volontari
+        cauzioneTotaleAggiornata,
+        dataOra,
+        destinatari: destinatariRegola,
+        pdfBase64,
+        nomeFile,
       })
     }).catch(() => {});
   };
 
   const applicaModificaCauzioneConForzatura = (params: {
     capoNome: string;
+    taglia?: string;
     importoAttesoPrecaricato: number;
     nuovoImporto: number;
     esente: boolean;
-    onApplica: () => void;
+    onApplica: () => DotazioneVestiario | void;
   }) => {
     const diffImporto = Math.abs(params.nuovoImporto - params.importoAttesoPrecaricato) > 0.009;
     const isForzatura = (params.esente && params.importoAttesoPrecaricato > 0) || (!params.esente && diffImporto);
@@ -896,26 +981,39 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       params.onApplica();
       return;
     }
+    const regola = getRegolaForzaturaVestiarioDaImpostazioni();
+    const destDescr =
+      regola.attiva && regola.inviaEmail && regola.destinatari.length > 0
+        ? regola.destinatari.join(', ')
+        : 'nessun destinatario email (regola disattivata o vuota)';
+
     setConfermaAzioneModal({
       titolo: 'Forzatura Importo Cauzione',
       messaggio:
         `Sei davvero sicuro di forzare l'importo?\n\n` +
-        `Voce: ${params.capoNome}\n` +
+        `Voce: ${params.capoNome}${params.taglia ? ` (Tg. ${params.taglia})` : ''}\n` +
         `Importo precaricato dal sistema/magazzino: € ${params.importoAttesoPrecaricato.toFixed(2).replace('.', ',')}\n` +
         `Nuovo importo richiesto: ${params.esente ? 'ESENTE (€ 0,00)' : `€ ${params.nuovoImporto.toFixed(2).replace('.', ',')}`}\n\n` +
-        `Confermando, verrà inviata immediatamente una notifica ed una email ufficiale al Presidente e al Tesoriere.`,
+        `Confermando, verrà generato il verbale PDF allegato con i dettagli dell'operazione ed inviata email ai destinatari della regola: ${destDescr}.`,
       labelConferma: 'Sì, Forza Importo e Avvisa',
       variante: 'warning',
       onConferma: () => {
-        params.onApplica();
+        const updatedVest = params.onApplica() || undefined;
         notificaForzaturaCauzione({
           capoNome: params.capoNome,
-          dettaglio: 'Forzatura manuale nella dotazione Vestiario & DPI account.',
+          taglia: params.taglia,
+          tipoOperazione: params.esente ? 'Esenzione Cauzione Vestiario' : 'Forzatura Importo Cauzione Vestiario',
+          dettaglio: `Forzatura manuale nella dotazione Vestiario & DPI account su "${params.capoNome}${
+            params.taglia ? ` (Tg. ${params.taglia})` : ''
+          }": da € ${params.importoAttesoPrecaricato.toFixed(2).replace('.', ',')} a ${
+            params.esente ? 'ESENTE (€ 0,00)' : `€ ${params.nuovoImporto.toFixed(2).replace('.', ',')}`
+          }.`,
           importoPrecedente: params.importoAttesoPrecaricato,
           nuovoImporto: params.esente ? 0 : params.nuovoImporto,
-          esente: params.esente
+          esente: params.esente,
+          vestiarioOverride: updatedVest,
         });
-        setAvvisoTemporaneo('✅ Importo cauzione aggiornato e segnalato a Presidente e Tesoriere.');
+        setAvvisoTemporaneo('✅ Importo cauzione aggiornato e segnalato con allegato PDF ai destinatari configurati.');
         setTimeout(() => setAvvisoTemporaneo(null), 5000);
       }
     });
@@ -930,6 +1028,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     articoloMagazzinoId?: string;
     chiaveAccount: ChiaveVestiarioAccount;
     tshirtIdx?: number;
+    capoAggiuntivoId?: string;
+    quantita?: number;
   }> => {
     const list: Array<{
       key: string;
@@ -940,6 +1040,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       articoloMagazzinoId?: string;
       chiaveAccount: ChiaveVestiarioAccount;
       tshirtIdx?: number;
+      capoAggiuntivoId?: string;
+      quantita?: number;
     }> = [];
     (vest.tshirt || []).forEach((t, idx) => {
       if (t?.consegnato) {
@@ -979,6 +1081,22 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
           chiaveAccount: chiave
         });
       }
+    });
+    (vest.capiAggiuntivi || []).forEach((extra, idx) => {
+      if (!extra) return;
+      const qty = Math.max(1, Number(extra.quantita) || 1);
+      const c = extra.esenteCauzione ? 0 : Math.max(0, Number(extra.cauzioneApplicata) || 0);
+      list.push({
+        key: `extra-${extra.id || idx}`,
+        nome: `${qty > 1 ? `${qty}x ` : ''}${extra.nome}`,
+        taglia: extra.taglia,
+        cauzione: c,
+        esente: Boolean(extra.esenteCauzione),
+        articoloMagazzinoId: extra.articoloMagazzinoId,
+        chiaveAccount: 'dpi',
+        capoAggiuntivoId: extra.id,
+        quantita: qty
+      });
     });
     return list;
   };
@@ -1126,7 +1244,11 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     // 1. Aggiorna formVestiario (segna come non consegnato e salva storico)
     const copiaVest = JSON.parse(JSON.stringify(formVestiario)) as DotazioneVestiario;
     capiDaRestituire.forEach(c => {
-      if (c.tshirtIdx !== undefined && copiaVest.tshirt?.[c.tshirtIdx]) {
+      if (c.capoAggiuntivoId) {
+        copiaVest.capiAggiuntivi = (copiaVest.capiAggiuntivi || []).filter(
+          (ex) => ex.id !== c.capoAggiuntivoId
+        );
+      } else if (c.tshirtIdx !== undefined && copiaVest.tshirt?.[c.tshirtIdx]) {
         copiaVest.tshirt[c.tshirtIdx].consegnato = false;
         copiaVest.tshirt[c.tshirtIdx].isUltimaConsegna = false;
       } else if (c.chiaveAccount !== 'tshirt' && c.chiaveAccount !== 'dpi') {
@@ -1140,23 +1262,26 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     copiaVest.storicoRiconsegne = [storicoVoce, ...(copiaVest.storicoRiconsegne || [])];
     setFormVestiario(copiaVest);
 
-    // 2. Ripristina giacenza (+1) in Magazzino e registra movimento 'Reso a Magazzino'
+    // 2. Ripristina giacenza in Magazzino e registra movimento 'Reso a Magazzino'
     if (onAggiornaMagazzinoVestiario && magazzinoVestiario.length > 0) {
       let nextMag = [...magazzinoVestiario];
       const nuoviMov: MovimentoMagazzino[] = [];
       const oraMov = formatDateTimeItaly(undefined, false).slice(0, 16);
       capiDaRestituire.forEach((c, idxMov) => {
-        const art = trovaArticoloMagazzinoPerCapo(c.chiaveAccount, c.taglia, c.articoloMagazzinoId);
+        const qtyReso = Math.max(1, Number(c.quantita) || 1);
+        const art = c.capoAggiuntivoId
+          ? trovaArticoloMagazzinoPerVoce(nextMag, { articoloMagazzinoId: c.articoloMagazzinoId, nome: c.nome }, c.taglia)
+          : trovaArticoloMagazzinoPerCapo(c.chiaveAccount, c.taglia, c.articoloMagazzinoId);
         if (art) {
           nextMag = nextMag.map(item =>
-            item.id === art.id ? { ...item, giacenzaAttuale: (item.giacenzaAttuale || 0) + 1 } : item
+            item.id === art.id ? { ...item, giacenzaAttuale: (item.giacenzaAttuale || 0) + qtyReso } : item
           );
           nuoviMov.push({
             id: `mov-reso-${Date.now()}-${idxMov}`,
             data: oraMov,
             tipo: 'Reso a Magazzino',
             articoloNome: `${art.nome}${c.taglia ? ` (Tg. ${c.taglia})` : ''}`,
-            quantita: 1,
+            quantita: qtyReso,
             destinatarioOOrigine: `${volTarget.cognome} ${volTarget.nome}`.trim(),
             operatore: operatoreCorrente || 'Amministratore',
             note: `Riconsegna Vestiario & DPI — Rimborso € ${importoFinale.toFixed(2)}`
@@ -1222,19 +1347,25 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
     const forzato = Math.abs(importoFinale - importoCalcolato) > 0.009;
 
     if (forzato) {
+      const regola = getRegolaForzaturaVestiarioDaImpostazioni();
+      const destDescr =
+        regola.attiva && regola.inviaEmail && regola.destinatari.length > 0
+          ? regola.destinatari.join(', ')
+          : 'nessun destinatario email (regola disattivata o vuota)';
       setConfermaAzioneModal({
         titolo: 'Forzatura Importo Restituzione Cauzione',
         messaggio:
           `Sei davvero sicuro di forzare l'importo?\n\n` +
           `Rimborso calcolato automaticamente dai capi riconsegnati: € ${importoCalcolato.toFixed(2).replace('.', ',')}\n` +
           `Importo forzato inserito: € ${importoFinale.toFixed(2).replace('.', ',')}\n\n` +
-          `Confermando, verrà inviata notifica ed email ufficiale al Presidente e al Tesoriere e verrà generato il Verbale PDF di restituzione.`,
+          `Confermando, verrà generato il Verbale PDF di restituzione e inviata email con allegato PDF ai destinatari della regola: ${destDescr}.`,
         labelConferma: 'Sì, Forza Importo & Genera PDF',
         variante: 'warning',
         onConferma: () => {
           notificaForzaturaCauzione({
             capoNome: `Restituzione Divisa (${capiDaRestituire.length} capi)`,
-            dettaglio: `Forzatura importo rimborso alla riconsegna (${capiDaRestituire.map(c => c.nome).join(', ')}).`,
+            tipoOperazione: 'Forzatura Importo Rimborso alla Riconsegna Vestiario',
+            dettaglio: `Forzatura importo rimborso alla riconsegna (${capiDaRestituire.map(c => `${c.nome}${c.taglia ? ` Tg. ${c.taglia}` : ''}`).join(', ')}): rimborso calcolato € ${importoCalcolato.toFixed(2).replace('.', ',')} forzato a € ${importoFinale.toFixed(2).replace('.', ',')}.`,
             importoPrecedente: importoCalcolato,
             nuovoImporto: importoFinale,
             esente: importoFinale === 0
@@ -1651,7 +1782,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
 
   if (!isOpen) return null;
 
-  if (!isAdminEffettivo) {
+  if (!isAdminEffettivo && !isAccessoVestiarioDiretto) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
         <div
@@ -2293,6 +2424,16 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       setFormVestiario(creaDotazioneVuota());
     }
     setCauzioneDrafts({});
+    if (catalogoVociSistema.length > 0) {
+      const prima = catalogoVociSistema[0];
+      setExtraVoceId(prima.id);
+      setExtraTaglia(prima.tagliaPredefinita || 'L');
+      setExtraCauzioneStr(String(prima.cauzioneDefault || 0));
+      setExtraEsenteCauzione((prima.cauzioneDefault || 0) <= 0);
+    }
+    setExtraQuantita(1);
+    setExtraDataConsegna(formatISODateItaly());
+    setExtraNote('');
     setRiconsegnaAperta(false);
     setRiconsegnaSelezionati({});
     setRiconsegnaData(formatISODateItaly());
@@ -2760,7 +2901,41 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       setTimeout(() => setAvvisoTemporaneo(null), 5000);
     }
 
-    // Scalo automatico giacenze Magazzino Vestiario & DPI per i nuovi capi consegnati
+    // Verifica eventuali ulteriori capi aggiuntivi inseriti in questa sessione
+    const prevExtraIds = new Set(
+      (volontarioInModifica?.vestiario?.capiAggiuntivi || []).map((c) => c.id)
+    );
+    const nuoviCapiAggiuntivi: CapoAggiuntivoVestiario[] = (
+      vestiarioAggiornato.capiAggiuntivi || []
+    ).filter((c) => c && !prevExtraIds.has(c.id));
+
+    const profiloSalvatoPerEmail: Volontario | null = volontarioInModifica
+      ? volontari.find((v) => v.id === volontarioInModifica.id)
+        ? {
+            ...volontarioInModifica,
+            nome: formNome.trim(),
+            cognome: formCognome.trim(),
+            matricola: formMatricola.trim(),
+            qualifica: formQualifica,
+            isDipendente: formIsDipendente,
+            vestiario: vestiarioAggiornato,
+          }
+        : null
+      : null;
+
+    if (nuoviCapiAggiuntivi.length > 0 && profiloSalvatoPerEmail) {
+      void inviaEmailConsegnaVestiarioAggiuntivo({
+        volontarioAggiornato: profiloSalvatoPerEmail,
+        capiInseriti: nuoviCapiAggiuntivi,
+        operatoreNome: operatoreCorrente || 'Operatore Vestiario & DPI',
+        operatoreRuolo: isAdminEffettivo
+          ? 'Amministratore / Presidenza'
+          : 'Operatore Sezione Vestiario & DPI',
+        onNotificaRadio,
+      });
+    }
+
+    // Scalo automatico giacenze Magazzino Vestiario & DPI per i nuovi capi consegnati (standard + aggiuntivi)
     if (onAggiornaMagazzinoVestiario && magazzinoVestiario.length > 0) {
       const prevVest = volontarioInModifica?.vestiario;
       const nuoviScarichi: Array<{ chiave: ChiaveVestiarioAccount; nome: string; taglia?: string; prefId?: string }> = [];
@@ -2787,11 +2962,12 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
           });
         }
       });
+      let nextMag = [...magazzinoVestiario];
+      let nuoviMov: MovimentoMagazzino[] = [];
+      const oraMov = formatDateTimeItaly(undefined, false).slice(0, 16);
+      const destNome = `${formNome.trim()} ${formCognome.trim()}`.trim();
+
       if (nuoviScarichi.length > 0) {
-        let nextMag = [...magazzinoVestiario];
-        const nuoviMov: MovimentoMagazzino[] = [];
-        const oraMov = formatDateTimeItaly(undefined, false).slice(0, 16);
-        const destNome = `${formNome.trim()} ${formCognome.trim()}`.trim();
         nuoviScarichi.forEach((sc, i) => {
           const art = trovaArticoloMagazzinoPerCapo(sc.chiave, sc.taglia, sc.prefId);
           if (art) {
@@ -2812,11 +2988,26 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
             });
           }
         });
-        if (nuoviMov.length > 0) {
-          onAggiornaMagazzinoVestiario(nextMag);
-          if (onAggiornaMovimentiMagazzino) {
-            onAggiornaMovimentiMagazzino([...nuoviMov, ...movimentiMagazzino]);
-          }
+      }
+
+      if (nuoviCapiAggiuntivi.length > 0) {
+        const resExtra = elaboraScaricoMagazzinoPerCapiAggiuntivi({
+          capiInseriti: nuoviCapiAggiuntivi,
+          magazzinoVestiario: nextMag,
+          movimentiMagazzino: [],
+          destinatarioNome: destNome,
+          operatoreNome: operatoreCorrente || 'Operatore Vestiario & DPI',
+        });
+        nextMag = resExtra.magazzinoAggiornato;
+        if (resExtra.numeroMovimentiCreati > 0) {
+          nuoviMov = [...resExtra.movimentiAggiornati, ...nuoviMov];
+        }
+      }
+
+      if (nuoviMov.length > 0) {
+        onAggiornaMagazzinoVestiario(nextMag);
+        if (onAggiornaMovimentiMagazzino) {
+          onAggiornaMovimentiMagazzino([...nuoviMov, ...movimentiMagazzino]);
         }
       }
     }
@@ -5452,6 +5643,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
 
             {/* Tab Navigation Sticky */}
             <div className="flex flex-wrap items-center border-b border-slate-800 bg-slate-950 px-3 sm:px-4 pt-2 pb-1 gap-1.5 shrink-0">
+              {(isAdminEffettivo || !isAccessoVestiarioDiretto) && (
+              <>
               <button
                 type="button"
                 onClick={() => setTabModaleEdit('anagrafica')}
@@ -5483,6 +5676,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                   ) : null;
                 })()}
               </button>
+              </>
+              )}
 
               <button
                 type="button"
@@ -5503,6 +5698,9 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                   if (formVestiario.pantaloni?.consegnato) count++;
                   if (formVestiario.giubbetto?.consegnato) count++;
                   if (formVestiario.giubbottoInvernale?.consegnato) count++;
+                  if (formVestiario.capiAggiuntivi?.length) {
+                    count += formVestiario.capiAggiuntivi.reduce((s, c) => s + Math.max(1, Number(c.quantita) || 1), 0);
+                  }
                   return count > 0 ? (
                     <span className="ml-1 px-1.5 py-0.2 bg-amber-500 text-slate-950 font-black rounded-full text-[10px]">
                       {count}
@@ -5511,6 +5709,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                 })()}
               </button>
 
+              {(isAdminEffettivo || !isAccessoVestiarioDiretto) && (
+              <>
               <button
                 type="button"
                 onClick={() => setTabModaleEdit('domanda_iscrizione')}
@@ -5547,6 +5747,8 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                   />
                 )}
               </button>
+              </>
+              )}
             </div>
 
             {/* Contenuto Scrollabile dei Tab */}
@@ -6710,21 +6912,20 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                                       const nextEsente = e.target.checked;
                                       applicaModificaCauzioneConForzatura({
                                         capoNome: `T-Shirt #${idx + 1}`,
+                                        taglia: pezzo.taglia,
                                         importoAttesoPrecaricato: preCauzioneTshirt,
                                         nuovoImporto: nextEsente ? 0 : preCauzioneTshirt,
                                         esente: nextEsente,
                                         onApplica: () => {
-                                          setFormVestiario(prev => {
-                                            const copia = JSON.parse(JSON.stringify(prev)) as DotazioneVestiario;
-                                            copia.tshirt[idx].esenteCauzione = nextEsente;
-                                            if (nextEsente) copia.tshirt[idx].cauzioneApplicata = 0;
-                                            else copia.tshirt[idx].cauzioneApplicata = preCauzioneTshirt;
-                                            return copia;
-                                          });
+                                          const copia = JSON.parse(JSON.stringify(formVestiario)) as DotazioneVestiario;
+                                          copia.tshirt[idx].esenteCauzione = nextEsente;
+                                          copia.tshirt[idx].cauzioneApplicata = nextEsente ? 0 : preCauzioneTshirt;
+                                          setFormVestiario(copia);
                                           setCauzioneDrafts(prev => ({
                                             ...prev,
                                             [draftKey]: nextEsente ? '0' : String(preCauzioneTshirt)
                                           }));
+                                          return copia;
                                         }
                                       });
                                     }}
@@ -6752,16 +6953,16 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                                         const sicuro = Number.isNaN(valNum) ? preCauzioneTshirt : Math.max(0, valNum);
                                         applicaModificaCauzioneConForzatura({
                                           capoNome: `T-Shirt #${idx + 1}`,
+                                          taglia: pezzo.taglia,
                                           importoAttesoPrecaricato: preCauzioneTshirt,
                                           nuovoImporto: sicuro,
                                           esente: false,
                                           onApplica: () => {
-                                            setFormVestiario(prev => {
-                                              const copia = JSON.parse(JSON.stringify(prev)) as DotazioneVestiario;
-                                              copia.tshirt[idx].esenteCauzione = false;
-                                              copia.tshirt[idx].cauzioneApplicata = sicuro;
-                                              return copia;
-                                            });
+                                            const copia = JSON.parse(JSON.stringify(formVestiario)) as DotazioneVestiario;
+                                            copia.tshirt[idx].esenteCauzione = false;
+                                            copia.tshirt[idx].cauzioneApplicata = sicuro;
+                                            setFormVestiario(copia);
+                                            return copia;
                                           }
                                         });
                                       }}
@@ -6887,21 +7088,21 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                                   const nextEsente = e.target.checked;
                                   applicaModificaCauzioneConForzatura({
                                     capoNome: nome,
+                                    taglia: capo.taglia,
                                     importoAttesoPrecaricato: preCauzioneCapo,
                                     nuovoImporto: nextEsente ? 0 : preCauzioneCapo,
                                     esente: nextEsente,
                                     onApplica: () => {
-                                      setFormVestiario(prev => {
-                                        const copia = JSON.parse(JSON.stringify(prev)) as DotazioneVestiario;
-                                        if (!copia[chiave]) copia[chiave] = { consegnato: true };
-                                        copia[chiave].esenteCauzione = nextEsente;
-                                        copia[chiave].cauzioneApplicata = nextEsente ? 0 : preCauzioneCapo;
-                                        return copia;
-                                      });
+                                      const copia = JSON.parse(JSON.stringify(formVestiario)) as DotazioneVestiario;
+                                      if (!copia[chiave]) copia[chiave] = { consegnato: true };
+                                      copia[chiave].esenteCauzione = nextEsente;
+                                      copia[chiave].cauzioneApplicata = nextEsente ? 0 : preCauzioneCapo;
+                                      setFormVestiario(copia);
                                       setCauzioneDrafts(prev => ({
                                         ...prev,
                                         [chiave]: nextEsente ? '0' : String(preCauzioneCapo)
                                       }));
+                                      return copia;
                                     }
                                   });
                                 }}
@@ -6929,17 +7130,17 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                                     const sicuro = Number.isNaN(valNum) ? preCauzioneCapo : Math.max(0, valNum);
                                     applicaModificaCauzioneConForzatura({
                                       capoNome: nome,
+                                      taglia: capo.taglia,
                                       importoAttesoPrecaricato: preCauzioneCapo,
                                       nuovoImporto: sicuro,
                                       esente: false,
                                       onApplica: () => {
-                                        setFormVestiario(prev => {
-                                          const copia = JSON.parse(JSON.stringify(prev)) as DotazioneVestiario;
-                                          if (!copia[chiave]) copia[chiave] = { consegnato: true };
-                                          copia[chiave].esenteCauzione = false;
-                                          copia[chiave].cauzioneApplicata = sicuro;
-                                          return copia;
-                                        });
+                                        const copia = JSON.parse(JSON.stringify(formVestiario)) as DotazioneVestiario;
+                                        if (!copia[chiave]) copia[chiave] = { consegnato: true };
+                                        copia[chiave].esenteCauzione = false;
+                                        copia[chiave].cauzioneApplicata = sicuro;
+                                        setFormVestiario(copia);
+                                        return copia;
                                       }
                                     });
                                   }}
@@ -6954,6 +7155,233 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                       </div>
                     );
                   })}
+
+                  {/* 2B. ULTERIORI CAPI DI VESTIARIO & D.P.I. (INSERIMENTI ILLIMITATI DA VOCI A SISTEMA) */}
+                  {(() => {
+                    const voceSel =
+                      catalogoVociSistema.find((v) => v.id === extraVoceId) || catalogoVociSistema[0];
+                    const existingSavedIds = new Set(
+                      (volontarioInModifica?.vestiario?.capiAggiuntivi || []).map((c) => c.id)
+                    );
+                    const listaExtra = formVestiario.capiAggiuntivi || [];
+
+                    const aggiungiCapoExtra = () => {
+                      if (!voceSel) return;
+                      const qty = Math.max(1, Math.floor(extraQuantita) || 1);
+                      const artAbb = trovaArticoloMagazzinoPerVoce(magazzinoVestiario, voceSel, extraTaglia);
+                      const cauz = extraEsenteCauzione
+                        ? 0
+                        : Math.max(0, Number(String(extraCauzioneStr).replace(',', '.')) || 0);
+                      const nuovo: CapoAggiuntivoVestiario = {
+                        id: `capo-agg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                        voceSistemaId: voceSel.id,
+                        articoloMagazzinoId: artAbb?.id || voceSel.articoloMagazzinoId,
+                        nome: voceSel.nome,
+                        categoria: voceSel.categoria,
+                        taglia: extraTaglia.trim() || 'Taglia Unica',
+                        quantita: qty,
+                        dataConsegna: extraDataConsegna || formatISODateItaly(),
+                        cauzioneApplicata: cauz,
+                        esenteCauzione: extraEsenteCauzione,
+                        isUltimaConsegna: true,
+                        note: extraNote.trim() || undefined,
+                        operatoreConsegna: operatoreCorrente || 'Operatore Vestiario & DPI',
+                        dataOraInserimento: formatDateTimeItaly(undefined, false),
+                      };
+                      setFormVestiario((prev) => {
+                        const copia = JSON.parse(JSON.stringify(prev)) as DotazioneVestiario;
+                        copia.capiAggiuntivi = [...(copia.capiAggiuntivi || []), nuovo];
+                        return copia;
+                      });
+                      setExtraNote('');
+                      setExtraQuantita(1);
+                    };
+
+                    return (
+                      <div className="p-4 rounded-2xl bg-slate-950/80 border border-amber-500/35 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                          <div>
+                            <div className="flex items-center gap-2 text-amber-300 font-black text-xs uppercase tracking-wide">
+                              <PlusCircle className="w-4 h-4 text-amber-400" />
+                              <span>Ulteriori Capi di Vestiario &amp; DPI (Inserimenti Illimitati)</span>
+                            </div>
+                            <p className="text-[10.5px] text-slate-400 mt-0.5">
+                              Scegli tra le voci Vestiario &amp; DPI già presenti a sistema. Al salvataggio i nuovi inserimenti inviano email + allegato PDF a <strong>presidenza@croceoro.org</strong>.
+                            </p>
+                          </div>
+                          <span className="text-[10.5px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
+                            {listaExtra.length} aggiuntiv{listaExtra.length === 1 ? 'o' : 'i'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-slate-900/70 p-3 rounded-xl border border-slate-800">
+                          <div className="sm:col-span-5">
+                            <label className="block text-[10.5px] font-bold text-slate-300 mb-1">
+                              Voce Vestiario &amp; DPI a Sistema
+                            </label>
+                            <select
+                              value={voceSel?.id || ''}
+                              onChange={(e) => {
+                                const vId = e.target.value;
+                                setExtraVoceId(vId);
+                                const found = catalogoVociSistema.find((it) => it.id === vId);
+                                if (found) {
+                                  setExtraTaglia(found.tagliaPredefinita || 'L');
+                                  setExtraCauzioneStr(String((found.cauzioneDefault || 0) * Math.max(1, extraQuantita)));
+                                  setExtraEsenteCauzione((found.cauzioneDefault || 0) <= 0);
+                                }
+                              }}
+                              className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs font-semibold focus:outline-none focus:border-amber-500"
+                            >
+                              {catalogoVociSistema.map((voce) => (
+                                <option key={voce.id} value={voce.id}>
+                                  [{voce.categoria}] {voce.nome}
+                                  {voce.tagliaPredefinita ? ` (Tg. ${voce.tagliaPredefinita})` : ''}
+                                  {typeof voce.giacenzaAttuale === 'number' ? ` • Disp: ${voce.giacenzaAttuale}` : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10.5px] font-bold text-slate-300 mb-1">Taglia</label>
+                            <input
+                              type="text"
+                              value={extraTaglia}
+                              onChange={(e) => setExtraTaglia(e.target.value)}
+                              placeholder="L / 42 / Unica"
+                              className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-amber-300 text-xs font-bold focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10.5px] font-bold text-slate-300 mb-1">Q.tà</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={99}
+                              value={extraQuantita}
+                              onChange={(e) => setExtraQuantita(Math.max(1, Number(e.target.value) || 1))}
+                              className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs font-mono font-bold focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3">
+                            <label className="block text-[10.5px] font-bold text-slate-300 mb-1">Data Consegna</label>
+                            <input
+                              type="date"
+                              value={extraDataConsegna}
+                              onChange={(e) => setExtraDataConsegna(e.target.value)}
+                              className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3 flex items-center gap-2">
+                            <div className="flex-1">
+                              <label className="block text-[10.5px] font-bold text-slate-300 mb-1">Cauzione (€)</label>
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                disabled={extraEsenteCauzione}
+                                value={extraEsenteCauzione ? '0' : extraCauzioneStr}
+                                onChange={(e) => setExtraCauzioneStr(e.target.value)}
+                                className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-amber-300 text-xs font-mono disabled:opacity-40"
+                              />
+                            </div>
+                            <label className="flex items-center gap-1 text-[10.5px] text-emerald-300 pt-4 cursor-pointer shrink-0">
+                              <input
+                                type="checkbox"
+                                checked={extraEsenteCauzione}
+                                onChange={(e) => setExtraEsenteCauzione(e.target.checked)}
+                                className="w-3.5 h-3.5 accent-emerald-500"
+                              />
+                              <span>Esente</span>
+                            </label>
+                          </div>
+
+                          <div className="sm:col-span-5">
+                            <label className="block text-[10.5px] font-bold text-slate-300 mb-1">Note (opzionale)</label>
+                            <input
+                              type="text"
+                              value={extraNote}
+                              onChange={(e) => setExtraNote(e.target.value)}
+                              placeholder="Es. Consegna aggiuntiva / cambio taglia"
+                              className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-4 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={aggiungiCapoExtra}
+                              className="w-full py-2 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow cursor-pointer active:scale-95"
+                            >
+                              <PlusCircle className="w-3.5 h-3.5" />
+                              <span>Aggiungi Capo (Illimitato)</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {listaExtra.length > 0 && (
+                          <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                            {listaExtra.map((ex, idx) => {
+                              const isNuovoNonSalvato = !existingSavedIds.has(ex.id);
+                              return (
+                                <div
+                                  key={ex.id || idx}
+                                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                                    isNuovoNonSalvato
+                                      ? 'bg-amber-950/30 border-amber-500/50'
+                                      : 'bg-slate-900/70 border-slate-800'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-white flex items-center gap-1.5 flex-wrap">
+                                      <span>
+                                        {ex.quantita}x {ex.nome}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px]">
+                                        Tg. {ex.taglia || '—'}
+                                      </span>
+                                      {isNuovoNonSalvato && (
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9.5px] font-black uppercase">
+                                          Nuovo • Email PDF al salvataggio
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      Data: {ex.dataConsegna} • Cauzione:{' '}
+                                      {ex.esenteCauzione ? 'Esente' : `€ ${(ex.cauzioneApplicata || 0).toFixed(2)}`}
+                                      {ex.note ? ` • ${ex.note}` : ''}
+                                    </div>
+                                  </div>
+                                  {(isNuovoNonSalvato || canDeleteEffettivo) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFormVestiario((prev) => {
+                                          const copia = JSON.parse(JSON.stringify(prev)) as DotazioneVestiario;
+                                          copia.capiAggiuntivi = (copia.capiAggiuntivi || []).filter(
+                                            (item) => item.id !== ex.id
+                                          );
+                                          return copia;
+                                        });
+                                      }}
+                                      className="p-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-400 border border-red-500/30 cursor-pointer shrink-0"
+                                      title="Rimuovi capo aggiuntivo"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* 3. SEZIONE CAUZIONI DPI & RIGA DEDICATA IBAN PER IL RIMBORSO ALLA RESTITUZIONE */}
                   <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-900 to-slate-950 border border-amber-500/30 space-y-3.5 shadow-sm">

@@ -56,6 +56,9 @@ export const ModalDatabaseDivise: React.FC<ModalDatabaseDiviseProps> = ({
     if (vest?.pantaloni?.consegnato) countCapi++;
     if (vest?.giubbetto?.consegnato) countCapi++;
     if (vest?.giubbottoInvernale?.consegnato) countCapi++;
+    if (vest?.capiAggiuntivi && vest.capiAggiuntivi.length > 0) {
+      countCapi += vest.capiAggiuntivi.reduce((sum, c) => sum + Math.max(1, Number(c.quantita) || 1), 0);
+    }
 
     const cauzioni = calcolaCauzioneTotale(vest);
     return {
@@ -373,6 +376,16 @@ export const ModalDatabaseDivise: React.FC<ModalDatabaseDiviseProps> = ({
                           ❄️ Giubb. Invernale ({vest.giubbottoInvernale.taglia || 'L'})
                         </span>
                       )}
+
+                      {/* Ulteriori Capi / DPI Aggiuntivi */}
+                      {vest?.capiAggiuntivi?.map((extra, idx) => (
+                        <span
+                          key={extra.id || `extra-${idx}`}
+                          className="px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-200 border border-blue-500/35 text-[10px] font-semibold"
+                        >
+                          ➕ {extra.quantita > 1 ? `${extra.quantita}x ` : ''}{extra.nome} ({extra.taglia || 'Unica'})
+                        </span>
+                      ))}
 
                       {countCapi === 0 && (
                         <span className="text-[11px] text-slate-500 italic">

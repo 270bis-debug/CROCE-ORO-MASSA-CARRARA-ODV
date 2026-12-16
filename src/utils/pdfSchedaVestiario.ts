@@ -7,7 +7,7 @@ import {
   disegnaFooterIstituzionale,
   sanitizeWinAnsi
 } from './pdfInstitutionalLayout';
-import { formatDateItaly, formatISODateItaly } from './italianTime';
+import { formatDateItaly, formatDateTimeItaly, formatISODateItaly } from './italianTime';
 
 function pulisciTesto(str?: string): string {
   return sanitizeWinAnsi(str);
@@ -226,6 +226,7 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
     if (vestiario.pantaloni?.isUltimaConsegna) haUltimaConsegna = true;
     if (vestiario.giubbetto?.isUltimaConsegna) haUltimaConsegna = true;
     if (vestiario.giubbottoInvernale?.isUltimaConsegna) haUltimaConsegna = true;
+    if (vestiario.capiAggiuntivi?.some(c => c.isUltimaConsegna)) haUltimaConsegna = true;
   }
 
   currentY += 6;
@@ -260,18 +261,21 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
     margin + 62 + 28 + 18 + 28
   ];
 
-  doc.setFillColor(15, 23, 42); // slate-900
-  doc.rect(margin, currentY, contentWidth, 6, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.8);
-  doc.setTextColor(255, 255, 255);
-  doc.text('CAPO / DOTAZIONE INDIVIDUALE', colX[0] + 3, currentY + 4.2);
-  doc.text('TAGLIA', colX[1] + 3, currentY + 4.2);
-  doc.text('Q.TÀ', colX[2] + 3, currentY + 4.2);
-  doc.text('DATA CONSEGNA', colX[3] + 3, currentY + 4.2);
-  doc.text('STATO ASSEGNAZIONE / NOTE', colX[4] + 3, currentY + 4.2);
+  const drawTableHeader = (yPos: number): number => {
+    doc.setFillColor(15, 23, 42); // slate-900
+    doc.rect(margin, yPos, contentWidth, 6, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(255, 255, 255);
+    doc.text('CAPO / DOTAZIONE INDIVIDUALE', colX[0] + 3, yPos + 4.2);
+    doc.text('TAGLIA', colX[1] + 3, yPos + 4.2);
+    doc.text('Q.TÀ', colX[2] + 3, yPos + 4.2);
+    doc.text('DATA CONSEGNA', colX[3] + 3, yPos + 4.2);
+    doc.text('STATO ASSEGNAZIONE / NOTE', colX[4] + 3, yPos + 4.2);
+    return yPos + 6;
+  };
 
-  currentY += 6;
+  currentY = drawTableHeader(currentY);
 
   // Righe Vestiario da Generare
   // T-shirt (3 pezzi max) + 5 capi singoli
@@ -369,9 +373,45 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
     isUltimaConsegna: !!vestiario?.giubbottoInvernale?.isUltimaConsegna
   });
 
+  // Ulteriori Capi di Vestiario & DPI Aggiuntivi (inserimenti illimitati)
+  (vestiario?.capiAggiuntivi || []).forEach((extra, idx) => {
+    const qty = Math.max(1, Number(extra.quantita) || 1);
+    const cauzTag = extra.esenteCauzione
+      ? ' (Esente cauzione)'
+      : typeof extra.cauzioneApplicata === 'number' && extra.cauzioneApplicata > 0
+      ? ` (Cauzione EUR ${extra.cauzioneApplicata.toFixed(2)})`
+      : '';
+    const noteSuffix = extra.note ? ` - ${extra.note}` : '';
+    righeVestiario.push({
+      nome: `[AGGIUNTIVO #${idx + 1}] ${extra.nome}${cauzTag}${noteSuffix}`,
+      consegnato: true,
+      taglia: extra.taglia || '—',
+      qta: `${qty} pz`,
+      dataConsegna: extra.dataConsegna,
+      isUltimaConsegna: !!extra.isUltimaConsegna
+    });
+  });
+
   const rowHeight = 7.0;
+  const maxTableBottomY = pageHeight - 18;
 
   righeVestiario.forEach((riga, index) => {
+    if (currentY + rowHeight > maxTableBottomY) {
+      doc.addPage();
+      currentY = 14;
+      doc.setFillColor(30, 41, 59);
+      doc.rect(margin, currentY, contentWidth, 5.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.0);
+      doc.setTextColor(255, 255, 255);
+      doc.text(
+        pulisciTesto(`3. RIEPILOGO CAPI VESTIARIO & D.P.I. (SEGUE) — ${volontario.nome} ${volontario.cognome}`),
+        margin + 3,
+        currentY + 3.9
+      );
+      currentY += 5.5;
+      currentY = drawTableHeader(currentY);
+    }
     const isEvidenziata = riga.isUltimaConsegna;
 
     // Sfondo Riga: Evidenziazione Giallo Fluorescente/Oro se appena consegnata
@@ -462,6 +502,21 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
 
   currentY += 2.5;
 
+  const boxCauzioneH = 15.5;
+  const boxDeclH = 17;
+  const colFirmaW = (contentWidth - 6) / 2; // 90mm
+  const boxFirmaH = 30;
+  const footerH = 14;
+  const footerY = pageHeight - footerH; // 297 - 14 = 283mm
+
+  // Se i riquadri finali (Cauzione + Dichiarazione + Firme) non entrano comodamente sopra al footer,
+  // apri una nuova pagina dedicata alla chiusura contabile e alle firme.
+  const altezzaBlocchiFinali = boxCauzioneH + 3.5 + boxDeclH + 4 + boxFirmaH + 4;
+  if (currentY + altezzaBlocchiFinali > footerY - 2) {
+    doc.addPage();
+    currentY = 16;
+  }
+
   // 4. BOX REGIME CAUZIONALE DIVISA & IBAN ACCREDITO RIMBORSO
   const riepilogoCauzione = calcolaCauzioneTotale(vestiario);
   const pantCauzEff = vestiario?.pantaloni?.esenteCauzione ? 0 : (vestiario?.pantaloni?.cauzioneApplicata ?? 30);
@@ -471,7 +526,6 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
   const totCauzioneVersata = riepilogoCauzione.totale;
   const ibanRimborso = sanitizeWinAnsi(vestiario?.ibanRestituzioneCauzione?.trim());
 
-  const boxCauzioneH = 15.5;
   doc.setFillColor(254, 249, 195);
   doc.setDrawColor(217, 119, 6);
   doc.setLineWidth(0.35);
@@ -522,7 +576,6 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
   currentY += boxCauzioneH + 3.5;
 
   // 5. DICHIARAZIONE DI COMODATO D'USO E RESPONSABILITÀ
-  const boxDeclH = 17;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.3);
@@ -542,12 +595,8 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
   doc.text(splitDichiarazione, margin + 3, currentY + 7.8);
 
   // 6. RIQUADRI DELLE FIRME (DUE BOX AFFIANCATI IN CALCE)
-  const colFirmaW = (contentWidth - 6) / 2; // 90mm
-  const boxFirmaH = 30;
-  const footerH = 14;
-  const footerY = pageHeight - footerH; // 297 - 14 = 283mm
   // Posiziona il box firme perfettamente sopra al footer con 4mm di spazio
-  const boxFirmaY = footerY - boxFirmaH - 4; // 283 - 30 - 4 = 249mm
+  const boxFirmaY = Math.max(currentY + boxDeclH + 3.5, footerY - boxFirmaH - 4);
 
   // Box 1: Firma Amministratore / Responsabile Logistica
   doc.setFillColor(255, 255, 255);
@@ -654,15 +703,36 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
     doc.text('Sottoscrizione per ricevuta, presa in carico e accettazione', box2X + 3, boxFirmaY + 26.0, { maxWidth: colFirmaW - 6 });
   }
 
-  // 7. PIÈ DI PAGINA ISTITUZIONALE UNIFICATO
-  disegnaFooterIstituzionale(doc, {
-    dicituraArchiviazione: 'Pagina 1 di 1 • Scheda Ufficiale Dotazione e DPI • Archiviazione Amministrativa e Magazzino',
-    pageWidth,
-    pageHeight,
-    margin
-  });
+  // 7. PIÈ DI PAGINA ISTITUZIONALE UNIFICATO SU TUTTE LE PAGINE
+  const totalPages = doc.getNumberOfPages();
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    doc.setPage(pageNum);
+    disegnaFooterIstituzionale(doc, {
+      dicituraArchiviazione: `Pagina ${pageNum} di ${totalPages} • Scheda Ufficiale Dotazione e DPI • Archiviazione Amministrativa e Magazzino`,
+      pageWidth,
+      pageHeight,
+      margin
+    });
+  }
 
   return doc;
+}
+
+/**
+ * Restituisce il nome file e la codifica Base64 (Data URL) del PDF della Scheda Vestiario
+ * per l'invio come allegato via email a presidenza@croceoro.org.
+ */
+export function generaSchedaVestiarioPDFBase64(volontario: Volontario): {
+  pdfBase64: string;
+  nomeFile: string;
+} {
+  const doc = generaSchedaVestiarioPDF(volontario);
+  const now = new Date();
+  const dataIso = formatISODateItaly(now);
+  const nomePulito = `${volontario.cognome}_${volontario.nome}`.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_]/g, '');
+  const nomeFile = `Scheda_Vestiario_${nomePulito}_${dataIso}.pdf`;
+  const pdfBase64 = doc.output('datauristring');
+  return { pdfBase64, nomeFile };
 }
 
 /**
@@ -677,4 +747,349 @@ export function scaricaSchedaVestiarioPDF(volontario: Volontario): string {
 
   doc.save(nomeFile);
   return nomeFile;
+}
+
+export interface ForzaturaVestiarioAttachmentParams {
+  volontario: Volontario;
+  operatoreNome: string;
+  operatoreRuolo?: string;
+  tipoOperazione: string;
+  capoNome: string;
+  taglia?: string;
+  importoPrecedente: number;
+  nuovoImporto: number;
+  esente?: boolean;
+  dettaglio: string;
+  dataOra?: string;
+  destinatariEmail?: string[];
+}
+
+/**
+ * Genera un allegato PDF ufficiale recante tutti i dettagli della forzatura effettuata
+ * sul vestiario / cauzione: chi ha eseguito la forzatura, su quale volontario/dipendente
+ * e cosa esattamente è stato forzato.
+ */
+export function generaAllegatoForzaturaVestiarioPDFBase64(
+  params: ForzaturaVestiarioAttachmentParams
+): {
+  pdfBase64: string;
+  nomeFile: string;
+  cauzioneTotaleAggiornata: number;
+} {
+  const {
+    volontario,
+    operatoreNome,
+    operatoreRuolo,
+    tipoOperazione,
+    capoNome,
+    taglia,
+    importoPrecedente,
+    nuovoImporto,
+    esente = false,
+    dettaglio,
+    dataOra = formatDateTimeItaly(undefined, false),
+    destinatariEmail = [],
+  } = params;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = 210;
+  const pageHeight = 297;
+  const margin = 12;
+  const contentWidth = pageWidth - margin * 2;
+
+  disegnaHeaderIstituzionale(doc, {
+    titoloDocumento: 'VERBALE DI FORZATURA / MODIFICA CAUZIONE VESTIARIO & D.P.I.',
+    badge: {
+      riga1Tag: 'ATTO TRACCIATO A SISTEMA',
+      riga2Valore: pulisciTesto(volontario.matricola || 'FORZATURA DPI'),
+      riga3Sotto: pulisciTesto(dataOra),
+    },
+    pageWidth,
+    margin,
+  });
+
+  let y = 34;
+
+  // BOX 1: CHI HA EFFETTUATO LA FORZATURA
+  const box1H = 26;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(margin, y, contentWidth, box1H, 2, 2, 'FD');
+
+  doc.setFillColor(29, 26, 96);
+  doc.roundedRect(margin, y, contentWidth, 6, 2, 2, 'F');
+  doc.rect(margin, y + 3, contentWidth, 3, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(251, 191, 36);
+  doc.text('1. OPERATORE AUTORE DELLA FORZATURA & DATA OPERAZIONE', margin + 3, y + 4.3);
+
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Operatore esecutore:', margin + 4, y + 12);
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    pulisciTesto(`${operatoreNome || 'Operatore'}${operatoreRuolo ? ` (${operatoreRuolo})` : ''}`),
+    margin + 44,
+    y + 12,
+    { maxWidth: contentWidth - 48 }
+  );
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Data e Ora operazione:', margin + 4, y + 17.5);
+  doc.setFont('helvetica', 'normal');
+  doc.text(pulisciTesto(dataOra), margin + 44, y + 17.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Tipologia operazione:', margin + 4, y + 23);
+  doc.setFont('helvetica', 'normal');
+  doc.text(pulisciTesto(tipoOperazione), margin + 44, y + 23, { maxWidth: contentWidth - 48 });
+
+  y += box1H + 4;
+
+  // BOX 2: VOLONTARIO / DIPENDENTE INTERESSATO
+  const box2H = 28;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(margin, y, contentWidth, box2H, 2, 2, 'FD');
+
+  doc.setFillColor(30, 41, 59);
+  doc.roundedRect(margin, y, contentWidth, 6, 2, 2, 'F');
+  doc.rect(margin, y + 3, contentWidth, 3, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(255, 255, 255);
+  doc.text('2. VOLONTARIO / DIPENDENTE INTERESSATO', margin + 3, y + 4.3);
+
+  const colA = margin + 4;
+  const colB = margin + contentWidth / 2 + 2;
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Nominativo:', colA, y + 12);
+  doc.setFont('helvetica', 'normal');
+  doc.text(pulisciTesto(`${volontario.nome} ${volontario.cognome}`.trim()), colA + 25, y + 12, { maxWidth: 64 });
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Inquadramento:', colB, y + 12);
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    pulisciTesto(
+      `${volontario.isDipendente ? 'Personale Dipendente' : 'Volontario'}${
+        volontario.qualifica ? ` - ${volontario.qualifica}` : ''
+      }`
+    ),
+    colB + 26,
+    y + 12,
+    { maxWidth: 64 }
+  );
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Matricola:', colA, y + 18);
+  doc.setFont('helvetica', 'normal');
+  doc.text(pulisciTesto(volontario.matricola || 'N/D'), colA + 25, y + 18);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Codice Fiscale:', colB, y + 18);
+  doc.setFont('helvetica', 'normal');
+  doc.text(pulisciTesto(volontario.codiceFiscale || 'N/D'), colB + 26, y + 18);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Email / Tel:', colA, y + 24);
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    pulisciTesto(`${volontario.email || 'N/D'}  |  ${volontario.telefono || 'N/D'}`),
+    colA + 25,
+    y + 24,
+    { maxWidth: contentWidth - 30 }
+  );
+
+  y += box2H + 4;
+
+  // BOX 3: CHE COSA E STATO FORZATO NEL DETTAGLIO (EVIDENZIATO AMBRA)
+  const importoFinaleNum = esente ? 0 : Math.max(0, Number(nuovoImporto) || 0);
+  const importoAttesoNum = Math.max(0, Number(importoPrecedente) || 0);
+  const diffNum = importoFinaleNum - importoAttesoNum;
+  const diffLabel = `${diffNum >= 0 ? '+' : '-'} Euro ${Math.abs(diffNum).toFixed(2).replace('.', ',')}`;
+  const cauzioneTotaleAggiornata = calcolaCauzioneTotale(volontario.vestiario).totale;
+
+  const dettaglioLines = doc.splitTextToSize(pulisciTesto(dettaglio || 'Forzatura manuale applicata.'), contentWidth - 10);
+  const box3H = Math.max(54, 46 + dettaglioLines.length * 4.5);
+
+  doc.setFillColor(255, 251, 235);
+  doc.setDrawColor(217, 119, 6);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(margin, y, contentWidth, box3H, 2, 2, 'FD');
+
+  doc.setFillColor(180, 83, 9);
+  doc.roundedRect(margin, y, contentWidth, 6.5, 2, 2, 'F');
+  doc.rect(margin, y + 3, contentWidth, 3.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(255, 255, 255);
+  doc.text('3. DETTAGLIO DI COSA E STATO FORZATO (CAUZIONE / VESTIARIO & D.P.I.)', margin + 3, y + 4.5);
+
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Voce / Capo interessato:', margin + 4, y + 13);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(146, 64, 14);
+  doc.text(
+    pulisciTesto(`${capoNome}${taglia ? ` (Taglia: ${taglia})` : ''}`),
+    margin + 48,
+    y + 13,
+    { maxWidth: contentWidth - 52 }
+  );
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Importo atteso da sistema:', margin + 4, y + 19.5);
+  doc.setFont('helvetica', 'normal');
+  doc.text(`Euro ${importoAttesoNum.toFixed(2).replace('.', ',')}`, margin + 48, y + 19.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Nuovo importo forzato:', colB, y + 19.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(185, 28, 28);
+  doc.text(
+    esente
+      ? 'ESENTE CAUZIONE (Euro 0,00)'
+      : `Euro ${importoFinaleNum.toFixed(2).replace('.', ',')}`,
+    colB + 38,
+    y + 19.5
+  );
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Scostamento applicato:', margin + 4, y + 26);
+  doc.setFont('helvetica', 'normal');
+  doc.text(pulisciTesto(diffLabel), margin + 48, y + 26);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Cauzione totale scheda:', colB, y + 26);
+  doc.setFont('helvetica', 'bold');
+  doc.text(`Euro ${cauzioneTotaleAggiornata.toFixed(2).replace('.', ',')}`, colB + 38, y + 26);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Descrizione / Motivo forzatura:', margin + 4, y + 33);
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(251, 191, 36);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(margin + 4, y + 35.5, contentWidth - 8, dettaglioLines.length * 4.5 + 6, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(30, 41, 59);
+  doc.text(dettaglioLines, margin + 6.5, y + 40.5);
+
+  y += box3H + 4;
+
+  // BOX 4: RIEPILOGO SINTETICO DOTAZIONE RISULTANTE E DESTINATARI REGOLA
+  const capiAttivi: string[] = [];
+  const vest = volontario.vestiario;
+  if (vest) {
+    (vest.tshirt || []).forEach((t, idx) => {
+      if (t?.consegnato) {
+        capiAttivi.push(
+          `T-Shirt #${idx + 1} (Tg. ${t.taglia || 'N/D'}) — ${
+            t.esenteCauzione ? 'Esente' : `Euro ${(t.cauzioneApplicata || 0).toFixed(2)}`
+          }`
+        );
+      }
+    });
+    const mapSingoli: Array<[keyof typeof vest, string]> = [
+      ['felpa', 'Felpa con Zip'],
+      ['pile', 'Pile'],
+      ['pantaloni', 'Pantaloni'],
+      ['giubbetto', 'Giubbetto'],
+      ['giubbottoInvernale', 'Giubbotto Invernale'],
+    ];
+    mapSingoli.forEach(([k, label]) => {
+      const c: any = (vest as any)[k];
+      if (c?.consegnato) {
+        capiAttivi.push(
+          `${label} (Tg. ${c.taglia || 'N/D'}) — ${
+            c.esenteCauzione ? 'Esente' : `Euro ${(c.cauzioneApplicata || 0).toFixed(2)}`
+          }`
+        );
+      }
+    });
+    (vest.capiAggiuntivi || []).forEach((ex) => {
+      capiAttivi.push(
+        `${ex.quantita || 1}x ${ex.nome} (Tg. ${ex.taglia || 'N/D'}) — ${
+          ex.esenteCauzione ? 'Esente' : `Euro ${(ex.cauzioneApplicata || 0).toFixed(2)}`
+        }`
+      );
+    });
+  }
+
+  const righeDotazione =
+    capiAttivi.length > 0 ? capiAttivi : ['Nessun capo attualmente attivo in dotazione sulla scheda.'];
+  const maxRighe = Math.min(righeDotazione.length, 16);
+  const box4H = 14 + maxRighe * 4.5 + (destinatariEmail.length > 0 ? 10 : 0);
+
+  if (y + box4H < pageHeight - 24) {
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(margin, y, contentWidth, box4H, 2, 2, 'FD');
+
+    doc.setFillColor(30, 41, 59);
+    doc.roundedRect(margin, y, contentWidth, 6, 2, 2, 'F');
+    doc.rect(margin, y + 3, contentWidth, 3, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text('4. STATO DOTAZIONE VESTIARIO & D.P.I. & DESTINATARI REGOLA', margin + 3, y + 4.2);
+
+    let ry = y + 11;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.4);
+    doc.setTextColor(51, 65, 85);
+    for (let i = 0; i < maxRighe; i++) {
+      doc.text(pulisciTesto(`- ${righeDotazione[i]}`), margin + 4, ry, { maxWidth: contentWidth - 8 });
+      ry += 4.5;
+    }
+
+    if (destinatariEmail.length > 0) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(29, 26, 96);
+      doc.text(
+        pulisciTesto(`Destinatari notifica configurati nella regola: ${destinatariEmail.join(', ')}`),
+        margin + 4,
+        ry + 3,
+        { maxWidth: contentWidth - 8 }
+      );
+    }
+  }
+
+  disegnaFooterIstituzionale(doc, {
+    dicituraArchiviazione:
+      'Pagina 1 di 1 • Allegato Ufficiale Forzatura Cauzione Vestiario & DPI • Tracciamento Gestione Volontari',
+    pageWidth,
+    pageHeight,
+    margin,
+  });
+
+  const dataIso = formatISODateItaly();
+  const nomePulito = `${volontario.cognome}_${volontario.nome}`
+    .replace(/\s+/g, '_')
+    .replace(/[^a-zA-Z0-9_]/g, '');
+  const nomeFile = `Forzatura_Vestiario_${nomePulito || 'Volontario'}_${dataIso}.pdf`;
+  const pdfBase64 = doc.output('datauristring');
+
+  return {
+    pdfBase64,
+    nomeFile,
+    cauzioneTotaleAggiornata,
+  };
 }

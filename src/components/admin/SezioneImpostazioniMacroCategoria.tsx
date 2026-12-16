@@ -227,7 +227,13 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
     setFormDescrizione(voce.descrizione);
     setFormValore(voce.valore || '');
     setFormAttiva(voce.attiva);
-    setFormCanali(voce.canaliNotifica && voce.canaliNotifica.length > 0 ? voce.canaliNotifica : ['in_app']);
+    setFormCanali(
+      voce.canaliNotifica && voce.canaliNotifica.length > 0
+        ? voce.canaliNotifica
+        : voce.tipo === 'notifica'
+        ? ['in_app']
+        : []
+    );
     setFormDestinatari(voce.destinatari || '');
     setFormSoloAdminOPresidente(Boolean(voce.soloAdminOPresidente));
     setFormErrore(null);
@@ -269,6 +275,13 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
         ? {
             canaliNotifica: formCanali.length > 0 ? formCanali : ['in_app'],
             destinatari: formDestinatari.trim() || undefined,
+          }
+        : formTipo === 'regola'
+        ? {
+            ...(formCanali.length > 0 ? { canaliNotifica: formCanali } : {}),
+            ...(formDestinatari.trim() || existing?.destinatari !== undefined || formCanali.includes('email')
+              ? { destinatari: formDestinatari.trim() }
+              : {}),
           }
         : {}),
       ...(existing?.chiaveSistema ? { chiaveSistema: existing.chiaveSistema } : {}),
@@ -1102,7 +1115,9 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
                         </div>
                       )}
 
-                      {voce.tipo === 'notifica' && (
+                      {(voce.tipo === 'notifica' ||
+                        (voce.canaliNotifica && voce.canaliNotifica.length > 0) ||
+                        voce.destinatari !== undefined) && (
                         <div className="space-y-1.5 pt-1">
                           {voce.canaliNotifica && voce.canaliNotifica.length > 0 && (
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1122,9 +1137,12 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
                               })}
                             </div>
                           )}
-                          {voce.destinatari && (
-                            <div className="text-[11px] text-slate-400">
-                              <span className="font-bold text-slate-300">Destinatari:</span> {voce.destinatari}
+                          {voce.destinatari !== undefined && (
+                            <div className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2.5 py-1.5 break-all">
+                              <span className="font-bold text-amber-300">
+                                {voce.tipo === 'regola' ? 'Destinatari Email Regola:' : 'Destinatari:'}
+                              </span>{' '}
+                              {voce.destinatari ? voce.destinatari : <span className="italic text-slate-500">Nessun destinatario configurato</span>}
                             </div>
                           )}
                         </div>
@@ -1302,11 +1320,11 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
                 />
               </div>
 
-              {formTipo === 'notifica' && (
+              {(formTipo === 'notifica' || formTipo === 'regola') && (
                 <div className="p-3 rounded-xl bg-purple-950/30 border border-purple-500/40 space-y-2.5">
                   <div>
                     <label className="block text-purple-200 font-bold uppercase text-[11px] mb-1.5">
-                      Canali di Invio Notifica
+                      Canali di Invio Notifica {formTipo === 'regola' ? '(Opzionale)' : ''}
                     </label>
                     <div className="flex items-center gap-2 flex-wrap">
                       {CANALI_OPTIONS.map((c) => {
@@ -1332,15 +1350,27 @@ export const SezioneImpostazioniMacroCategoria: React.FC<SezioneImpostazioniMacr
 
                   <div>
                     <label className="block text-purple-200 font-bold uppercase text-[11px] mb-1">
-                      Destinatari Notifica
+                      {formTipo === 'regola'
+                        ? 'Indirizzi Email Destinatari della Regola (separati da virgola)'
+                        : 'Destinatari Notifica'}
                     </label>
                     <input
                       type="text"
                       value={formDestinatari}
                       onChange={(e) => setFormDestinatari(e.target.value)}
-                      placeholder="Es. Presidente, Responsabile Mezzi, Volontari Sezione..."
-                      className="w-full p-2 rounded-xl bg-slate-950 border border-purple-500/40 text-white focus:ring-2 focus:ring-purple-400 focus:outline-none"
+                      placeholder={
+                        formTipo === 'regola'
+                          ? 'Es. presidenza@croceoro.org, tesoreria@croceoro.org'
+                          : 'Es. Presidente, Responsabile Mezzi, Volontari Sezione...'
+                      }
+                      className="w-full p-2 rounded-xl bg-slate-950 border border-purple-500/40 text-white font-mono focus:ring-2 focus:ring-purple-400 focus:outline-none"
                     />
+                    {formTipo === 'regola' && (
+                      <p className="text-[10.5px] text-purple-200/80 mt-1">
+                        Quando questa regola prevede un invio automatico via email, l&apos;email verrà inviata{' '}
+                        <strong>esclusivamente</strong> agli indirizzi scritti in questo campo.
+                      </p>
+                    )}
                   </div>
                 </div>
               )}

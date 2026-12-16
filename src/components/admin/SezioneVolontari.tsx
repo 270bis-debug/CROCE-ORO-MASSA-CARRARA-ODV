@@ -50,6 +50,7 @@ import {
   LogOut
 } from 'lucide-react';
 import { DatabaseVolontariModal, DatabaseVolontariModalInitialAction, Volontario, SEDI_TURNI_DISPONIBILI } from '../DatabaseVolontariModal';
+import { ModalConsegnaUlterioriCapiVestiario } from '../ModalConsegnaUlterioriCapiVestiario';
 import { isFirmaMancante, isPinEmergenza } from '../ModalObbligoFirmaEPin';
 import {
   TimbraturaVolontario,
@@ -354,6 +355,13 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
   // Stato modale DatabaseVolontari completa
   const [modalDatabaseCompletoAperta, setModalDatabaseCompletoAperta] = useState(false);
   const [modalDatabaseInitialAction, setModalDatabaseInitialAction] = useState<DatabaseVolontariModalInitialAction | null>(null);
+  const [modalUlterioriCapiAperta, setModalUlterioriCapiAperta] = useState(false);
+  const [volontarioUlterioriCapiId, setVolontarioUlterioriCapiId] = useState<string | null>(null);
+
+  const apriConsegnaUlterioriCapi = (volontarioId?: string | null) => {
+    setVolontarioUlterioriCapiId(volontarioId || null);
+    setModalUlterioriCapiAperta(true);
+  };
 
   const apriListaCompletaVolontari = () => {
     setModalDatabaseInitialAction(null);
@@ -2470,21 +2478,36 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
       {/* ===================================================================== */}
       {sottoTab === 'vestiario' && (
         <div className="space-y-4">
-          <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+          <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-black text-white uppercase">Dotazione Vestiario & DPI Personale Assegnata</h3>
+              <h3 className="text-sm font-black text-white uppercase">Dotazione Vestiario &amp; DPI Personale Assegnata</h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Consulta le taglie, i capi consegnati e le cauzioni versate da volontari e personale dipendente (Giacca 4 Stagioni €45, Pantaloni soccorso €30).
               </p>
+              <p className="text-[11px] text-amber-300/90 mt-1">
+                Regola attiva: chi ha accesso a questa sezione può inserire ulteriori capi di vestiario &amp; DPI consegnati infinite volte scegliendo tra le voci a sistema, con invio automatico email e allegato PDF a <strong>presidenza@croceoro.org</strong>.
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={apriListaCompletaVolontari}
-              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-md cursor-pointer"
-            >
-              <Shirt className="w-4 h-4" />
-              <span>Consegna / Modifica Vestiario</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => apriConsegnaUlterioriCapi(null)}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase flex items-center gap-1.5 shadow-md cursor-pointer active:scale-95"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>Consegna Ulteriori Capi / DPI</span>
+              </button>
+              {isEffettivoAdmin && (
+                <button
+                  type="button"
+                  onClick={apriListaCompletaVolontari}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-md cursor-pointer"
+                >
+                  <Shirt className="w-4 h-4" />
+                  <span>Consegna / Modifica Vestiario</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="bg-slate-950 rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
@@ -2497,6 +2520,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                     <th className="py-3 px-4">Pantaloni (€30)</th>
                     <th className="py-3 px-4">Felpa / Pile</th>
                     <th className="py-3 px-4">Polo / T-Shirt</th>
+                    <th className="py-3 px-4">Ulteriori Capi / DPI</th>
                     <th className="py-3 px-4">Cauzione Totale</th>
                     <th className="py-3 px-4 text-right">Azioni</th>
                   </tr>
@@ -2506,6 +2530,11 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                     const vest = v.vestiario;
                     const giaccaConsegnata = vest?.giubbetto?.consegnato;
                     const pantConsegnati = vest?.pantaloni?.consegnato;
+                    const capiAggiuntivi = vest?.capiAggiuntivi || [];
+                    const totAggiuntiviPezzi = capiAggiuntivi.reduce(
+                      (s, c) => s + Math.max(1, Number(c.quantita) || 1),
+                      0
+                    );
                     const cauzione = calcolaCauzioneTotale(vest).totale;
                     const isDip = isVolontarioDipendente(v);
 
@@ -2556,17 +2585,42 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                             <span className="text-slate-500">—</span>
                           )}
                         </td>
+                        <td className="py-3 px-4">
+                          {totAggiuntiviPezzi > 0 ? (
+                            <div className="space-y-0.5">
+                              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold text-[11px]">
+                                +{totAggiuntiviPezzi} {totAggiuntiviPezzi === 1 ? 'capo' : 'capi'}
+                              </span>
+                              <div className="text-[10px] text-slate-400 truncate max-w-[180px]">
+                                {capiAggiuntivi.slice(-2).map((c) => c.nome).join(', ')}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-500">—</span>
+                          )}
+                        </td>
                         <td className="py-3 px-4 font-mono font-bold text-amber-400">
                           {cauzione > 0 ? `€ ${cauzione.toFixed(2)}` : '€ 0,00'}
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => apriFascicoloVolontarioDiretto(v, 'vestiario')}
-                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 font-bold text-xs cursor-pointer"
-                          >
-                            Dettagli Vestiario
-                          </button>
+                          <div className="inline-flex items-center gap-1.5 justify-end flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => apriConsegnaUlterioriCapi(v.id)}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold text-xs cursor-pointer flex items-center gap-1"
+                              title="Consegna ulteriori capi di vestiario o DPI da voci di sistema"
+                            >
+                              <PlusCircle className="w-3.5 h-3.5" />
+                              <span>Ulteriori Capi</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => apriFascicoloVolontarioDiretto(v, 'vestiario')}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 font-bold text-xs cursor-pointer"
+                            >
+                              Dettagli Vestiario
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -7198,6 +7252,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         onEliminaVolontario={onEliminaVolontario}
         onNotificaRadio={(msg, tipo) => onNotificaRadio?.(msg, tipo)}
         isAdmin={isEffettivoAdmin}
+        allowVestiarioAccess={canShowSubtab('vestiario')}
         timbrature={timbrature}
         operatoreCorrente={operatoreCorrente}
         magazzinoVestiario={magazzinoVestiario}
@@ -7206,6 +7261,25 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         onAggiornaMovimentiMagazzino={onAggiornaMovimentiMagazzino}
         contatti={contatti}
         corsiFormazione={corsiFormazione}
+      />
+
+      {/* MODALE DEDICATA CONSEGNA ULTERIORI CAPI VESTIARIO & DPI (ILLIMITATI) */}
+      <ModalConsegnaUlterioriCapiVestiario
+        isOpen={modalUlterioriCapiAperta}
+        onClose={() => {
+          setModalUlterioriCapiAperta(false);
+          setVolontarioUlterioriCapiId(null);
+        }}
+        volontari={volontari}
+        volontarioInizialeId={volontarioUlterioriCapiId}
+        magazzinoVestiario={magazzinoVestiario}
+        movimentiMagazzino={movimentiMagazzino}
+        onAggiornaVolontari={onAggiornaVolontari}
+        onAggiornaMagazzinoVestiario={onAggiornaMagazzinoVestiario}
+        onAggiornaMovimentiMagazzino={onAggiornaMovimentiMagazzino}
+        onNotificaRadio={(msg, tipo) => onNotificaRadio?.(msg, tipo)}
+        operatoreCorrente={operatoreCorrente}
+        isAdminOrPresidente={isEffettivoAdmin}
       />
     </div>
   );

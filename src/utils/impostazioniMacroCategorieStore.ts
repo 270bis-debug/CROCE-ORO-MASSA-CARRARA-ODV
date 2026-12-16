@@ -340,6 +340,35 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         predefinita: true,
         updatedAt: BASE_SEED_TS,
       },
+      {
+        id: 'sys-volontari-regola-vestiario-aggiuntivo-email',
+        macroId: 'volontari',
+        tipo: 'regola',
+        titolo: 'Inserimento Illimitato Ulteriori Capi Vestiario & DPI con Email e Allegato PDF alla Presidenza',
+        descrizione: 'Chi ha accesso alla sezione Vestiario & DPI della macro categoria Gestione Volontari può inserire ulteriori capi di vestiario e DPI consegnati a volontari e/o dipendenti infinite volte andando a scegliere tra le voci Vestiario & DPI già presenti a sistema. Ad ogni inserimento eseguito il sistema invia automaticamente una email di notifica a presidenza@croceoro.org con l\'azione eseguita ed in allegato la Scheda Vestiario & DPI aggiornata in formato PDF.',
+        valore: 'Inserimenti illimitati • Email + Allegato PDF -> presidenza@croceoro.org',
+        attiva: true,
+        chiaveSistema: 'volontari_vestiario_aggiuntivo_email',
+        canaliNotifica: ['email', 'in_app'],
+        destinatari: 'presidenza@croceoro.org',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-volontari-regola-forzatura-vestiario-email',
+        macroId: 'volontari',
+        tipo: 'regola',
+        titolo: 'Forzatura Importi / Esenzioni Cauzione Vestiario & DPI con Allegato PDF ai Destinatari Configurati',
+        descrizione:
+          'Ogni volta che viene effettuata una forzatura o esenzione manuale sugli importi di cauzione o rimborso del vestiario & DPI (in assegnazione o riconsegna), il sistema allega un verbale PDF con il dettaglio di cosa è stato forzato, su quale volontario/dipendente e chi ha eseguito la forzatura, inviando l\'email esclusivamente agli indirizzi email configurati in questa regola.',
+        valore: 'Verbale PDF Forzatura allegato • Invio solo ai destinatari della regola',
+        attiva: true,
+        chiaveSistema: 'volontari_forzatura_vestiario_email',
+        canaliNotifica: ['email', 'in_app'],
+        destinatari: 'presidenza@croceoro.org, tesoreria@croceoro.org',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
     ],
     mezzi: [
       {
@@ -1083,8 +1112,8 @@ function sanitizeVoce(raw: any, fallbackMacroId: MacroCategoriaId): VoceImpostaz
     valore: raw.valore !== undefined && String(raw.valore).trim() ? String(raw.valore).trim().slice(0, 260) : undefined,
     attiva: raw.attiva !== false,
     ...(canaliNotifica && canaliNotifica.length > 0 ? { canaliNotifica } : {}),
-    ...(raw.destinatari && String(raw.destinatari).trim()
-      ? { destinatari: String(raw.destinatari).trim().slice(0, 300) }
+    ...(raw.destinatari !== undefined
+      ? { destinatari: String(raw.destinatari ?? '').trim().slice(0, 500) }
       : {}),
     ...(raw.chiaveSistema ? { chiaveSistema: String(raw.chiaveSistema).slice(0, 80) } : {}),
     ...(raw.predefinita ? { predefinita: true } : {}),
@@ -1450,4 +1479,110 @@ export function getRegolaNotificaModificaMovimentiMagazzino(): RegolaNotificaMod
   } catch {}
   return defaults;
 }
+
+export interface RegolaVestiarioAggiuntivoConfig {
+  attiva: boolean;
+  inviaEmail: boolean;
+  inviaInApp: boolean;
+  destinatari: string[];
+}
+
+function parseEmailsFromRuleField(rawText?: string): string[] {
+  return Array.from(
+    new Set(
+      String(rawText || '')
+        .split(/[,;\n\r\s]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s))
+    )
+  );
+}
+
+/**
+ * Legge dalle impostazioni live della macrocategoria Gestione Volontari
+ * la regola per l'inserimento illimitato di ulteriori capi di vestiario & DPI
+ * con notifica email ed allegato PDF esclusivamente agli indirizzi scritti nella regola.
+ */
+export function getRegolaVestiarioAggiuntivoDaImpostazioni(): RegolaVestiarioAggiuntivoConfig {
+  const defaults: RegolaVestiarioAggiuntivoConfig = {
+    attiva: true,
+    inviaEmail: true,
+    inviaInApp: true,
+    destinatari: ['presidenza@croceoro.org'],
+  };
+  try {
+    const store = loadImpostazioniMacroCategorie();
+    const voci = store?.vociPerMacro?.volontari || [];
+    const voce = voci.find(
+      (v) =>
+        v.chiaveSistema === 'volontari_vestiario_aggiuntivo_email' ||
+        v.id === 'sys-volontari-regola-vestiario-aggiuntivo-email'
+    );
+    if (voce) {
+      defaults.attiva = voce.attiva !== false;
+      if (Array.isArray(voce.canaliNotifica) && voce.canaliNotifica.length > 0) {
+        defaults.inviaEmail = voce.canaliNotifica.includes('email');
+        defaults.inviaInApp = voce.canaliNotifica.includes('in_app') || voce.canaliNotifica.includes('push');
+      }
+      if (voce.destinatari !== undefined) {
+        const parsedDest = parseEmailsFromRuleField(voce.destinatari);
+        if (parsedDest.length > 0) {
+          defaults.destinatari = parsedDest;
+        } else {
+          const fallbackVal = parseEmailsFromRuleField(voce.valore);
+          defaults.destinatari = voce.destinatari.trim() === '' ? fallbackVal : [];
+        }
+      }
+    }
+  } catch {}
+  return defaults;
+}
+
+export interface RegolaForzaturaVestiarioConfig {
+  attiva: boolean;
+  inviaEmail: boolean;
+  inviaInApp: boolean;
+  destinatari: string[];
+}
+
+/**
+ * Legge dalle impostazioni live della macrocategoria Gestione Volontari
+ * la regola per la forzatura/esenzione cauzioni vestiario & DPI:
+ * invia l'email con allegato PDF ESCLUSIVAMENTE agli indirizzi email scritti nella regola.
+ */
+export function getRegolaForzaturaVestiarioDaImpostazioni(): RegolaForzaturaVestiarioConfig {
+  const defaults: RegolaForzaturaVestiarioConfig = {
+    attiva: true,
+    inviaEmail: true,
+    inviaInApp: true,
+    destinatari: ['presidenza@croceoro.org', 'tesoreria@croceoro.org'],
+  };
+  try {
+    const store = loadImpostazioniMacroCategorie();
+    const voci = store?.vociPerMacro?.volontari || [];
+    const voce = voci.find(
+      (v) =>
+        v.chiaveSistema === 'volontari_forzatura_vestiario_email' ||
+        v.id === 'sys-volontari-regola-forzatura-vestiario-email'
+    );
+    if (voce) {
+      defaults.attiva = voce.attiva !== false;
+      if (Array.isArray(voce.canaliNotifica) && voce.canaliNotifica.length > 0) {
+        defaults.inviaEmail = voce.canaliNotifica.includes('email');
+        defaults.inviaInApp = voce.canaliNotifica.includes('in_app') || voce.canaliNotifica.includes('push');
+      }
+      if (voce.destinatari !== undefined) {
+        const parsedDest = parseEmailsFromRuleField(voce.destinatari);
+        if (parsedDest.length > 0) {
+          defaults.destinatari = parsedDest;
+        } else {
+          const fallbackVal = parseEmailsFromRuleField(voce.valore);
+          defaults.destinatari = voce.destinatari.trim() === '' ? fallbackVal : [];
+        }
+      }
+    }
+  } catch {}
+  return defaults;
+}
+
 

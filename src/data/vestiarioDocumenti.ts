@@ -34,11 +34,18 @@ export function calcolaCauzioneTotale(vestiario?: DotazioneVestiario): {
 
   const cauzionePantaloni = cauzioneCapo(vestiario?.pantaloni, CAUZIONE_PANTALONI);
   const cauzioneGiubbetto = cauzioneCapo(vestiario?.giubbetto, CAUZIONE_GIUBBETTO);
+  const cauzioneAggiuntivi = (vestiario?.capiAggiuntivi || []).reduce((sum, c) => {
+    if (!c || c.esenteCauzione) return sum;
+    const val = typeof c.cauzioneApplicata === 'number' && !Number.isNaN(c.cauzioneApplicata) ? Math.max(0, c.cauzioneApplicata) : 0;
+    return sum + val;
+  }, 0);
+
   const altreCauzioni =
     (vestiario?.tshirt || []).reduce((sum, t) => sum + cauzioneCapo(t, 0), 0) +
     cauzioneCapo(vestiario?.felpa, 0) +
     cauzioneCapo(vestiario?.pile, 0) +
-    cauzioneCapo(vestiario?.giubbottoInvernale, 0);
+    cauzioneCapo(vestiario?.giubbottoInvernale, 0) +
+    cauzioneAggiuntivi;
 
   return {
     cauzionePantaloni,
@@ -69,6 +76,23 @@ export interface CapoVestiario {
   articoloMagazzinoId?: string;
 }
 
+export interface CapoAggiuntivoVestiario {
+  id: string;
+  voceSistemaId?: string;
+  articoloMagazzinoId?: string;
+  nome: string;
+  categoria?: string;
+  taglia?: string;
+  quantita: number;
+  dataConsegna: string; // YYYY-MM-DD
+  cauzioneApplicata?: number;
+  esenteCauzione?: boolean;
+  isUltimaConsegna?: boolean;
+  note?: string;
+  operatoreConsegna?: string;
+  dataOraInserimento?: string;
+}
+
 export interface DocumentoFirmatoArchiviato {
   fileBase64: string; // PDF o immagine in formato Data URL
   nomeFile: string;
@@ -95,6 +119,7 @@ export interface DotazioneVestiario {
   pantaloni: CapoVestiario;
   giubbetto: CapoVestiario;
   giubbottoInvernale: CapoVestiario;
+  capiAggiuntivi?: CapoAggiuntivoVestiario[]; // Inserimenti illimitati di ulteriori capi / DPI scelti dalle voci di sistema
   dataUltimoAggiornamento?: string;
   ibanRestituzioneCauzione?: string; // IBAN per bonifico rimborso cauzione DPI
   documentoFirmato?: DocumentoFirmatoArchiviato; // Upload della Scheda Vestiario & DPI stampata e firmata
@@ -125,7 +150,8 @@ export function creaDotazioneVuota(): DotazioneVestiario {
     pile: { consegnato: false },
     pantaloni: { consegnato: false },
     giubbetto: { consegnato: false },
-    giubbottoInvernale: { consegnato: false }
+    giubbottoInvernale: { consegnato: false },
+    capiAggiuntivi: []
   };
 }
 
@@ -218,8 +244,28 @@ export function applicaEvidenziazioneUltimaConsegna(
   copiaNuova.giubbetto = controllaCapo('giubbetto');
   copiaNuova.giubbottoInvernale = controllaCapo('giubbottoInvernale');
 
+  // Capi aggiuntivi (inserimenti illimitati)
+  const prevMap = new Map<string, CapoAggiuntivoVestiario>(
+    (precedente?.capiAggiuntivi || []).map((c) => [c.id, c])
+  );
+  copiaNuova.capiAggiuntivi = (copiaNuova.capiAggiuntivi || []).map((capo) => {
+    const oldCapo = prevMap.get(capo.id);
+    const appenaConsegnato =
+      !oldCapo ||
+      oldCapo.taglia !== capo.taglia ||
+      oldCapo.quantita !== capo.quantita ||
+      oldCapo.dataConsegna !== capo.dataConsegna;
+    return {
+      ...capo,
+      quantita: Math.max(1, Number(capo.quantita) || 1),
+      dataConsegna: capo.dataConsegna || oggiIso,
+      isUltimaConsegna: appenaConsegnato
+    };
+  });
+
   copiaNuova.ibanRestituzioneCauzione = nuova.ibanRestituzioneCauzione !== undefined ? nuova.ibanRestituzioneCauzione : precedente?.ibanRestituzioneCauzione;
   copiaNuova.documentoFirmato = nuova.documentoFirmato || precedente?.documentoFirmato;
+  copiaNuova.storicoRiconsegne = nuova.storicoRiconsegne || precedente?.storicoRiconsegne;
 
   return copiaNuova;
 }
