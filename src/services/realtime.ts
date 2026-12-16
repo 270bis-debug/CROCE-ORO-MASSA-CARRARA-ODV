@@ -1372,7 +1372,7 @@ class RealtimeService {
           tasks.push(
             this.withTimeout(
               this.flushShardToFirestore(sid),
-              15000,
+              35000,
               `Timeout salvataggio Firestore (${sid})`
             )
               .then(() => {
@@ -1404,8 +1404,8 @@ class RealtimeService {
         }
       };
 
-      // Esegue l'invio a batch paralleli da 4 shard per evitare attese lunghe o blocchi sequenziali su INVIO...
-      const CONCURRENCY = 4;
+      // Invia massimo 2 shard per batch per evitare saturazione coda Firestore/rete e falsi timeout su anagrafiche pesanti
+      const CONCURRENCY = 2;
       for (let i = 0; i < dirtyIds.length; i += CONCURRENCY) {
         const batch = dirtyIds.slice(i, i + CONCURRENCY);
         await Promise.all(batch.map((sid) => processShard(sid)));
@@ -5094,9 +5094,16 @@ class RealtimeService {
                 }
                 this.applyCloudShardPayload(shardId, mergedGeneric, false);
               }
-              this.flushShardToFirestore(shardId).catch((err) => {
-                this.lastError = err?.message || `Errore sync ${shardId}`;
-              });
+              if (!this.dirtyLocalShards[shardId] && !this.firestoreFlushInFlight[shardId]) {
+                this.firestoreFlushInFlight[shardId] = true;
+                this.flushShardToFirestore(shardId)
+                  .catch((err) => {
+                    this.lastError = err?.message || `Errore sync ${shardId}`;
+                  })
+                  .finally(() => {
+                    this.firestoreFlushInFlight[shardId] = false;
+                  });
+              }
             } else if (!fromLocalPendingWrite || isFirstSnapshot) {
               this.applyCloudShardPayload(shardId, payload, !isFirstSnapshot && !fromLocalPendingWrite);
             }
@@ -6711,8 +6718,15 @@ class RealtimeService {
     const hasFirestoreWriter = Boolean(this.firebaseSession.isAuthorized);
     const hasPinSyncWriter = Boolean(this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured');
 
+    const isReadOnlyPinVolunteerShard =
+      !hasFirestoreWriter &&
+      this.pinSyncActive &&
+      this.pinSyncAccessLevel === 'volunteer' &&
+      !this.VOLUNTEER_SAFE_PIN_SHARDS.has(shardId);
+
     // Registra lo shard come modificato localmente per proteggerlo da sovrascritture cloud finché il salvataggio non è confermato
-    if (PERSISTENT_DATA_SHARDS.has(shardId)) {
+    // (esclude gli shard solo-operatore quando il dispositivo è connesso come semplice volontario solo PIN)
+    if (PERSISTENT_DATA_SHARDS.has(shardId) && !isReadOnlyPinVolunteerShard) {
       if (hasFirestoreWriter || hasPinSyncWriter || this.isCloudAuthStillInitializing()) {
         this.markShardDirtyLocal(shardId, 'pending_sync', undefined, false);
       } else {
@@ -7260,7 +7274,11 @@ class RealtimeService {
 
   private flushShardToFirestoreWithRetry(shardId: SyncShardId, attempt = 0) {
     this.firestoreFlushInFlight[shardId] = true;
-    this.flushShardToFirestore(shardId)
+    this.withTimeout(
+      this.flushShardToFirestore(shardId),
+      35000,
+      `Timeout salvataggio Firestore (${shardId})`
+    )
       .then(() => {
         this.shardRetryCounts[shardId] = 0;
         this.markShardCloudSynced(shardId);

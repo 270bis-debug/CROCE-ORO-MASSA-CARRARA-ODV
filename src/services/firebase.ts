@@ -587,15 +587,159 @@ export function listenShardDoc(
   );
 }
 
+const FIRESTORE_SDK_WRITE_TIMEOUT_MS = 9000;
+const FIRESTORE_SDK_READ_TIMEOUT_MS = 8500;
+const FIRESTORE_REST_WRITE_TIMEOUT_MS = 22000;
+let preferRestShardWritesUntil = 0;
+
+function raceWithTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function isTransientFirestoreSdkFailure(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  if (
+    code === 'permission-denied' ||
+    code === 'resource-exhausted' ||
+    code === 'invalid-argument' ||
+    code === 'unauthenticated'
+  ) {
+    return false;
+  }
+  return (
+    code === 'unavailable' ||
+    code === 'aborted' ||
+    code === 'deadline-exceeded' ||
+    code === 'cancelled' ||
+    code === 'internal' ||
+    code === 'unknown' ||
+    msg.includes('timeout') ||
+    msg.includes('client is offline') ||
+    msg.includes('network') ||
+    msg.includes('failed to get document') ||
+    msg.includes('transport') ||
+    msg.includes('webchannel')
+  );
+}
+
+function encodeFirestoreRestValue(val: any): any {
+  if (val === null || val === undefined) {
+    return { nullValue: null };
+  }
+  if (typeof val === 'boolean') {
+    return { booleanValue: val };
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { integerValue: '0' };
+    if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+      return { integerValue: String(val) };
+    }
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') {
+    return { stringValue: val };
+  }
+  if (val instanceof Date) {
+    return { stringValue: val.toISOString() };
+  }
+  if (Array.isArray(val)) {
+    const values = val
+      .filter((item) => item !== undefined && typeof item !== 'function' && typeof item !== 'symbol')
+      .map((item) => encodeFirestoreRestValue(item));
+    return values.length > 0 ? { arrayValue: { values } } : { arrayValue: {} };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+      fields[k] = encodeFirestoreRestValue(v);
+    }
+    return Object.keys(fields).length > 0 ? { mapValue: { fields } } : { mapValue: {} };
+  }
+  return { stringValue: String(val) };
+}
+
+async function fetchWithAbortTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...init,
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function readShardDocViaRest(shardId: string): Promise<{ exists: boolean; data: any }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Utente non autenticato su Firebase Auth');
+  }
+  const idToken = await user.getIdToken();
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId
+  )}/documents/sync_shards/${encodeURIComponent(shardId)}`;
+
+  const res = await fetchWithAbortTimeout(
+    url,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}` },
+    },
+    FIRESTORE_SDK_READ_TIMEOUT_MS
+  );
+  if (res.status === 404) {
+    return { exists: false, data: null };
+  }
+  if (!res.ok) {
+    const errJson = await res.json().catch(() => null);
+    const errMsg = errJson?.error?.message || `HTTP ${res.status} lettura shard REST`;
+    throw new Error(errMsg);
+  }
+  const json = await res.json();
+  const decoded = decodeFirestoreRestValue({ mapValue: { fields: json?.fields || {} } });
+  return {
+    exists: Boolean(decoded && typeof decoded === 'object'),
+    data: decoded || null,
+  };
+}
+
 export async function readShardDocFromServer(shardId: string): Promise<{ exists: boolean; data: any }> {
   const path = `sync_shards/${shardId}`;
   try {
-    const snap = await getDocFromServer(doc(db, 'sync_shards', shardId));
+    if (Date.now() < preferRestShardWritesUntil) {
+      return await readShardDocViaRest(shardId);
+    }
+    const snap = await raceWithTimeout(
+      getDocFromServer(doc(db, 'sync_shards', shardId)),
+      FIRESTORE_SDK_READ_TIMEOUT_MS,
+      `Timeout lettura Firestore (${shardId})`
+    );
     return {
       exists: snap.exists(),
       data: snap.exists() ? snap.data() : null,
     };
   } catch (err) {
+    if (isTransientFirestoreSdkFailure(err)) {
+      preferRestShardWritesUntil = Date.now() + 5 * 60 * 1000;
+      try {
+        return await readShardDocViaRest(shardId);
+      } catch (restErr) {
+        handleFirestoreError(restErr, OperationType.GET, path);
+      }
+    }
     handleFirestoreError(err, OperationType.GET, path);
   }
 }
@@ -759,7 +903,177 @@ function fitPayloadWithinFirestoreLimit(shardId: string, payload: Record<string,
     copy = sanitizeForFirestore(stripHeavyMediaRecursive(copy, 512));
   }
 
+  // 6. Salvaguardia estrema per payload testuali molto grandi (>760KB JSON): tronca solo anteprime HTML/SVG ridondanti
+  if (getUtf8JsonByteLength(copy) > 760000) {
+    const trimOversizedPreviews = (node: any): any => {
+      if (node === null || node === undefined) return node;
+      if (typeof node === 'string') {
+        if (node.length > 12000 && /<(?:html|body|div|table|svg|!doctype)/i.test(node.slice(0, 256))) {
+          return node.slice(0, 2000);
+        }
+        return node;
+      }
+      if (Array.isArray(node)) return node.map(trimOversizedPreviews);
+      if (typeof node === 'object') {
+        const out: Record<string, any> = {};
+        for (const [k, v] of Object.entries(node)) {
+          if (v === undefined) continue;
+          if (/^(?:html|pdfHtml|testoHtml|anteprimaHtml|svg)$/i.test(k) && typeof v === 'string' && v.length > 4000) {
+            out[k] = v.slice(0, 2000);
+          } else {
+            out[k] = trimOversizedPreviews(v);
+          }
+        }
+        return out;
+      }
+      return node;
+    };
+    copy = sanitizeForFirestore(trimOversizedPreviews(copy));
+  }
+
   return copy;
+}
+
+async function writeShardDocViaRest(
+  shardId: string,
+  sanitizedPayload: Record<string, any>,
+  knownCurrentVersion: number,
+  alreadyExists: boolean,
+  user: User,
+  email: string
+): Promise<number> {
+  const idToken = await user.getIdToken();
+  const dbPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+  const docName = `${dbPath}/sync_shards/${shardId}`;
+  const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId
+  )}/documents/sync_shards/${encodeURIComponent(shardId)}`;
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents:commit`;
+
+  const encodedPayload = encodeFirestoreRestValue(sanitizedPayload);
+  const nextVersion = Math.max(1, knownCurrentVersion + 1);
+
+  const commitWrite = async (writeObj: Record<string, any>): Promise<Response> => {
+    return fetchWithAbortTimeout(
+      commitUrl,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ writes: [writeObj] }),
+      },
+      FIRESTORE_REST_WRITE_TIMEOUT_MS
+    );
+  };
+
+  const buildMaskWrite = (ver: number): Record<string, any> => ({
+    update: {
+      name: docName,
+      fields: {
+        payload: encodedPayload,
+        version: { integerValue: String(ver) },
+        updatedByUid: { stringValue: user.uid },
+        updatedByEmail: { stringValue: email },
+      },
+    },
+    updateMask: {
+      fieldPaths: ['payload', 'version', 'updatedByUid', 'updatedByEmail'],
+    },
+    updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+  });
+
+  if (alreadyExists) {
+    const firstResp = await commitWrite(buildMaskWrite(nextVersion));
+    if (firstResp.ok) {
+      return nextVersion;
+    }
+    const firstErrJson = await firstResp.json().catch(() => null);
+    const firstStatus = String(firstErrJson?.error?.status || '');
+    const firstMsg = String(firstErrJson?.error?.message || `HTTP ${firstResp.status}`);
+    if (firstStatus === 'RESOURCE_EXHAUSTED' || firstStatus === 'INVALID_ARGUMENT') {
+      throw new Error(`${firstStatus}: ${firstMsg}`);
+    }
+  }
+
+  // Verifica lo stato reale sul server e crea/ripara createdAt + shardId se necessario
+  const getResp = await fetchWithAbortTimeout(
+    docUrl,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}` },
+    },
+    8000
+  );
+
+  if (getResp.status === 404) {
+    const createResp = await commitWrite({
+      update: {
+        name: docName,
+        fields: {
+          shardId: { stringValue: shardId },
+          version: { integerValue: String(nextVersion) },
+          payload: encodedPayload,
+          updatedByUid: { stringValue: user.uid },
+          updatedByEmail: { stringValue: email },
+        },
+      },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    });
+    if (!createResp.ok) {
+      const errJson = await createResp.json().catch(() => null);
+      throw new Error(errJson?.error?.message || `HTTP ${createResp.status} scrittura REST shard ${shardId}`);
+    }
+    return nextVersion;
+  }
+
+  if (!getResp.ok) {
+    const errJson = await getResp.json().catch(() => null);
+    throw new Error(errJson?.error?.message || `HTTP ${getResp.status} lettura pre-scrittura REST ${shardId}`);
+  }
+
+  const existingDoc = await getResp.json();
+  const fields = existingDoc?.fields || {};
+  const existingVer = Number(fields.version?.integerValue ?? fields.version?.doubleValue ?? 1) || 1;
+  const bumpedVer = Math.max(nextVersion, existingVer + 1);
+  const existingCreatedAtTs = fields.createdAt?.timestampValue;
+  const hasValidMeta = fields.shardId?.stringValue === shardId && Boolean(existingCreatedAtTs);
+
+  const finalResp = hasValidMeta
+    ? await commitWrite(buildMaskWrite(bumpedVer))
+    : await commitWrite({
+        update: {
+          name: docName,
+          fields: {
+            shardId: { stringValue: shardId },
+            version: { integerValue: String(bumpedVer) },
+            payload: encodedPayload,
+            updatedByUid: { stringValue: user.uid },
+            updatedByEmail: { stringValue: email },
+            ...(existingCreatedAtTs ? { createdAt: { timestampValue: existingCreatedAtTs } } : {}),
+          },
+        },
+        updateTransforms: [
+          ...(!existingCreatedAtTs ? [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }] : []),
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+      });
+
+  if (!finalResp.ok) {
+    const errJson = await finalResp.json().catch(() => null);
+    const errStatus = String(errJson?.error?.status || '');
+    const errMsg = String(errJson?.error?.message || `HTTP ${finalResp.status}`);
+    throw new Error(errStatus ? `${errStatus}: ${errMsg}` : errMsg);
+  }
+  return bumpedVer;
 }
 
 export async function writeShardDoc(
@@ -779,7 +1093,15 @@ export async function writeShardDoc(
   const email = (rawEmail.length >= 3 ? rawEmail : 'operatore@croceoro.org').slice(0, 200);
   const nextVersion = Math.max(1, knownCurrentVersion + 1);
 
-  try {
+  if (Date.now() < preferRestShardWritesUntil) {
+    try {
+      return await writeShardDocViaRest(shardId, sanitizedPayload, knownCurrentVersion, alreadyExists, user, email);
+    } catch (restErr) {
+      handleFirestoreError(restErr, OperationType.WRITE, path);
+    }
+  }
+
+  const runSdkWrite = async (): Promise<number> => {
     if (!alreadyExists) {
       const snap = await getDoc(docRef);
       if (!snap.exists()) {
@@ -883,7 +1205,24 @@ export async function writeShardDoc(
       }
       throw firstErr;
     }
+  };
+
+  try {
+    return await raceWithTimeout(
+      runSdkWrite(),
+      FIRESTORE_SDK_WRITE_TIMEOUT_MS,
+      `Timeout SDK scrittura Firestore (${shardId})`
+    );
   } catch (err) {
+    if (isTransientFirestoreSdkFailure(err)) {
+      preferRestShardWritesUntil = Date.now() + 5 * 60 * 1000;
+      console.warn(`[Firebase] Fallback HTTPS REST per shard ${shardId}:`, (err as any)?.message || err);
+      try {
+        return await writeShardDocViaRest(shardId, sanitizedPayload, knownCurrentVersion, alreadyExists, user, email);
+      } catch (restErr) {
+        handleFirestoreError(restErr, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -2103,6 +2442,113 @@ export function resetPublicRosterSyncCache(): void {
   lastPublishedPublicRosterSig = '';
 }
 
+async function writePublicVolunteerRosterViaRest(
+  entries: any[],
+  cleanDeleted: string[],
+  currentUser: User
+): Promise<void> {
+  const idToken = await currentUser.getIdToken();
+  const dbPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+  const docName = `${dbPath}/public_roster/${PUBLIC_VOLUNTEER_ROSTER_DOC_ID}`;
+  const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId
+  )}/documents/public_roster/${encodeURIComponent(PUBLIC_VOLUNTEER_ROSTER_DOC_ID)}`;
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents:commit`;
+
+  const getResp = await fetchWithAbortTimeout(
+    docUrl,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}` },
+    },
+    8000
+  );
+
+  const encodedEntries = encodeFirestoreRestValue(entries);
+  const encodedDeleted = encodeFirestoreRestValue(cleanDeleted);
+
+  let writeBody: Record<string, any>;
+  if (getResp.status === 404) {
+    writeBody = {
+      update: {
+        name: docName,
+        fields: {
+          rosterId: { stringValue: PUBLIC_VOLUNTEER_ROSTER_DOC_ID },
+          version: { integerValue: '1' },
+          entries: encodedEntries,
+          deletedIds: encodedDeleted,
+          updatedByUid: { stringValue: currentUser.uid },
+        },
+      },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    };
+  } else if (getResp.ok) {
+    const existingDoc = await getResp.json();
+    const fields = existingDoc?.fields || {};
+    const prevVer = Number(fields.version?.integerValue ?? fields.version?.doubleValue ?? 1) || 1;
+    const existingCreatedAt = fields.createdAt?.timestampValue;
+    writeBody = existingCreatedAt
+      ? {
+          update: {
+            name: docName,
+            fields: {
+              version: { integerValue: String(prevVer + 1) },
+              entries: encodedEntries,
+              deletedIds: encodedDeleted,
+              updatedByUid: { stringValue: currentUser.uid },
+            },
+          },
+          updateMask: {
+            fieldPaths: ['version', 'entries', 'deletedIds', 'updatedByUid'],
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        }
+      : {
+          update: {
+            name: docName,
+            fields: {
+              rosterId: { stringValue: PUBLIC_VOLUNTEER_ROSTER_DOC_ID },
+              version: { integerValue: String(prevVer + 1) },
+              entries: encodedEntries,
+              deletedIds: encodedDeleted,
+              updatedByUid: { stringValue: currentUser.uid },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        };
+  } else {
+    const errJson = await getResp.json().catch(() => null);
+    throw new Error(errJson?.error?.message || `HTTP ${getResp.status} lettura public_roster REST`);
+  }
+
+  const commitResp = await fetchWithAbortTimeout(
+    commitUrl,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ writes: [writeBody] }),
+    },
+    FIRESTORE_REST_WRITE_TIMEOUT_MS
+  );
+  if (!commitResp.ok) {
+    const errJson = await commitResp.json().catch(() => null);
+    throw new Error(errJson?.error?.message || `HTTP ${commitResp.status} pubblicazione public_roster REST`);
+  }
+}
+
 export function syncPublicVolunteerRosterFirestore(
   volontari: any[],
   deletedIds?: string[]
@@ -2139,30 +2585,48 @@ export function syncPublicVolunteerRosterFirestore(
       const docRef = doc(db, 'public_roster', PUBLIC_VOLUNTEER_ROSTER_DOC_ID);
       const sanitizedEntries = sanitizeForFirestore(entries);
       try {
-        const snap = await getDoc(docRef);
-        if (!snap.exists()) {
-          await setDoc(docRef, {
-            rosterId: PUBLIC_VOLUNTEER_ROSTER_DOC_ID,
-            version: 1,
-            entries: sanitizedEntries,
-            deletedIds: cleanDeleted,
-            updatedByUid: currentUser.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        if (Date.now() < preferRestShardWritesUntil) {
+          await writePublicVolunteerRosterViaRest(sanitizedEntries, cleanDeleted, currentUser);
         } else {
-          const snapData = snap.data() as Partial<PublicVolunteerRosterDoc> | undefined;
-          const prevVer = typeof snapData?.version === 'number' && snapData.version >= 1 ? snapData.version : 1;
-          await updateDoc(docRef, {
-            version: prevVer + 1,
-            entries: sanitizedEntries,
-            deletedIds: cleanDeleted,
-            updatedByUid: currentUser.uid,
-            updatedAt: serverTimestamp(),
-          });
+          await raceWithTimeout(
+            (async () => {
+              const snap = await getDoc(docRef);
+              if (!snap.exists()) {
+                await setDoc(docRef, {
+                  rosterId: PUBLIC_VOLUNTEER_ROSTER_DOC_ID,
+                  version: 1,
+                  entries: sanitizedEntries,
+                  deletedIds: cleanDeleted,
+                  updatedByUid: currentUser.uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                const snapData = snap.data() as Partial<PublicVolunteerRosterDoc> | undefined;
+                const prevVer = typeof snapData?.version === 'number' && snapData.version >= 1 ? snapData.version : 1;
+                await updateDoc(docRef, {
+                  version: prevVer + 1,
+                  entries: sanitizedEntries,
+                  deletedIds: cleanDeleted,
+                  updatedByUid: currentUser.uid,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            })(),
+            FIRESTORE_SDK_WRITE_TIMEOUT_MS,
+            'Timeout SDK public_roster'
+          );
         }
         lastPublishedPublicRosterSig = sig;
       } catch (err) {
+        if (isTransientFirestoreSdkFailure(err)) {
+          preferRestShardWritesUntil = Date.now() + 5 * 60 * 1000;
+          try {
+            await writePublicVolunteerRosterViaRest(sanitizedEntries, cleanDeleted, currentUser);
+            lastPublishedPublicRosterSig = sig;
+            return;
+          } catch {}
+        }
         try {
           handleFirestoreError(err, OperationType.WRITE, `public_roster/${PUBLIC_VOLUNTEER_ROSTER_DOC_ID}`);
         } catch {
@@ -2207,31 +2671,51 @@ export async function publishPublicVolunteerRosterNow(
   const sanitizedEntries = sanitizeForFirestore(entries);
 
   try {
-    const snap = await getDoc(docRef);
-    if (!snap.exists()) {
-      await setDoc(docRef, {
-        rosterId: PUBLIC_VOLUNTEER_ROSTER_DOC_ID,
-        version: 1,
-        entries: sanitizedEntries,
-        deletedIds: cleanDeleted,
-        updatedByUid: currentUser.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    if (Date.now() < preferRestShardWritesUntil) {
+      await writePublicVolunteerRosterViaRest(sanitizedEntries, cleanDeleted, currentUser);
     } else {
-      const snapData = snap.data() as Partial<PublicVolunteerRosterDoc> | undefined;
-      const prevVer = typeof snapData?.version === 'number' && snapData.version >= 1 ? snapData.version : 1;
-      await updateDoc(docRef, {
-        version: prevVer + 1,
-        entries: sanitizedEntries,
-        deletedIds: cleanDeleted,
-        updatedByUid: currentUser.uid,
-        updatedAt: serverTimestamp(),
-      });
+      await raceWithTimeout(
+        (async () => {
+          const snap = await getDoc(docRef);
+          if (!snap.exists()) {
+            await setDoc(docRef, {
+              rosterId: PUBLIC_VOLUNTEER_ROSTER_DOC_ID,
+              version: 1,
+              entries: sanitizedEntries,
+              deletedIds: cleanDeleted,
+              updatedByUid: currentUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const snapData = snap.data() as Partial<PublicVolunteerRosterDoc> | undefined;
+            const prevVer = typeof snapData?.version === 'number' && snapData.version >= 1 ? snapData.version : 1;
+            await updateDoc(docRef, {
+              version: prevVer + 1,
+              entries: sanitizedEntries,
+              deletedIds: cleanDeleted,
+              updatedByUid: currentUser.uid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        })(),
+        FIRESTORE_SDK_WRITE_TIMEOUT_MS,
+        'Timeout SDK pubblicazione public_roster'
+      );
     }
     lastPublishedPublicRosterSig = JSON.stringify({ entries, cleanDeleted });
     return { ok: true, count: entries.length };
   } catch (err: any) {
+    if (isTransientFirestoreSdkFailure(err)) {
+      preferRestShardWritesUntil = Date.now() + 5 * 60 * 1000;
+      try {
+        await writePublicVolunteerRosterViaRest(sanitizedEntries, cleanDeleted, currentUser);
+        lastPublishedPublicRosterSig = JSON.stringify({ entries, cleanDeleted });
+        return { ok: true, count: entries.length };
+      } catch (restErr: any) {
+        return { ok: false, count: 0, error: restErr?.message || 'Errore REST public_roster' };
+      }
+    }
     const msg = err instanceof Error ? err.message : String(err);
     try {
       handleFirestoreError(err, OperationType.WRITE, `public_roster/${PUBLIC_VOLUNTEER_ROSTER_DOC_ID}`);
