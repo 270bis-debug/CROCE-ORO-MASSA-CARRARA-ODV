@@ -1315,6 +1315,16 @@ class RealtimeService {
     }
   }
 
+  private hasLocalOperatorSession(): boolean {
+    if (this.firebaseSession.isAuthorized || this.pinSyncAccessLevel === 'operator') return true;
+    if (typeof localStorage === 'undefined') return false;
+    try {
+      if (localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE')) return true;
+      if (localStorage.getItem('CROCE_ORO_PROFILO_SCELTO') === 'admin') return true;
+    } catch {}
+    return false;
+  }
+
   private loadDirtyLocalShardsFromStorage() {
     if (typeof window === 'undefined') return;
     try {
@@ -1324,10 +1334,12 @@ class RealtimeService {
       if (!parsed || typeof parsed !== 'object') return;
       const maxAgeMs = 7 * 24 * 3600 * 1000;
       const now = Date.now();
+      const isOperatorLocal = this.hasLocalOperatorSession();
       const restored: Partial<Record<SyncShardId, DirtyLocalShardRecord>> = {};
       for (const sid of ALL_SHARD_IDS) {
         const rec = (parsed as any)[sid];
         if (!rec || typeof rec !== 'object') continue;
+        if (sid === 'volontari' && !isOperatorLocal) continue;
         const ts = Number(rec.updatedAt || 0);
         if (!ts || now - ts > maxAgeMs) continue;
         const savedReason = (rec.reason || 'pending_sync') as DirtyShardReason;
@@ -7144,8 +7156,8 @@ class RealtimeService {
 
     const isReadOnlyPinVolunteerShard =
       !hasFirestoreWriter &&
-      this.pinSyncActive &&
-      this.pinSyncAccessLevel === 'volunteer' &&
+      ((this.pinSyncActive && this.pinSyncAccessLevel === 'volunteer') ||
+        (shardId === 'volontari' && !this.hasLocalOperatorSession())) &&
       !this.VOLUNTEER_SAFE_PIN_SHARDS.has(shardId);
 
     // Registra lo shard come modificato localmente per proteggerlo da sovrascritture cloud finché il salvataggio non è confermato
@@ -7160,6 +7172,10 @@ class RealtimeService {
             : 'Cloud Sync non collegato: modifica protetta in locale e non ancora inviata al server.';
         this.markShardDirtyLocal(shardId, 'no_cloud_session', msg, true);
       }
+    }
+
+    if (isReadOnlyPinVolunteerShard) {
+      return;
     }
 
     // Sincronizza istantaneamente sul backend Cloud Postgres PIN Sync (anche in dual-write per operatori Google!)
@@ -7181,6 +7197,9 @@ class RealtimeService {
         ) {
           this.schedulePinSyncShardWrite(shardId);
         } else if (!res.active && !hasFirestoreWriter && PERSISTENT_DATA_SHARDS.has(shardId)) {
+          if (res.accessLevel === 'volunteer' && !this.VOLUNTEER_SAFE_PIN_SHARDS.has(shardId)) {
+            return;
+          }
           this.markShardDirtyLocal(
             shardId,
             'no_cloud_session',
@@ -7291,8 +7310,10 @@ class RealtimeService {
         const rawCentrale = localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE');
         if (rawCentrale) {
           const parsed = JSON.parse(rawCentrale);
+          const id = String(parsed?.id || '').trim();
+          const isRootAdmin = id === 'vol-admin' || id === 'admin-centrale-root' || (!id && Boolean(parsed?.isAdmin));
           const cleanPin = typeof parsed?.pin === 'string' ? parsed.pin.trim() : '';
-          if (parsed?.isAdmin && cleanPin.length >= 4 && cleanPin.length <= 16) {
+          if (isRootAdmin && cleanPin.length >= 4 && cleanPin.length <= 16) {
             const adminHash = sha256Hex(`pin:vol-admin:${cleanPin}`);
             if (adminHash) {
               headers['X-Croce-Oro-Admin-Pin-Hash'] = adminHash;
@@ -7310,7 +7331,7 @@ class RealtimeService {
         return authFetch(url, { ...init, headers, cache: 'no-store' });
       }
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
+      const timer = setTimeout(() => ctrl.abort(), 22000);
       try {
         return await authFetch(url, { ...init, headers, signal: ctrl.signal, cache: 'no-store' });
       } finally {
@@ -7381,6 +7402,13 @@ class RealtimeService {
           this.pinSyncActive = true;
           this.startPinSyncPolling();
           this.recomputeConnectionStatus();
+          if (!this.firebaseSession.isAuthorized && this.pinSyncAccessLevel === 'volunteer') {
+            for (const sid of Object.keys(this.dirtyLocalShards) as SyncShardId[]) {
+              if (!this.VOLUNTEER_SAFE_PIN_SHARDS.has(sid)) {
+                this.markShardCloudSynced(sid);
+              }
+            }
+          }
           // Se ci sono modifiche locali in sospeso prima di attivare PIN Sync, caricale subito su Postgres prima del pull
           if (Object.keys(this.dirtyLocalShards).length > 0) {
             void this.retryDirtyLocalShards();
@@ -9941,13 +9969,29 @@ class RealtimeService {
       case 'UPDATE_SHIFT': {
         const nowTs = Number(data?.updatedAt) || Date.now();
         const volId = data?.volontarioId ? String(data.volontarioId).trim() : '';
+        const prevEntry = volId ? this.cloudState.loggedSessions?.[volId] : undefined;
+        const isLogged = Boolean(data?.attivo);
+        const loginAt = isLogged
+          ? (typeof data?.loginAt === 'number' && data.loginAt > 0 ? data.loginAt : prevEntry?.loginAt || nowTs)
+          : prevEntry?.loginAt;
+        const logoutAt = !isLogged
+          ? (typeof data?.logoutAt === 'number' && data.logoutAt > 0 ? data.logoutAt : nowTs)
+          : prevEntry?.logoutAt;
+        const logoutReason = !isLogged
+          ? String(data?.logoutReason || prevEntry?.logoutReason || 'Uscita manuale dall\'app').trim()
+          : prevEntry?.logoutReason;
+        const appVersion = String(data?.appVersion || prevEntry?.appVersion || '').trim() || undefined;
         const patchSess = volId
           ? {
               [volId]: {
-                loggato: Boolean(data?.attivo),
+                loggato: isLogged,
                 updatedAt: nowTs,
+                ...(loginAt ? { loginAt } : {}),
+                ...(logoutAt ? { logoutAt } : {}),
+                ...(logoutReason ? { logoutReason } : {}),
+                ...(appVersion ? { appVersion } : {}),
                 volontarioNome: data?.volontarioNome || undefined,
-                mezzoScelto: data?.attivo ? (data?.mezzoScelto || '') : '',
+                mezzoScelto: isLogged ? (data?.mezzoScelto || '') : '',
                 orarioInizio: data?.orarioInizio || undefined,
               },
             }
@@ -9955,9 +9999,22 @@ class RealtimeService {
         const nextLoggedSessions = mergeLoggedSessionsSafe(this.cloudState.loggedSessions, patchSess);
         if (volId && Array.isArray(this.cloudState.volontari) && this.cloudState.volontari.length > 0) {
           const nextVols = this.cloudState.volontari.map((v: any) =>
-            v?.id === volId ? { ...v, loggato: Boolean(data?.attivo), loggatoUpdatedAt: nowTs } : v
+            v?.id === volId
+              ? {
+                  ...v,
+                  loggato: isLogged,
+                  loggatoUpdatedAt: nowTs,
+                  ...(loginAt ? { ultimoLoginAt: loginAt } : {}),
+                  ...(logoutAt ? { ultimoLogoutAt: logoutAt } : {}),
+                  ...(logoutReason ? { ultimoLogoutMotivo: logoutReason } : {}),
+                  ...(appVersion ? { appVersion } : {}),
+                }
+              : v
           );
-          this.scheduleShardWrite('volontari', { volontari: nextVols });
+          this.cloudState.volontari = nextVols;
+          if (this.firebaseSession.isAuthorized || (this.pinSyncActive && this.pinSyncAccessLevel === 'operator')) {
+            this.scheduleShardWrite('volontari', { volontari: nextVols });
+          }
         }
         this.scheduleShardWrite('mission', {
           activeShift: data,
@@ -9967,16 +10024,20 @@ class RealtimeService {
           if (!this.firebaseSession.isAuthorized) {
             this.pushVolunteerPresenceToCloud({
               volunteerId: volId,
-              loggato: Boolean(data?.attivo),
+              loggato: isLogged,
               lastHeartbeatMs: nowTs,
               volontarioNome: data?.volontarioNome || '',
-              mezzoScelto: data?.attivo ? (data?.mezzoScelto || '') : '',
+              mezzoScelto: isLogged ? (data?.mezzoScelto || '') : '',
               orarioInizio: data?.orarioInizio || '',
               qualificaTurno: data?.qualificaTurno || '',
+              loginAtMs: loginAt,
+              logoutAtMs: logoutAt,
+              logoutReason,
+              appVersion,
               force: true,
             });
-          } else if (!data?.attivo) {
-            aggiornaPresenzaVolontarioDaOperatoreFirestore(volId, false, nowTs).catch(() => {});
+          } else if (!isLogged) {
+            aggiornaPresenzaVolontarioDaOperatoreFirestore(volId, false, nowTs, logoutReason).catch(() => {});
           }
         }
         break;
@@ -9986,10 +10047,25 @@ class RealtimeService {
         const volId = data?.volontarioId ? String(data.volontarioId).trim() : '';
         if (volId) {
           const isLogged = data?.loggato !== false;
+          const prevEntry = this.cloudState.loggedSessions?.[volId];
+          const loginAt = isLogged
+            ? (typeof data?.loginAt === 'number' && data.loginAt > 0 ? data.loginAt : prevEntry?.loginAt || nowTs)
+            : prevEntry?.loginAt;
+          const logoutAt = !isLogged
+            ? (typeof data?.logoutAt === 'number' && data.logoutAt > 0 ? data.logoutAt : nowTs)
+            : prevEntry?.logoutAt;
+          const logoutReason = !isLogged
+            ? String(data?.logoutReason || prevEntry?.logoutReason || 'Uscita manuale dall\'app').trim()
+            : prevEntry?.logoutReason;
+          const appVersion = String(data?.appVersion || prevEntry?.appVersion || '').trim() || undefined;
           const nextLoggedSessions = mergeLoggedSessionsSafe(this.cloudState.loggedSessions, {
             [volId]: {
               loggato: isLogged,
               updatedAt: nowTs,
+              ...(loginAt ? { loginAt } : {}),
+              ...(logoutAt ? { logoutAt } : {}),
+              ...(logoutReason ? { logoutReason } : {}),
+              ...(appVersion ? { appVersion } : {}),
               volontarioNome: data?.volontarioNome || undefined,
               mezzoScelto: isLogged ? (data?.mezzoScelto || '') : '',
               orarioInizio: data?.orarioInizio || undefined,
@@ -9998,9 +10074,22 @@ class RealtimeService {
           this.scheduleShardWrite('mission', { loggedSessions: nextLoggedSessions });
           if (Array.isArray(this.cloudState.volontari) && this.cloudState.volontari.length > 0) {
             const nextVols = this.cloudState.volontari.map((v: any) =>
-              v?.id === volId ? { ...v, loggato: isLogged, loggatoUpdatedAt: nowTs } : v
+              v?.id === volId
+                ? {
+                    ...v,
+                    loggato: isLogged,
+                    loggatoUpdatedAt: nowTs,
+                    ...(loginAt ? { ultimoLoginAt: loginAt } : {}),
+                    ...(logoutAt ? { ultimoLogoutAt: logoutAt } : {}),
+                    ...(logoutReason ? { ultimoLogoutMotivo: logoutReason } : {}),
+                    ...(appVersion ? { appVersion } : {}),
+                  }
+                : v
             );
-            this.scheduleShardWrite('volontari', { volontari: nextVols });
+            this.cloudState.volontari = nextVols;
+            if (this.firebaseSession.isAuthorized || (this.pinSyncActive && this.pinSyncAccessLevel === 'operator')) {
+              this.scheduleShardWrite('volontari', { volontari: nextVols });
+            }
           }
           if (volId !== 'vol-admin' && volId !== 'admin-centrale-root') {
             if (!this.firebaseSession.isAuthorized) {
@@ -10012,10 +10101,14 @@ class RealtimeService {
                 mezzoScelto: isLogged ? (data?.mezzoScelto || '') : '',
                 orarioInizio: data?.orarioInizio || '',
                 qualificaTurno: data?.qualificaTurno || '',
+                loginAtMs: loginAt,
+                logoutAtMs: logoutAt,
+                logoutReason,
+                appVersion,
                 force: !isLogged,
               });
             } else if (!isLogged) {
-              aggiornaPresenzaVolontarioDaOperatoreFirestore(volId, false, nowTs).catch(() => {});
+              aggiornaPresenzaVolontarioDaOperatoreFirestore(volId, false, nowTs, logoutReason).catch(() => {});
             }
           }
         }
@@ -11254,6 +11347,10 @@ class RealtimeService {
     mezzoScelto?: string;
     orarioInizio?: string;
     qualificaTurno?: string;
+    loginAtMs?: number;
+    logoutAtMs?: number;
+    logoutReason?: string;
+    appVersion?: string;
     force?: boolean;
   }) {
     const volId = String(input.volunteerId || '').trim();
@@ -11282,6 +11379,10 @@ class RealtimeService {
       mezzoScelto: input.mezzoScelto,
       orarioInizio: input.orarioInizio,
       qualificaTurno: input.qualificaTurno,
+      loginAtMs: input.loginAtMs,
+      logoutAtMs: input.logoutAtMs,
+      logoutReason: input.logoutReason,
+      appVersion: input.appVersion,
     }).catch(() => {});
   }
 
@@ -11398,21 +11499,51 @@ class RealtimeService {
       if (recTs > latestKnownTs) {
         const isLogged = Boolean(rec.loggato);
         const nomeFull = rec.volontarioNome || `${vol.nome || ''} ${vol.cognome || ''}`.trim();
+        const recLoginAt =
+          typeof rec.loginAtMs === 'number' && Number.isFinite(rec.loginAtMs) && rec.loginAtMs > 0
+            ? rec.loginAtMs
+            : existingSess?.loginAt || vol.ultimoLoginAt || (isLogged ? recTs : undefined);
+        const recLogoutAt =
+          typeof rec.logoutAtMs === 'number' && Number.isFinite(rec.logoutAtMs) && rec.logoutAtMs > 0
+            ? rec.logoutAtMs
+            : !isLogged
+            ? recTs
+            : existingSess?.logoutAt || vol.ultimoLogoutAt;
+        const recLogoutReason =
+          (typeof rec.logoutReason === 'string' && rec.logoutReason.trim() ? rec.logoutReason.trim() : '') ||
+          (!isLogged ? existingSess?.logoutReason || vol.ultimoLogoutMotivo || 'Uscita manuale dall\'app' : existingSess?.logoutReason || vol.ultimoLogoutMotivo);
+        const recAppVersion =
+          (typeof rec.appVersion === 'string' && rec.appVersion.trim() ? rec.appVersion.trim() : '') ||
+          existingSess?.appVersion ||
+          vol.appVersion;
+
         sessionPatches[volId] = {
           loggato: isLogged,
           updatedAt: recTs,
+          ...(recLoginAt ? { loginAt: recLoginAt } : {}),
+          ...(recLogoutAt ? { logoutAt: recLogoutAt } : {}),
+          ...(recLogoutReason ? { logoutReason: recLogoutReason } : {}),
+          ...(recAppVersion ? { appVersion: recAppVersion } : {}),
           volontarioNome: nomeFull || undefined,
           mezzoScelto: isLogged ? (rec.mezzoScelto || existingSess?.mezzoScelto || '') : '',
           orarioInizio: rec.orarioInizio || existingSess?.orarioInizio || undefined,
         };
         sessionsChanged = true;
 
-        if (Boolean(vol.loggato) !== isLogged || existingVolTs < recTs) {
+        if (
+          Boolean(vol.loggato) !== isLogged ||
+          existingVolTs < recTs ||
+          (recAppVersion && vol.appVersion !== recAppVersion)
+        ) {
           nextVols[idx] = {
             ...nextVols[idx],
             loggato: isLogged,
             loggatoUpdatedAt: recTs,
-            ...(isLogged ? { ultimoAccesso: formatTimeItaly(new Date(recTs)) } : {}),
+            ...(isLogged ? { ultimoAccesso: formatTimeItaly(new Date(recLoginAt || recTs)) } : {}),
+            ...(recLoginAt ? { ultimoLoginAt: recLoginAt } : {}),
+            ...(recLogoutAt ? { ultimoLogoutAt: recLogoutAt } : {}),
+            ...(recLogoutReason ? { ultimoLogoutMotivo: recLogoutReason } : {}),
+            ...(recAppVersion ? { appVersion: recAppVersion } : {}),
             ...(isLogged && rec.mezzoScelto ? { mezzoAttivo: rec.mezzoScelto } : {}),
           };
           volsChanged = true;
@@ -12327,6 +12458,10 @@ class RealtimeService {
     orarioInizio?: string;
     loggato?: boolean;
     updatedAt?: number;
+    loginAt?: number;
+    logoutAt?: number;
+    logoutReason?: string;
+    appVersion?: string;
   }) {
     if (!payload?.volontarioId) return false;
     return this.send('SESSION_HEARTBEAT', {

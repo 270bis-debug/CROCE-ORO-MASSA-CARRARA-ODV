@@ -280,8 +280,8 @@ function getSmtpConfig(): {
     new Set(
       [
         (process.env.SMTP_USER || '').trim(),
-        'croceoro.org10175',
         DEFAULT_FROM_ADDR,
+        'croceoro.org10175',
         'croceoro.org',
       ].filter(Boolean)
     )
@@ -353,6 +353,56 @@ async function sendMailWithFallback(
     }
   }
   return { ok: false, error: lastErr?.message || 'Errore invio SMTP' };
+}
+
+async function createVerifiedBulkSmtpTransporter(): Promise<{
+  transporter: ReturnType<typeof nodemailer.createTransport> | null;
+  from: string;
+  error?: string;
+}> {
+  const cfg = getSmtpConfig();
+  if (cfg.error) {
+    return { transporter: null, from: cfg.from, error: cfg.error };
+  }
+
+  const candidatePorts =
+    (process.env.SMTP_PORT || '').trim()
+      ? [cfg.port]
+      : Array.from(new Set([cfg.port, 465]));
+
+  let lastErr: any = null;
+  for (const port of candidatePorts) {
+    for (const candidateUser of cfg.candidateUsers) {
+      const t = nodemailer.createTransport({
+        host: cfg.host,
+        port,
+        secure: port === 465,
+        pool: true,
+        maxConnections: 1,
+        maxMessages: 100,
+        auth: { user: candidateUser, pass: cfg.pass },
+        tls: { rejectUnauthorized: false },
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 15_000,
+      });
+      try {
+        await t.verify();
+        return { transporter: t, from: cfg.from };
+      } catch (err: any) {
+        lastErr = err;
+        try {
+          t.close();
+        } catch {}
+      }
+    }
+  }
+
+  return {
+    transporter: null,
+    from: cfg.from,
+    error: lastErr?.message || 'Errore verifica connessione SMTP',
+  };
 }
 
 function wrapBrandedEmail(
@@ -2230,106 +2280,134 @@ export async function handleServerlessEmailRoute(
       const emailsSaltate: Array<{ id: string; nome: string; email: string; motivo: string; pinEmergenza: boolean }> = [];
       const erroriSmtp: Array<{ id: string; nome: string; email: string; errore: string }> = [];
 
-      for (const vol of targetsSenzaFirma) {
-        const nomeCompleto = `${vol.nome || ''} ${vol.cognome || ''}`.trim() || 'Volontario';
-        const emailDest = String(vol.emailNotifiche || vol.email || '').trim();
-        const hasPin0000 = String(vol.pin || '').trim() === '0000';
+      const smtpSession = await createVerifiedBulkSmtpTransporter();
 
-        if (!isEmailReale(emailDest)) {
-          emailsSaltate.push({
-            id: String(vol.id || ''),
-            nome: nomeCompleto,
-            email: emailDest || '(nessuna email)',
-            motivo: !emailDest ? 'Indirizzo email assente' : 'Indirizzo email segnaposto/non valido',
-            pinEmergenza: hasPin0000,
-          });
-          continue;
-        }
+      try {
+        for (const vol of targetsSenzaFirma) {
+          const nomeCompleto = `${vol.nome || ''} ${vol.cognome || ''}`.trim() || 'Volontario';
+          const emailDest = String(vol.emailNotifiche || vol.email || '').trim();
+          const hasPin0000 = String(vol.pin || '').trim() === '0000';
 
-        const oggetto = hasPin0000
-          ? `[Croce Oro Massa Carrara] AZIONE OBBLIGATORIA: Caricamento Firma sull'App e Cambio PIN 0000`
-          : `[Croce Oro Massa Carrara] AZIONE OBBLIGATORIA: Caricamento Firma Digitale sull'App`;
+          if (!isEmailReale(emailDest)) {
+            emailsSaltate.push({
+              id: String(vol.id || ''),
+              nome: nomeCompleto,
+              email: emailDest || '(nessuna email)',
+              motivo: !emailDest ? 'Indirizzo email assente' : 'Indirizzo email segnaposto/non valido',
+              pinEmergenza: hasPin0000,
+            });
+            continue;
+          }
 
-        const testoEmail =
-          `Gentile ${nomeCompleto},\n\n` +
-          `ti informiamo che sul tuo profilo operativo dell'App Croce Oro Massa Carrara OdV non risulta ancora caricata la tua FIRMA DIGITALE.\n\n` +
-          `COSA DEVI FARE SUBITO:\n` +
-          `1) Se NON hai ancora effettuato l'accesso all'App: apri l'App ed effettua il LOGIN con il tuo account.\n` +
-          `2) Se HAI GIÀ effettuato l'accesso sull'App: esci e rientra effettuando subito LOGOUT e poi nuovamente LOGIN.\n\n` +
-          `Appena effettuerai il login, il sistema ti guiderà obbligatoriamente a:\n` +
-          `- Caricare o disegnare la tua firma digitale autografa sull'App (obbligatoria per accedere e per tutti i fogli di viaggio / verbali).\n` +
-          (hasPin0000
-            ? `- Sostituire obbligatoriamente il tuo attuale PIN di emergenza (0000) con un nuovo PIN personale a 4 cifre.\n\n`
-            : `- Inoltre, per chi utilizza ancora il PIN di emergenza 0000, al login sarà richiesto obbligatoriamente di cambiarlo con un nuovo PIN personale a 4 cifre.\n\n`) +
-          `Grazie per la collaborazione.\n` +
-          `Croce Oro Massa Carrara OdV - Centrale Operativa & Sistemi Automatizzati`;
+          if (!smtpSession.transporter) {
+            erroriSmtp.push({
+              id: String(vol.id || ''),
+              nome: nomeCompleto,
+              email: emailDest,
+              errore: smtpSession.error || 'Servizio SMTP non connesso',
+            });
+            continue;
+          }
 
-        const boxPinHtml = hasPin0000
-          ? `
-            <div style="background-color: #fef2f2; border: 2px solid #dc2626; border-radius: 10px; padding: 16px; margin: 18px 0;">
-              <p style="margin: 0 0 6px 0; font-size: 13px; font-weight: 900; color: #991b1b; text-transform: uppercase;">
-                🔐 Obbligo Cambio PIN di Emergenza (0000)
-              </p>
-              <p style="margin: 0; font-size: 13px; color: #7f1d1d; line-height: 1.55;">
-                Sul tuo profilo risulta ancora attivo il <strong>PIN di emergenza 0000</strong>. Al momento del login ti verrà richiesto obbligatoriamente di impostare un <strong>nuovo PIN personale a 4 cifre</strong> diverso da 0000.
-              </p>
-            </div>`
-          : `
-            <div style="background-color: #f8fafc; border-left: 4px solid #64748b; border-radius: 6px; padding: 12px 14px; margin: 18px 0; font-size: 12px; color: #475569;">
-              🔐 <strong>Nota sicurezza PIN:</strong> per chi ha ancora il PIN di emergenza <strong>0000</strong>, al login sarà obbligatorio sostituirlo subito con un nuovo PIN personale a 4 cifre.
-            </div>`;
+          const oggetto = hasPin0000
+            ? `[Croce Oro Massa Carrara] AZIONE OBBLIGATORIA: Caricamento Firma sull'App e Cambio PIN 0000`
+            : `[Croce Oro Massa Carrara] AZIONE OBBLIGATORIA: Caricamento Firma Digitale sull'App`;
 
-        const sollecitoBodyHtml = `
-          <h2 style="margin-top: 0; font-size: 17px; color: #1d1a60; font-weight: 800;">
-            ✍️ Caricamento Firma Digitale Obbligatorio sull&apos;App
-          </h2>
-          <p style="font-size: 14px; color: #334155;">Gentile <strong>${escapeHtml(nomeCompleto)}</strong>,</p>
-          <p style="font-size: 14px; color: #334155;">
-            ad oggi sul tuo profilo nell&apos;App della <strong>Croce Oro Massa Carrara OdV</strong> non risulta ancora caricata la tua <strong>firma digitale</strong>.
-          </p>
-          <div style="background-color: #fffbeb; border: 2px solid #f59e0b; border-radius: 10px; padding: 16px; margin: 18px 0;">
-            <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 900; color: #92400e; text-transform: uppercase;">
-              📲 Procedura richiesta subito
+          const testoEmail =
+            `Gentile ${nomeCompleto},\n\n` +
+            `ti informiamo che sul tuo profilo operativo dell'App Croce Oro Massa Carrara OdV non risulta ancora caricata la tua FIRMA DIGITALE.\n\n` +
+            `COSA DEVI FARE SUBITO:\n` +
+            `1) Se NON hai ancora effettuato l'accesso all'App: apri l'App ed effettua il LOGIN con il tuo account.\n` +
+            `2) Se HAI GIÀ effettuato l'accesso sull'App: esci e rientra effettuando subito LOGOUT e poi nuovamente LOGIN.\n\n` +
+            `Appena effettuerai il login, il sistema ti guiderà obbligatoriamente a:\n` +
+            `- Caricare o disegnare la tua firma digitale autografa sull'App (obbligatoria per accedere e per tutti i fogli di viaggio / verbali).\n` +
+            (hasPin0000
+              ? `- Sostituire obbligatoriamente il tuo attuale PIN di emergenza (0000) con un nuovo PIN personale a 4 cifre.\n\n`
+              : `- Inoltre, per chi utilizza ancora il PIN di emergenza 0000, al login sarà richiesto obbligatoriamente di cambiarlo con un nuovo PIN personale a 4 cifre.\n\n`) +
+            `Grazie per la collaborazione.\n` +
+            `Croce Oro Massa Carrara OdV - Centrale Operativa & Sistemi Automatizzati`;
+
+          const boxPinHtml = hasPin0000
+            ? `
+              <div style="background-color: #fef2f2; border: 2px solid #dc2626; border-radius: 10px; padding: 16px; margin: 18px 0;">
+                <p style="margin: 0 0 6px 0; font-size: 13px; font-weight: 900; color: #991b1b; text-transform: uppercase;">
+                  🔐 Obbligo Cambio PIN di Emergenza (0000)
+                </p>
+                <p style="margin: 0; font-size: 13px; color: #7f1d1d; line-height: 1.55;">
+                  Sul tuo profilo risulta ancora attivo il <strong>PIN di emergenza 0000</strong>. Al momento del login ti verrà richiesto obbligatoriamente di impostare un <strong>nuovo PIN personale a 4 cifre</strong> diverso da 0000.
+                </p>
+              </div>`
+            : `
+              <div style="background-color: #f8fafc; border-left: 4px solid #64748b; border-radius: 6px; padding: 12px 14px; margin: 18px 0; font-size: 12px; color: #475569;">
+                🔐 <strong>Nota sicurezza PIN:</strong> per chi ha ancora il PIN di emergenza <strong>0000</strong>, al login sarà obbligatorio sostituirlo subito con un nuovo PIN personale a 4 cifre.
+              </div>`;
+
+          const sollecitoBodyHtml = `
+            <h2 style="margin-top: 0; font-size: 17px; color: #1d1a60; font-weight: 800;">
+              ✍️ Caricamento Firma Digitale Obbligatorio sull&apos;App
+            </h2>
+            <p style="font-size: 14px; color: #334155;">Gentile <strong>${escapeHtml(nomeCompleto)}</strong>,</p>
+            <p style="font-size: 14px; color: #334155;">
+              ad oggi sul tuo profilo nell&apos;App della <strong>Croce Oro Massa Carrara OdV</strong> non risulta ancora caricata la tua <strong>firma digitale</strong>.
             </p>
-            <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: #78350f; line-height: 1.6;">
-              <li style="margin-bottom: 6px;"><strong>Se non hai ancora fatto accesso all&apos;App:</strong> apri l&apos;App ed effettua il <strong>Login</strong>.</li>
-              <li style="margin-bottom: 6px;"><strong>Se hai già fatto accesso sull&apos;App:</strong> esci e rientra facendo subito <strong>Logout</strong> e poi nuovamente <strong>Login</strong>.</li>
-              <li><strong>Al login</strong> il sistema ti chiederà <strong>obbligatoriamente</strong> di caricare una foto/scansione della tua firma oppure di disegnarla direttamente sullo schermo.</li>
-            </ul>
-          </div>
-          ${boxPinHtml}
-          <p style="font-size: 13px; color: #475569; margin-bottom: 0;">
-            Grazie per la collaborazione.<br/>
-            <strong>Centrale Operativa - Croce Oro Massa Carrara OdV</strong>
-          </p>`;
+            <div style="background-color: #fffbeb; border: 2px solid #f59e0b; border-radius: 10px; padding: 16px; margin: 18px 0;">
+              <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 900; color: #92400e; text-transform: uppercase;">
+                📲 Procedura richiesta subito
+              </p>
+              <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: #78350f; line-height: 1.6;">
+                <li style="margin-bottom: 6px;"><strong>Se non hai ancora fatto accesso all&apos;App:</strong> apri l&apos;App ed effettua il <strong>Login</strong>.</li>
+                <li style="margin-bottom: 6px;"><strong>Se hai già fatto accesso sull&apos;App:</strong> esci e rientra facendo subito <strong>Logout</strong> e poi nuovamente <strong>Login</strong>.</li>
+                <li><strong>Al login</strong> il sistema ti chiederà <strong>obbligatoriamente</strong> di caricare una foto/scansione della tua firma oppure di disegnarla direttamente sullo schermo.</li>
+              </ul>
+            </div>
+            ${boxPinHtml}
+            <p style="font-size: 13px; color: #475569; margin-bottom: 0;">
+              Grazie per la collaborazione.<br/>
+              <strong>Centrale Operativa - Croce Oro Massa Carrara OdV</strong>
+            </p>`;
 
-        const htmlEmail = wrapBrandedEmail(
-          oggetto,
-          'CENTRALE OPERATIVA • COMUNICAZIONE OBBLIGATORIA ACCOUNT APP',
-          sollecitoBodyHtml
-        );
+          const htmlEmail = wrapBrandedEmail(
+            oggetto,
+            'CENTRALE OPERATIVA • COMUNICAZIONE OBBLIGATORIA ACCOUNT APP',
+            sollecitoBodyHtml
+          );
 
-        const resSend = await sendMailWithFallback({
-          to: emailDest,
-          subject: oggetto,
-          text: testoEmail,
-          html: htmlEmail,
-        });
-        if (resSend.ok) {
-          emailsInviate.push({
-            id: String(vol.id || ''),
-            nome: nomeCompleto,
-            email: emailDest,
-            pinEmergenza: hasPin0000,
-          });
-        } else {
-          erroriSmtp.push({
-            id: String(vol.id || ''),
-            nome: nomeCompleto,
-            email: emailDest,
-            errore: resSend.error || 'Errore invio SMTP',
-          });
+          try {
+            await smtpSession.transporter.sendMail({
+              from: {
+                name: MITTENTE_UFFICIALE,
+                address: DEFAULT_FROM_ADDR,
+              },
+              sender: DEFAULT_FROM_ADDR,
+              replyTo: DEFAULT_FROM_ADDR,
+              envelope: {
+                from: DEFAULT_FROM_ADDR,
+                to: [emailDest],
+              },
+              to: emailDest,
+              subject: sanitizeHeaderValue(oggetto, 200),
+              text: testoEmail,
+              html: htmlEmail,
+            });
+            emailsInviate.push({
+              id: String(vol.id || ''),
+              nome: nomeCompleto,
+              email: emailDest,
+              pinEmergenza: hasPin0000,
+            });
+          } catch (errSend: any) {
+            erroriSmtp.push({
+              id: String(vol.id || ''),
+              nome: nomeCompleto,
+              email: emailDest,
+              errore: errSend?.message || 'Errore invio SMTP',
+            });
+          }
         }
+      } finally {
+        try {
+          smtpSession.transporter?.close();
+        } catch {}
       }
 
       const nowInfo = getItalianDateInfo(new Date());

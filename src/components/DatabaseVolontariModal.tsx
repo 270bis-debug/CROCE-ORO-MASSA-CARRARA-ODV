@@ -207,6 +207,10 @@ export interface Volontario {
   dataInvioInvitoReset?: string; // Data e ora invio email con PIN provvisorio e link
   dataRegistrazione: string;
   ultimoAccesso?: string;
+  ultimoLoginAt?: number;
+  ultimoLogoutAt?: number;
+  ultimoLogoutMotivo?: string;
+  appVersion?: string;
   loggato?: boolean;
   loggatoUpdatedAt?: number;
   inTurno: boolean;

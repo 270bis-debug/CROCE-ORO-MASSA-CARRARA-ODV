@@ -1522,6 +1522,9 @@ export default function App() {
 
   // Stato multi-account di tutti gli utenti attualmente loggati su qualsiasi dispositivo (sincronizzato live via Firestore/WS)
   const [loggedSessions, setLoggedSessions] = useState<Record<string, LoggedSessionEntry>>({});
+  const loggedSessionsRef = useRef<Record<string, LoggedSessionEntry>>({});
+  loggedSessionsRef.current = loggedSessions;
+  const [filtroTerminaliLoggati, setFiltroTerminaliLoggati] = useState<'tutti' | 'loggati' | 'sloggati'>('tutti');
 
   // Sblocca automaticamente il motore audio Radio VHF/Emergenza al primo gesto utente sulla pagina,
   // così anche dispositivi loggati con account diversi che non hanno mai aperto il pannello radio
@@ -6334,13 +6337,27 @@ export default function App() {
   }, [aggiornaVolontari]);
   syncInTurnoConTimbratureRef.current = syncInTurnoConTimbrature;
 
-  const aggiornaStatoLoginCentrale = useCallback((volId: string | undefined, isLoggedIn: boolean) => {
+  const aggiornaStatoLoginCentrale = useCallback((volId: string | undefined, isLoggedIn: boolean, logoutReason?: string, isNewLogin = false) => {
     const targetId = volId || 'vol-admin';
     const nowTs = Date.now();
     const adesso = formatOrarioConSecondi(new Date(nowTs));
     const targetVol = volontariRef.current.find(v => v.id === targetId);
     if (!targetVol) return;
     const effLoggedIn = isLoggedIn ? true : (sessioneTurnoRef.current.attivo && sessioneTurnoRef.current.volontarioId === targetId);
+    const existingSess = loggedSessionsRef.current[targetId];
+    const existingLoginAt =
+      existingSess?.loginAt ||
+      targetVol.ultimoLoginAt ||
+      targetVol.loggatoUpdatedAt ||
+      nowTs;
+    const loginAtEff = effLoggedIn
+      ? (isNewLogin ? nowTs : existingLoginAt)
+      : (existingSess?.loginAt || targetVol.ultimoLoginAt);
+    const logoutAtEff = !effLoggedIn ? nowTs : (existingSess?.logoutAt ?? targetVol.ultimoLogoutAt);
+    const logoutReasonEff = !effLoggedIn
+      ? (logoutReason || 'Uscita manuale da Centrale Operativa')
+      : (existingSess?.logoutReason ?? targetVol.ultimoLogoutMotivo);
+
     const volNome = `${targetVol.nome || ''} ${targetVol.cognome || ''}`.trim();
     const next = volontariRef.current.map(v => {
       if (v.id !== targetId) return v;
@@ -6350,7 +6367,16 @@ export default function App() {
         loggato: effLoggedIn,
         loggatoUpdatedAt: nowTs,
         inTurno: haTimb,
-        ...(effLoggedIn ? { ultimoAccesso: adesso } : {})
+        appVersion: APP_VERSION,
+        ...(effLoggedIn
+          ? {
+              ultimoAccesso: adesso,
+              ultimoLoginAt: loginAtEff,
+            }
+          : {
+              ultimoLogoutAt: logoutAtEff,
+              ultimoLogoutMotivo: logoutReasonEff,
+            }),
       };
     });
     setLoggedSessions(prev =>
@@ -6360,6 +6386,9 @@ export default function App() {
           updatedAt: nowTs,
           volontarioNome: volNome || prev[targetId]?.volontarioNome,
           mezzoScelto: effLoggedIn ? (targetVol.mezzoAttivo || '') : '',
+          ...(loginAtEff ? { loginAt: loginAtEff } : {}),
+          ...(!effLoggedIn ? { logoutAt: nowTs, logoutReason: logoutReasonEff } : {}),
+          appVersion: APP_VERSION,
         }
       })
     );
@@ -6368,6 +6397,9 @@ export default function App() {
       volontarioNome: volNome || undefined,
       loggato: effLoggedIn,
       updatedAt: nowTs,
+      ...(loginAtEff ? { loginAt: loginAtEff } : {}),
+      ...(!effLoggedIn ? { logoutAt: nowTs, logoutReason: logoutReasonEff } : {}),
+      appVersion: APP_VERSION,
     });
     aggiornaVolontari(next);
   }, [aggiornaVolontari]);
@@ -7371,12 +7403,23 @@ export default function App() {
       if (activeVolId) {
         const volNome = sessioneTurno.volontarioNome || '';
         const mezzo = sessioneTurno.mezzoScelto || '';
+        const existingVolSess = loggedSessionsRef.current[activeVolId];
+        const existingVolObj = volontariRef.current.find(v => v.id === activeVolId);
+        const loginAtVol =
+          sessioneTurnoRef.current.loginAt ||
+          existingVolSess?.loginAt ||
+          existingVolObj?.ultimoLoginAt ||
+          (existingVolSess?.loggato && existingVolSess?.updatedAt ? existingVolSess.updatedAt : undefined) ||
+          (existingVolObj?.loggato && existingVolObj?.loggatoUpdatedAt ? existingVolObj.loggatoUpdatedAt : undefined) ||
+          nowTs;
         patchSessions[activeVolId] = {
           loggato: true,
           updatedAt: nowTs,
           volontarioNome: volNome || undefined,
           mezzoScelto: mezzo,
           orarioInizio: sessioneTurno.orarioInizio || undefined,
+          loginAt: loginAtVol,
+          appVersion: APP_VERSION,
         };
         realtime.sendSessionHeartbeat({
           volontarioId: activeVolId,
@@ -7386,22 +7429,36 @@ export default function App() {
           orarioInizio: sessioneTurno.orarioInizio || undefined,
           loggato: true,
           updatedAt: nowTs,
+          loginAt: loginAtVol,
+          appVersion: APP_VERSION,
         });
       }
 
       if (activeCentraleId && activeCentraleId !== activeVolId) {
         const centNome = `${utenteCentrale?.nome || ''} ${utenteCentrale?.cognome || ''}`.trim();
+        const existingCentSess = loggedSessionsRef.current[activeCentraleId];
+        const existingCentObj = volontariRef.current.find(v => v.id === activeCentraleId);
+        const loginAtCent =
+          existingCentSess?.loginAt ||
+          existingCentObj?.ultimoLoginAt ||
+          (existingCentSess?.loggato && existingCentSess?.updatedAt ? existingCentSess.updatedAt : undefined) ||
+          (existingCentObj?.loggato && existingCentObj?.loggatoUpdatedAt ? existingCentObj.loggatoUpdatedAt : undefined) ||
+          nowTs;
         patchSessions[activeCentraleId] = {
           loggato: true,
           updatedAt: nowTs,
           volontarioNome: centNome || undefined,
           mezzoScelto: '',
+          loginAt: loginAtCent,
+          appVersion: APP_VERSION,
         };
         realtime.sendSessionHeartbeat({
           volontarioId: activeCentraleId,
           volontarioNome: centNome || undefined,
           loggato: true,
           updatedAt: nowTs,
+          loginAt: loginAtCent,
+          appVersion: APP_VERSION,
         });
       }
 
@@ -9445,6 +9502,7 @@ export default function App() {
     }
 
     const now = new Date();
+    const nowTs = now.getTime();
     const orarioAdesso = formatOrarioConSecondi(now);
     const nomeCompleto = `${volontario.nome} ${volontario.cognome}`.trim();
 
@@ -9460,7 +9518,9 @@ export default function App() {
       volontarioNome: nomeCompleto,
       qualificaTurno: ruolo,
       mezzoScelto: '',
-      orarioInizio: orarioInizioTurno
+      orarioInizio: orarioInizioTurno,
+      loginAt: nowTs,
+      appVersion: APP_VERSION,
     };
     aggiornaSessioneTurno(nuovaSessione);
     setProfiloScelto('volontario');
@@ -9489,7 +9549,6 @@ export default function App() {
     void markExplicitLoginInPersistenceVault(APP_VERSION);
     // Riporta sempre sul canale radio Generale al cambio account per evitare isolamento su gruppi non autorizzati
     setSelectedRadioChannelId('general');
-    const nowTs = now.getTime();
     setLoggedSessions((prev) =>
       mergeLoggedSessionsSafe(prev, {
         [volontario.id]: {
@@ -9498,10 +9557,12 @@ export default function App() {
           volontarioNome: nomeCompleto,
           mezzoScelto: '',
           orarioInizio: orarioInizioTurno,
+          loginAt: nowTs,
+          appVersion: APP_VERSION,
         },
       })
     );
-    realtime.updateShift({ ...nuovaSessione, updatedAt: nowTs } as any);
+    realtime.updateShift({ ...nuovaSessione, updatedAt: nowTs, loginAt: nowTs, appVersion: APP_VERSION } as any);
     void realtime.activatePinCloudSync(true);
     if (posizioneVolontario) {
       realtime.updateGps(
@@ -9528,7 +9589,9 @@ export default function App() {
             inTurno: isDiTurno,
             mezzoAttivo: '',
             ruoloTurno: ruolo,
-            ultimoAccesso: orarioAdesso
+            ultimoAccesso: orarioAdesso,
+            ultimoLoginAt: nowTs,
+            appVersion: APP_VERSION,
           }
         : v
     );
@@ -9763,8 +9826,9 @@ export default function App() {
     }
   }, [missione, sessioneTurno.attivo, sessioneTurno.volontarioId, sessioneTurno.volontarioNome, aggiornaVolontari]);
 
-  const handleLogoutVolontario = (forzato: boolean | unknown = false) => {
+  const handleLogoutVolontario = (forzato: boolean | unknown = false, reasonOverride?: string) => {
     const isForzato = forzato === true;
+    const reasonText = reasonOverride || (isForzato ? "Uscita volontaria / fine sessione dall'app" : "Uscita manuale dall'app");
 
     if (isAdminVistaVolontario) {
       handleCambiaRuolo();
@@ -9774,7 +9838,7 @@ export default function App() {
     // Se non vi è alcuna sessione turno attiva (schermata accesso PIN volontario), esci direttamente alla scelta ruolo
     if (!sessioneTurnoRef.current.attivo && !sessioneTurno.attivo) {
       setNotificheCentrale([]);
-      handleDisconnettiProfilo(true);
+      handleDisconnettiProfilo(true, reasonText);
       return;
     }
 
@@ -9886,8 +9950,12 @@ export default function App() {
     }
 
     const logoutTs = Date.now();
+    const stillInCentrale = Boolean(sessioneCorrente.volontarioId && utenteCentraleRef.current?.id === sessioneCorrente.volontarioId);
+    const existingSess = sessioneCorrente.volontarioId ? loggedSessionsRef.current[sessioneCorrente.volontarioId] : undefined;
+    const existingVol = sessioneCorrente.volontarioId ? volontariRef.current.find(v => v.id === sessioneCorrente.volontarioId) : undefined;
+    const preservedLoginAt = sessioneCorrente.loginAt || existingSess?.loginAt || existingVol?.ultimoLoginAt;
+
     if (sessioneCorrente.volontarioId) {
-      const stillInCentrale = utenteCentraleRef.current?.id === sessioneCorrente.volontarioId;
       const aggiornati = volontariRef.current.map(v =>
         v.id === sessioneCorrente.volontarioId
           ? {
@@ -9896,7 +9964,14 @@ export default function App() {
               loggatoUpdatedAt: logoutTs,
               inTurno: Boolean(hasTimbraturaApertaPerVolontario(v, timbratureVolontariRef.current)),
               mezzoAttivo: '',
-              ruoloTurno: ''
+              ruoloTurno: '',
+              appVersion: APP_VERSION,
+              ...(!stillInCentrale
+                ? {
+                    ultimoLogoutAt: logoutTs,
+                    ultimoLogoutMotivo: reasonText,
+                  }
+                : {}),
             }
           : v
       );
@@ -9905,7 +9980,7 @@ export default function App() {
 
     // Invia la notifica alla centrale che la conserva nel suo registro storico
     notificaDatoAllaCentrale(
-      `🔴 LOGOUT VOLONTARIO: ${nomeUscita} si è disconnesso dall'app alle ${orarioFineTurno}${mezzoUscita ? ` (ultimo mezzo: ${mezzoUscita})` : ''}. Terminale disconnesso.`,
+      `🔴 LOGOUT VOLONTARIO: ${nomeUscita} si è disconnesso dall'app alle ${orarioFineTurno}${mezzoUscita ? ` (ultimo mezzo: ${mezzoUscita})` : ''} • Motivo: ${reasonText}. Terminale disconnesso.`,
       'generico'
     );
 
@@ -9913,10 +9988,13 @@ export default function App() {
       setLoggedSessions((prev) =>
         mergeLoggedSessionsSafe(prev, {
           [sessioneCorrente.volontarioId!]: {
-            loggato: false,
+            loggato: stillInCentrale ? true : false,
             updatedAt: logoutTs,
             volontarioNome: nomeUscita,
             mezzoScelto: '',
+            ...(preservedLoginAt ? { loginAt: preservedLoginAt } : {}),
+            ...(!stillInCentrale ? { logoutAt: logoutTs, logoutReason: reasonText } : {}),
+            appVersion: APP_VERSION,
           },
         })
       );
@@ -9930,6 +10008,10 @@ export default function App() {
       volontarioId: sessioneCorrente.volontarioId,
       volontarioNome: nomeUscita,
       updatedAt: logoutTs,
+      ...(preservedLoginAt ? { loginAt: preservedLoginAt } : {}),
+      logoutAt: logoutTs,
+      logoutReason: reasonText,
+      appVersion: APP_VERSION,
     } as any);
     invitoAutoTriggeredRef.current = null;
     setInvitoAvvioDismissedVolKey(null);
@@ -9940,7 +10022,7 @@ export default function App() {
     setNotificheCentrale([]);
 
     // Riporta automaticamente alla prima schermata dell'app a termine turno
-    handleDisconnettiProfilo(true);
+    handleDisconnettiProfilo(true, reasonText);
   };
 
   // -------------------------------------------------------------
@@ -13620,7 +13702,7 @@ export default function App() {
       try {
         localStorage.setItem('CROCE_ORO_UTENTE_CENTRALE', JSON.stringify(adminData));
       } catch {}
-      aggiornaStatoLoginCentrale('vol-admin', true);
+      aggiornaStatoLoginCentrale('vol-admin', true, undefined, true);
       setProfiloScelto('admin');
       setRuolo('admin');
       setAdminSection('dashboard');
@@ -13695,7 +13777,7 @@ export default function App() {
           localStorage.setItem('CROCE_ORO_UTENTE_CENTRALE', JSON.stringify(opData));
           localStorage.removeItem('CROCE_ORO_OPERATORE_IN_ATTIVAZIONE');
         } catch {}
-        aggiornaStatoLoginCentrale(op.id, true);
+        aggiornaStatoLoginCentrale(op.id, true, undefined, true);
         setAccountInAttivazione(null);
         setProfiloScelto('admin');
         setRuolo('admin');
@@ -13785,7 +13867,7 @@ export default function App() {
         localStorage.setItem('CROCE_ORO_UTENTE_CENTRALE', JSON.stringify(opData));
         localStorage.removeItem('CROCE_ORO_OPERATORE_IN_ATTIVAZIONE');
       } catch {}
-      aggiornaStatoLoginCentrale(vol.id, true);
+      aggiornaStatoLoginCentrale(vol.id, true, undefined, true);
       setAccountInAttivazione(null);
       setProfiloScelto('admin');
       setRuolo('admin');
@@ -13959,12 +14041,12 @@ export default function App() {
     }
   };
 
-  const handleDisconnettiProfilo = (silenzioso = false) => {
+  const handleDisconnettiProfilo = (silenzioso = false, reasonOverride?: string) => {
     const prevOpId = utenteCentraleRef.current?.id;
     setProfiloScelto(null);
     setUtenteCentrale(null);
     if (prevOpId || ruoloRef.current === 'admin') {
-      aggiornaStatoLoginCentrale(prevOpId, false);
+      aggiornaStatoLoginCentrale(prevOpId, false, reasonOverride || 'Uscita manuale da Centrale Operativa');
     }
     try {
       localStorage.removeItem('CROCE_ORO_PROFILO_SCELTO');
@@ -13984,7 +14066,7 @@ export default function App() {
     const nomeOp = utenteCentrale ? `${utenteCentrale.nome} ${utenteCentrale.cognome}`.trim() : 'Centrale Operativa';
     notificaDatoAllaCentrale(`🔴 LOGOUT CENTRALE: ${nomeOp} ha terminato la sessione in Centrale Operativa.`, 'generico');
     aggiungiNotifica(`🔴 LOGOUT: Sessione operatore Centrale terminata.`, 'centrale');
-    handleDisconnettiProfilo();
+    handleDisconnettiProfilo(false, 'Uscita manuale da Centrale Operativa');
   };
 
   const handleRegistraNuovoOperatoreCentrale = (nuovo: Volontario) => {
@@ -14100,6 +14182,7 @@ export default function App() {
             cognome: volontarioLoggatoCorrente.cognome,
             matricola: volontarioLoggatoCorrente.matricola,
             pin: volontarioLoggatoCorrente.pin,
+            pinHash: volontarioLoggatoCorrente.pinHash || (volontarioLoggatoCorrente.pin && /^\d{4}$/.test(volontarioLoggatoCorrente.pin) ? buildPinResetHash(volontarioLoggatoCorrente.id, volontarioLoggatoCorrente.pin) : undefined),
             isAdmin: isPres,
             caricaConsiglioDirettivo: volontarioLoggatoCorrente.caricaConsiglioDirettivo,
             firmaBase64: volontarioLoggatoCorrente.firmaBase64,
@@ -14109,6 +14192,11 @@ export default function App() {
             profiloCentrale: volontarioLoggatoCorrente.profiloCentrale,
             qualifica: volontarioLoggatoCorrente.qualifica
           };
+          if (volontarioLoggatoCorrente.pin && /^\d{4}$/.test(volontarioLoggatoCorrente.pin)) {
+            cacheActiveVolunteerPinHash(volontarioLoggatoCorrente.id, volontarioLoggatoCorrente.pin, true);
+          } else if (opData.pinHash) {
+            cacheActiveVolunteerPinHash(volontarioLoggatoCorrente.id, opData.pinHash);
+          }
           setUtenteCentrale(opData);
           aggiornaStatoLoginCentrale(volontarioLoggatoCorrente.id, true);
           setRuolo('admin');
@@ -14121,6 +14209,7 @@ export default function App() {
             localStorage.setItem('CROCE_ORO_ADMIN_SECTION', 'dashboard');
           } catch {}
           void markExplicitLoginInPersistenceVault(APP_VERSION);
+          void realtime.activatePinCloudSync(true);
           aggiungiNotifica(
             `ACCESSO AVANZATO DIRETTO: ${volontarioLoggatoCorrente.nome} ${volontarioLoggatoCorrente.cognome} abilitato senza rieffettuare il login.`,
             'centrale'
@@ -14197,7 +14286,7 @@ export default function App() {
     if (pin === '4451') {
       const adminData = { nome: 'Amministratore', cognome: 'Centrale', pin: '4451', isAdmin: true };
       setUtenteCentrale(adminData);
-      aggiornaStatoLoginCentrale('vol-admin', true);
+      aggiornaStatoLoginCentrale('vol-admin', true, undefined, true);
       try {
         localStorage.setItem('CROCE_ORO_UTENTE_CENTRALE', JSON.stringify(adminData));
         localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
@@ -14265,7 +14354,7 @@ export default function App() {
           cacheActiveVolunteerPinHash(op.id, op.pinHash);
         }
         setUtenteCentrale(opData);
-        aggiornaStatoLoginCentrale(op.id, true);
+        aggiornaStatoLoginCentrale(op.id, true, undefined, true);
         try {
           localStorage.setItem('CROCE_ORO_UTENTE_CENTRALE', JSON.stringify(opData));
           localStorage.setItem('CROCE_ORO_PROFILO_SCELTO', 'admin');
@@ -24938,12 +25027,12 @@ KM TOTALI: ${kmTot} KM`;
                             !schedaCompletataBloccata
                           );
                           if (haServizioAttivo) {
-                            handleLogoutVolontario(false);
+                            handleLogoutVolontario(false, "Uscita manuale dall'app");
                           } else {
                             setModalConfermaFineTurnoVolontario(true);
                           }
                         } else {
-                          handleLogoutVolontario(false);
+                          handleLogoutVolontario(false, "Uscita manuale dall'app");
                         }
                       }}
                       className="w-full max-w-[220px] py-2.5 px-5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-red-600/20 active:scale-95 transition-all cursor-pointer border border-red-700"
@@ -25514,14 +25603,19 @@ KM TOTALI: ${kmTot} KM`;
               </Suspense>
             )}
 
-            {/* SOTTOSEZIONE DEDICATA: TERMINALI VOLONTARI LOGGATI (TUTTI I LOGGATI, MEZZO SOLO SE SERVIZIO EFFETTIVAMENTE AVVIATO) */}
+            {/* SOTTOSEZIONE DEDICATA: TERMINALI VOLONTARI LOGGATI (LOGGATI E SLOGGATI CON DATA/ORA, MOTIVO LOGOUT E VERSIONE APP) */}
             {subSezioneCentrale === 'terminali_loggati' && (!centraleAllowedSubtabs || centraleAllowedSubtabs.includes('terminali_loggati')) && (() => {
+              const SESSION_MAX_AGE_MS = 18 * 60 * 60 * 1000;
+              const nowUi = Date.now();
+
               const volontariLoggatiLive = volontari
                 .filter((v) => isVolontarioLoggatoLive(v))
                 .map((v) => {
                   const timbAperta = hasTimbraturaApertaPerVolontario(v, timbratureVolontari);
                   const sessCloud = loggedSessions[v.id];
                   const nomeCompleto = `${v.nome || ''} ${v.cognome || ''}`.trim() || 'Volontario';
+                  const isSelfActiveVol = sessioneTurno.attivo && sessioneTurno.volontarioId === v.id;
+                  const isSelfActiveCentrale = Boolean(utenteCentrale?.id && utenteCentrale.id === v.id);
                   // Mostra il MEZZO SOLO se il volontario ha realmente avviato un servizio autonomo o un servizio a lui indirizzato
                   const servizioAvviatoDaQuestoVol = Boolean(
                     missione &&
@@ -25538,8 +25632,24 @@ KM TOTALI: ${kmTot} KM`;
                   const orarioLive =
                     timbAperta?.orarioIngresso ||
                     sessCloud?.orarioInizio ||
-                    (sessioneTurno.attivo && sessioneTurno.volontarioId === v.id ? sessioneTurno.orarioInizio : '') ||
+                    (isSelfActiveVol ? sessioneTurno.orarioInizio : '') ||
                     v.ultimoAccesso ||
+                    '';
+                  const loginAtMs =
+                    (isSelfActiveVol ? sessioneTurno.loginAt : undefined) ||
+                    sessCloud?.loginAt ||
+                    v.ultimoLoginAt ||
+                    (sessCloud?.loggato && sessCloud?.updatedAt ? sessCloud.updatedAt : undefined) ||
+                    (v.loggato && v.loggatoUpdatedAt ? v.loggatoUpdatedAt : undefined);
+                  const loginDateTimeStr = loginAtMs ? formatDateTimeItaly(loginAtMs, true) : '';
+                  const prevLogoutAtMs = sessCloud?.logoutAt || v.ultimoLogoutAt;
+                  const prevLogoutReason = sessCloud?.logoutReason || v.ultimoLogoutMotivo;
+                  const hasPrevLogoutBeforeLogin = Boolean(prevLogoutAtMs && (!loginAtMs || prevLogoutAtMs < loginAtMs));
+                  const appVersionStr =
+                    (isSelfActiveVol ? sessioneTurno.appVersion || APP_VERSION : undefined) ||
+                    (isSelfActiveCentrale ? APP_VERSION : undefined) ||
+                    sessCloud?.appVersion ||
+                    v.appVersion ||
                     '';
                   const gpsVol = posizioniVolontariLive[v.id];
                   return {
@@ -25549,6 +25659,10 @@ KM TOTALI: ${kmTot} KM`;
                     isDiTurnoTimbrato: Boolean(timbAperta),
                     mezzoLive,
                     orarioLive,
+                    loginDateTimeStr,
+                    prevLogoutAtMs: hasPrevLogoutBeforeLogin ? prevLogoutAtMs : undefined,
+                    prevLogoutReason: hasPrevLogoutBeforeLogin ? prevLogoutReason : undefined,
+                    appVersionStr,
                     gpsVol,
                   };
                 })
@@ -25557,8 +25671,53 @@ KM TOTALI: ${kmTot} KM`;
                   return a.nomeCompleto.localeCompare(b.nomeCompleto, 'it');
                 });
 
+              const volontariSloggatiRecenti = volontari
+                .filter((v) => !isVolontarioLoggatoLive(v))
+                .map((v) => {
+                  const sessCloud = loggedSessions[v.id];
+                  const nomeCompleto = `${v.nome || ''} ${v.cognome || ''}`.trim() || 'Volontario';
+                  const sessTs = sessCloud && typeof sessCloud.updatedAt === 'number' && Number.isFinite(sessCloud.updatedAt) ? sessCloud.updatedAt : 0;
+                  const volTs = typeof v.loggatoUpdatedAt === 'number' && Number.isFinite(v.loggatoUpdatedAt) ? v.loggatoUpdatedAt : 0;
+                  const sessCloudExpired = Boolean(sessCloud && sessTs >= volTs && sessCloud.loggato && sessTs > 0 && nowUi - sessTs > SESSION_MAX_AGE_MS);
+                  const volExpired = Boolean((!sessCloud || volTs > sessTs) && v.loggato && volTs > 0 && nowUi - volTs > SESSION_MAX_AGE_MS);
+                  const isExpiredSession = sessCloudExpired || volExpired;
+                  const lastHeartbeatTs = Math.max(sessTs, volTs);
+                  const logoutAtMs = isExpiredSession
+                    ? lastHeartbeatTs + SESSION_MAX_AGE_MS
+                    : (sessCloud?.logoutAt ||
+                        v.ultimoLogoutAt ||
+                        (sessCloud && sessCloud.loggato === false && sessCloud.updatedAt ? sessCloud.updatedAt : undefined) ||
+                        (v.loggato === false && v.loggatoUpdatedAt ? v.loggatoUpdatedAt : undefined));
+                  const logoutReason = isExpiredSession
+                    ? 'Sessione scaduta automaticamente (oltre 18h senza segnale)'
+                    : (sessCloud?.logoutReason ||
+                        v.ultimoLogoutMotivo ||
+                        (logoutAtMs ? 'Disconnessione / uscita registrata' : ''));
+                  const loginAtMs =
+                    sessCloud?.loginAt ||
+                    v.ultimoLoginAt ||
+                    undefined;
+                  const appVersionStr = sessCloud?.appVersion || v.appVersion || '';
+                  return {
+                    volontario: v,
+                    nomeCompleto,
+                    isExpiredSession,
+                    loginAtMs,
+                    loginDateTimeStr: loginAtMs ? formatDateTimeItaly(loginAtMs, true) : (v.ultimoAccesso || ''),
+                    logoutAtMs,
+                    logoutDateTimeStr: logoutAtMs ? formatDateTimeItaly(logoutAtMs, true) : '',
+                    logoutReason,
+                    appVersionStr,
+                  };
+                })
+                .filter((x) => Boolean(x.logoutAtMs || x.loginAtMs || x.logoutReason))
+                .sort((a, b) => (b.logoutAtMs || b.loginAtMs || 0) - (a.logoutAtMs || a.loginAtMs || 0));
+
               const countTimbrati = volontariLoggatiLive.filter((x) => x.isDiTurnoTimbrato).length;
               const countLoggati = volontariLoggatiLive.length;
+              const countSloggati = volontariSloggatiRecenti.length;
+              const mostraLoggati = filtroTerminaliLoggati === 'tutti' || filtroTerminaliLoggati === 'loggati';
+              const mostraSloggati = filtroTerminaliLoggati === 'tutti' || filtroTerminaliLoggati === 'sloggati';
 
               return (
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl space-y-3 text-xs">
@@ -25578,11 +25737,11 @@ KM TOTALI: ${kmTot} KM`;
                           Terminali Volontari Loggati
                         </h3>
                         <p className="text-[11px] text-slate-400">
-                          Tutti gli account attualmente connessi (il mezzo compare solo a servizio autonomo o assegnato effettivamente iniziato)
+                          Monitoraggio accessi, uscite con motivo e versione app (il mezzo compare solo a servizio autonomo o assegnato iniziato)
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 font-bold">
+                    <div className="flex flex-wrap items-center gap-1.5 font-bold">
                       <span className="px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[11px]">
                         {countLoggati} {countLoggati === 1 ? 'loggato' : 'loggati'}
                       </span>
@@ -25591,83 +25750,199 @@ KM TOTALI: ${kmTot} KM`;
                           {countTimbrati} di turno
                         </span>
                       )}
+                      <span className="px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35 text-[11px]">
+                        {countSloggati} {countSloggati === 1 ? 'sloggato' : 'sloggati'}
+                      </span>
                     </div>
                   </div>
 
-                  {countLoggati === 0 ? (
-                    <div className="py-8 text-center text-slate-500 italic bg-slate-950/60 rounded-xl border border-slate-800">
-                      Nessun volontario attualmente loggato sul terminale mobile.
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-2">
-                      {volontariLoggatiLive.map(({ volontario, nomeCompleto, timbAperta, isDiTurnoTimbrato, mezzoLive, orarioLive, gpsVol }) => (
-                        <div
-                          key={volontario.id}
-                          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl border ${
-                            isDiTurnoTimbrato
-                              ? 'bg-emerald-950/30 border-emerald-500/35'
-                              : 'bg-sky-950/25 border-sky-500/30'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            <span
-                              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                                isDiTurnoTimbrato ? 'bg-emerald-400 animate-pulse' : 'bg-sky-400'
-                              }`}
-                            />
-                            <span className={`font-black text-sm ${isDiTurnoTimbrato ? 'text-emerald-200' : 'text-sky-200'}`}>
-                              {nomeCompleto}
-                            </span>
-                            {volontario.qualifica && (
-                              <span className="text-slate-300 font-medium">({volontario.qualifica})</span>
-                            )}
-                            {mezzoLive && (
-                              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-mono font-bold text-[11px]">
-                                🚑 Mezzo in servizio: {mezzoLive}
-                              </span>
-                            )}
-                            {orarioLive && (
-                              <span className="text-slate-400 font-mono text-[11px]">• Dalle {orarioLive}</span>
-                            )}
-                            {gpsVol && Number.isFinite(gpsVol.lat) && Number.isFinite(gpsVol.lng) && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono text-[10px]">
-                                📍 GPS Live
-                              </span>
-                            )}
-                          </div>
+                  {/* FILTRI RAPIDI */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'tutti', label: `Tutti (${countLoggati + countSloggati})` },
+                        { id: 'loggati', label: `Loggati (${countLoggati})` },
+                        { id: 'sloggati', label: `Sloggati (${countSloggati})` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setFiltroTerminaliLoggati(f.id)}
+                        className={`px-3 py-1 rounded-lg font-bold text-[11px] transition-colors cursor-pointer border ${
+                          filtroTerminaliLoggati === f.id
+                            ? 'bg-indigo-600 text-white border-indigo-400'
+                            : 'bg-slate-950/70 text-slate-300 border-slate-700 hover:bg-slate-800'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            {timbAperta ? (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold">
-                                <Clock className="w-3 h-3 text-emerald-400" />
-                                <span>🟢 Di Turno • Timbrato: {timbAperta.orarioIngresso}</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] font-bold">
-                                <AlertTriangle className="w-3 h-3 text-amber-400" />
-                                <span>🔵 Loggato (Non di turno)</span>
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                condividiPosizioneMezzoLive({
-                                  targetType: 'persona',
-                                  targetId: volontario.id,
-                                  targetLabel: nomeCompleto,
-                                  coordinate:
-                                    gpsVol && Number.isFinite(gpsVol.lat) && Number.isFinite(gpsVol.lng)
-                                      ? { lat: gpsVol.lat, lng: gpsVol.lng }
-                                      : undefined,
-                                })
-                              }
-                              className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[10px] uppercase cursor-pointer"
-                            >
-                              Condividi Posizione
-                            </button>
-                          </div>
+                  {mostraLoggati && (
+                    <div className="space-y-2">
+                      {countLoggati === 0 ? (
+                        <div className="py-6 text-center text-slate-500 italic bg-slate-950/60 rounded-xl border border-slate-800">
+                          Nessun volontario attualmente loggato sul terminale mobile.
                         </div>
-                      ))}
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          {volontariLoggatiLive.map(({ volontario, nomeCompleto, timbAperta, isDiTurnoTimbrato, mezzoLive, orarioLive, loginDateTimeStr, prevLogoutAtMs, prevLogoutReason, appVersionStr, gpsVol }) => (
+                            <div
+                              key={volontario.id}
+                              className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl border ${
+                                isDiTurnoTimbrato
+                                  ? 'bg-emerald-950/30 border-emerald-500/35'
+                                  : 'bg-sky-950/25 border-sky-500/30'
+                              }`}
+                            >
+                              <div className="flex flex-col gap-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                      isDiTurnoTimbrato ? 'bg-emerald-400 animate-pulse' : 'bg-sky-400'
+                                    }`}
+                                  />
+                                  <span className={`font-black text-sm ${isDiTurnoTimbrato ? 'text-emerald-200' : 'text-sky-200'}`}>
+                                    {nomeCompleto}
+                                  </span>
+                                  {volontario.qualifica && (
+                                    <span className="text-slate-300 font-medium">({volontario.qualifica})</span>
+                                  )}
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300 border border-indigo-500/30 font-mono text-[10px] font-bold">
+                                    📱 {appVersionStr ? `v${appVersionStr}` : 'Versione N/D'}
+                                  </span>
+                                  {mezzoLive && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-mono font-bold text-[11px]">
+                                      🚑 Mezzo in servizio: {mezzoLive}
+                                    </span>
+                                  )}
+                                  {gpsVol && Number.isFinite(gpsVol.lat) && Number.isFinite(gpsVol.lng) && (
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono text-[10px]">
+                                      📍 GPS Live
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-4 text-[11px] text-slate-300 font-mono">
+                                  <span>
+                                    🔓 Login:{' '}
+                                    <strong className="text-sky-200">
+                                      {loginDateTimeStr || (orarioLive ? `Oggi ${orarioLive}` : 'N/D')}
+                                    </strong>
+                                  </span>
+                                  {prevLogoutAtMs && (
+                                    <span className="text-slate-400">
+                                      • Logout prec.: {formatDateTimeItaly(prevLogoutAtMs, true)}
+                                      {prevLogoutReason ? ` (${prevLogoutReason})` : ''}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                {timbAperta ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold">
+                                    <Clock className="w-3 h-3 text-emerald-400" />
+                                    <span>🟢 Di Turno • Timbrato: {timbAperta.orarioIngresso}</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] font-bold">
+                                    <AlertTriangle className="w-3 h-3 text-amber-400" />
+                                    <span>🔵 Loggato (Non di turno)</span>
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    condividiPosizioneMezzoLive({
+                                      targetType: 'persona',
+                                      targetId: volontario.id,
+                                      targetLabel: nomeCompleto,
+                                      coordinate:
+                                        gpsVol && Number.isFinite(gpsVol.lat) && Number.isFinite(gpsVol.lng)
+                                          ? { lat: gpsVol.lat, lng: gpsVol.lng }
+                                          : undefined,
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[10px] uppercase cursor-pointer"
+                                >
+                                  Condividi Posizione
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {mostraSloggati && (
+                    <div className={`space-y-2 ${mostraLoggati ? 'pt-2 border-t border-slate-800/80' : ''}`}>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-rose-300">
+                          Ultimi Terminali Sloggati / Sessioni Chiuse ({countSloggati})
+                        </span>
+                      </div>
+                      {countSloggati === 0 ? (
+                        <div className="py-5 text-center text-slate-500 italic bg-slate-950/60 rounded-xl border border-slate-800">
+                          Nessun logout o sessione chiusa registrata di recente.
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          {volontariSloggatiRecenti.map(({ volontario, nomeCompleto, isExpiredSession, loginDateTimeStr, logoutDateTimeStr, logoutReason, appVersionStr }) => (
+                            <div
+                              key={`out-${volontario.id}`}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl border bg-rose-950/20 border-rose-500/25"
+                            >
+                              <div className="flex flex-col gap-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-rose-500" />
+                                  <span className="font-black text-sm text-rose-200">
+                                    {nomeCompleto}
+                                  </span>
+                                  {volontario.qualifica && (
+                                    <span className="text-slate-300 font-medium">({volontario.qualifica})</span>
+                                  )}
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300 border border-indigo-500/30 font-mono text-[10px] font-bold">
+                                    📱 {appVersionStr ? `v${appVersionStr}` : 'Versione N/D'}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-4 text-[11px] font-mono text-slate-300">
+                                  {loginDateTimeStr && (
+                                    <span>
+                                      🔓 Login: <strong className="text-slate-200">{loginDateTimeStr}</strong>
+                                    </span>
+                                  )}
+                                  <span>
+                                    🔴 Logout:{' '}
+                                    <strong className="text-rose-200">
+                                      {logoutDateTimeStr ? `${isExpiredSession ? '~' : ''}${logoutDateTimeStr}` : 'N/D'}
+                                    </strong>
+                                  </span>
+                                  {logoutReason && (
+                                    <span className="font-sans text-amber-300 font-semibold">
+                                      • Motivo: {logoutReason}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[10px] font-bold ${
+                                    isExpiredSession
+                                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                      : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                  }`}
+                                >
+                                  <span>{isExpiredSession ? '⏳ Sessione scaduta (>18h)' : '🔴 Sloggato'}</span>
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -31014,7 +31289,7 @@ KM TOTALI: ${kmTot} KM`;
                 type="button"
                 onClick={() => {
                   setModalConfermaUscitaServizioAttivo(false);
-                  handleLogoutVolontario(true);
+                  handleLogoutVolontario(true, 'Uscita volontaria (con servizio attivo salvato)');
                 }}
                 className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs active:scale-95 transition-all cursor-pointer"
               >
@@ -31050,7 +31325,7 @@ KM TOTALI: ${kmTot} KM`;
                 type="button"
                 onClick={() => {
                   setModalConfermaFineTurnoVolontario(false);
-                  handleLogoutVolontario(true);
+                  handleLogoutVolontario(true, "Fine turno / Uscita manuale dall'app");
                 }}
                 className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs cursor-pointer shadow-lg shadow-red-600/30"
               >
@@ -33344,11 +33619,18 @@ KM TOTALI: ${kmTot} KM`;
               cacheActiveVolunteerPinHash(target.id, risultato.nuovoPin, true);
             }
 
+            const existingLoginAt =
+              target.ultimoLoginAt ||
+              loggedSessionsRef.current[target.id]?.loginAt ||
+              target.loggatoUpdatedAt ||
+              nowTs;
             const aggiornato: Volontario = {
               ...target,
               loggato: true,
               loggatoUpdatedAt: nowTs,
               ultimoAccesso: formatOrarioConSecondi(new Date(nowTs)),
+              ultimoLoginAt: existingLoginAt,
+              appVersion: APP_VERSION,
               ...(risultato.firmaBase64 ? { firmaBase64: risultato.firmaBase64, hasFirma: true } : {}),
               ...(risultato.nuovoPin
                 ? {
@@ -33372,6 +33654,8 @@ KM TOTALI: ${kmTot} KM`;
                   updatedAt: nowTs,
                   volontarioNome: nomeAgg || prev[aggiornato.id]?.volontarioNome,
                   mezzoScelto: aggiornato.mezzoAttivo || '',
+                  loginAt: existingLoginAt,
+                  appVersion: APP_VERSION,
                 },
               })
             );
@@ -33380,6 +33664,8 @@ KM TOTALI: ${kmTot} KM`;
               volontarioNome: nomeAgg || undefined,
               loggato: true,
               updatedAt: nowTs,
+              loginAt: existingLoginAt,
+              appVersion: APP_VERSION,
             });
 
             // Propaga subito nuovo PIN e/o Firma Digitale anche da smartphone senza login Google Operatore
@@ -33429,9 +33715,9 @@ KM TOTALI: ${kmTot} KM`;
           onAnnullaEdEsci={() => {
             setObbligoAdeguamentoCentrale(null);
             if (ruolo === 'volontario') {
-              handleLogoutVolontario(true);
+              handleLogoutVolontario(true, 'Uscita per mancato completamento firma/PIN');
             } else {
-              handleDisconnettiProfilo(true);
+              handleDisconnettiProfilo(true, 'Uscita per mancato completamento firma/PIN');
             }
           }}
         />

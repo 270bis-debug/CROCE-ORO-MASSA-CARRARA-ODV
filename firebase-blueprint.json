@@ -954,6 +954,24 @@
           "maxLength": 32,
           "description": "Optional formatted Italian time of the last GPS fix"
         },
+        "loginAtMs": {
+          "type": "integer",
+          "description": "Optional timestamp in milliseconds of the session login"
+        },
+        "logoutAtMs": {
+          "type": "integer",
+          "description": "Optional timestamp in milliseconds of the last logout"
+        },
+        "logoutReason": {
+          "type": "string",
+          "maxLength": 180,
+          "description": "Optional human-readable reason for the last logout"
+        },
+        "appVersion": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional app version running on the volunteer terminal"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

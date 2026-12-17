@@ -4113,6 +4113,10 @@ export interface VolunteerActivityRecord {
   gpsSpeed?: number;
   gpsUpdatedAtMs?: number;
   gpsOrario?: string;
+  loginAtMs?: number;
+  logoutAtMs?: number;
+  logoutReason?: string;
+  appVersion?: string;
   createdAt?: any;
   updatedAt?: any;
 }
@@ -4271,6 +4275,10 @@ export async function publishVolunteerActivityFirestore(input: {
   gpsSpeed?: number;
   gpsUpdatedAtMs?: number;
   gpsOrario?: string;
+  loginAtMs?: number;
+  logoutAtMs?: number;
+  logoutReason?: string;
+  appVersion?: string;
 }): Promise<{ ok: boolean; code?: string }> {
   const volId = String(input?.volunteerId || '').trim();
   if (!VALID_DOC_ID_REGEX.test(volId) || volId === 'vol-admin' || volId === 'admin-centrale-root') {
@@ -4327,6 +4335,21 @@ export async function publishVolunteerActivityFirestore(input: {
       }
     : {};
 
+  const sessionMetaPatch: Record<string, any> = {
+    ...(typeof input.loginAtMs === 'number' && Number.isFinite(input.loginAtMs) && input.loginAtMs > 0
+      ? { loginAtMs: Math.max(0, Math.min(4102444800000, Math.round(input.loginAtMs))) }
+      : {}),
+    ...(typeof input.logoutAtMs === 'number' && Number.isFinite(input.logoutAtMs) && input.logoutAtMs > 0
+      ? { logoutAtMs: Math.max(0, Math.min(4102444800000, Math.round(input.logoutAtMs))) }
+      : {}),
+    ...(typeof input.logoutReason === 'string' && input.logoutReason.trim()
+      ? { logoutReason: input.logoutReason.trim().slice(0, 180) }
+      : {}),
+    ...(typeof input.appVersion === 'string' && input.appVersion.trim()
+      ? { appVersion: input.appVersion.trim().slice(0, 32) }
+      : {}),
+  };
+
   const docRef = doc(db, 'volunteer_activity', volId);
 
   for (const hash of hashes) {
@@ -4340,6 +4363,7 @@ export async function publishVolunteerActivityFirestore(input: {
       verifyingPinHash: hash,
       updatedAt: serverTimestamp(),
       ...gpsPatch,
+      ...sessionMetaPatch,
       ...(hasNewFirma
         ? {
             firmaBase64: cleanFirma,
@@ -4371,6 +4395,7 @@ export async function publishVolunteerActivityFirestore(input: {
             firmaUpdatedAtMs: hasNewFirma ? firmaTs : 0,
             firmaApplied: false,
             ...gpsPatch,
+            ...sessionMetaPatch,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -4434,7 +4459,8 @@ export async function segnaFirmaVolontarioApplicataFirestore(volunteerId: string
 export async function aggiornaPresenzaVolontarioDaOperatoreFirestore(
   volunteerId: string,
   loggato: boolean,
-  timestampMs?: number
+  timestampMs?: number,
+  logoutReason?: string
 ): Promise<void> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
@@ -4445,6 +4471,8 @@ export async function aggiornaPresenzaVolontarioDaOperatoreFirestore(
     await updateDoc(doc(db, 'volunteer_activity', volId), {
       loggato: Boolean(loggato),
       lastHeartbeatMs: ts,
+      ...(!loggato ? { logoutAtMs: ts } : {}),
+      ...(!loggato && logoutReason ? { logoutReason: logoutReason.trim().slice(0, 180) } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch {

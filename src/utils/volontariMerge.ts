@@ -252,6 +252,10 @@ function mergeSingleVolontario<T extends Record<string, any>>(base: T, incoming:
 export interface LoggedSessionEntry {
   loggato: boolean;
   updatedAt?: number;
+  loginAt?: number;
+  logoutAt?: number;
+  logoutReason?: string;
+  appVersion?: string;
   volontarioNome?: string;
   mezzoScelto?: string;
   orarioInizio?: string;
@@ -278,16 +282,30 @@ export function mergeLoggedSessionsSafe(
       const existing = merged[volId];
       const prevTs = Number(existing?.updatedAt || 0);
       const incTs = Number(info.updatedAt || 0);
+      const pickDefined = <K extends keyof LoggedSessionEntry>(k: K, a?: LoggedSessionEntry, b?: LoggedSessionEntry) =>
+        b && b[k] !== undefined && b[k] !== '' ? b[k] : a?.[k];
+
       if (!existing) {
         merged[volId] = { ...info };
       } else if (incTs > prevTs) {
-        merged[volId] = { ...existing, ...info };
+        merged[volId] = {
+          ...existing,
+          ...info,
+          loginAt: pickDefined('loginAt', existing, info),
+          logoutAt: pickDefined('logoutAt', existing, info),
+          logoutReason: pickDefined('logoutReason', existing, info),
+          appVersion: pickDefined('appVersion', existing, info),
+        };
       } else if (incTs === prevTs) {
-        // A parità di timestamp, preserva loggato=true se presente
+        // A parità di timestamp, preserva loggato=true e metadati sessione se presenti
         merged[volId] = {
           ...existing,
           ...info,
           loggato: Boolean(existing.loggato || info.loggato),
+          loginAt: pickDefined('loginAt', existing, info),
+          logoutAt: pickDefined('logoutAt', existing, info),
+          logoutReason: pickDefined('logoutReason', existing, info),
+          appVersion: pickDefined('appVersion', existing, info),
         };
       }
     }

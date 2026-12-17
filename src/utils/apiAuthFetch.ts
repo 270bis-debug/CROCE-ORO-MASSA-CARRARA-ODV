@@ -31,7 +31,8 @@ function readActiveAdminPinFromStorage(): string | null {
       const parsed = JSON.parse(rawCentrale);
       const id = String(parsed?.id || '').trim();
       const pin = typeof parsed?.pin === 'string' ? parsed.pin.trim() : '';
-      if ((parsed?.isAdmin || id === 'vol-admin' || id === 'admin-centrale-root') && pin.length >= 4 && pin.length <= 16) {
+      const isRootAdmin = id === 'vol-admin' || id === 'admin-centrale-root' || (!id && Boolean(parsed?.isAdmin));
+      if (isRootAdmin && pin.length >= 4 && pin.length <= 16) {
         return pin;
       }
     }

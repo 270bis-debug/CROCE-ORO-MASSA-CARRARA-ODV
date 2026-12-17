@@ -63,6 +63,8 @@ export interface SessioneTurno {
   qualificaTurno?: string;
   mezzoScelto?: string;
   orarioInizio?: string;
+  loginAt?: number;
+  appVersion?: string;
 }
 
 interface SchermataTurnoVolontarioProps {

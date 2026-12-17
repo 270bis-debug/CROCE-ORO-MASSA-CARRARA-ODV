@@ -265,6 +265,10 @@ export interface Volontario {
   loggato?: boolean;
   loggatoUpdatedAt?: number;
   ultimoAccesso?: string;
+  ultimoLoginAt?: number;
+  ultimoLogoutAt?: number;
+  ultimoLogoutMotivo?: string;
+  appVersion?: string;
   mezzoAttivo?: string;
   ruoloTurno?: string;
   profiloCentrale?: boolean;
@@ -578,7 +582,7 @@ export interface ServerState {
   costiGestione?: any[];
   costiServizio?: any[];
   sollecitoFirmaPin?: any;
-  loggedSessions?: Record<string, { loggato: boolean; updatedAt: number; volontarioNome?: string; mezzoScelto?: string; orarioInizio?: string }>;
+  loggedSessions?: Record<string, { loggato: boolean; updatedAt: number; loginAt?: number; logoutAt?: number; logoutReason?: string; appVersion?: string; volontarioNome?: string; mezzoScelto?: string; orarioInizio?: string }>;
   catalogoMansioni?: any[];
   categorieMansioni?: any[];
   mansioniConfigUpdatedAt?: number;
@@ -1455,6 +1459,10 @@ function reconcileVolontariConLoggedSessions(): boolean {
     normalizedSessions[volId] = {
       loggato: Boolean(entry.loggato),
       updatedAt: typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) ? entry.updatedAt : Date.now(),
+      ...(typeof entry.loginAt === 'number' && Number.isFinite(entry.loginAt) ? { loginAt: entry.loginAt } : {}),
+      ...(typeof entry.logoutAt === 'number' && Number.isFinite(entry.logoutAt) ? { logoutAt: entry.logoutAt } : {}),
+      ...(entry.logoutReason ? { logoutReason: entry.logoutReason } : {}),
+      ...(entry.appVersion ? { appVersion: entry.appVersion } : {}),
       ...(entry.volontarioNome ? { volontarioNome: entry.volontarioNome } : {}),
       ...(entry.mezzoScelto !== undefined ? { mezzoScelto: entry.mezzoScelto } : {}),
       ...(entry.orarioInizio ? { orarioInizio: entry.orarioInizio } : {}),
@@ -4848,22 +4856,41 @@ async function startServer() {
               const existing = state.loggedSessions[targetVolId];
               const existingTs = typeof existing?.updatedAt === 'number' && Number.isFinite(existing.updatedAt) ? existing.updatedAt : 0;
               if (nowTs >= existingTs) {
+                const isLogged = !!data.attivo;
+                const loginAt = isLogged
+                  ? (typeof data?.loginAt === 'number' && data.loginAt > 0 ? data.loginAt : existing?.loginAt || nowTs)
+                  : existing?.loginAt;
+                const logoutAt = !isLogged
+                  ? (typeof data?.logoutAt === 'number' && data.logoutAt > 0 ? data.logoutAt : nowTs)
+                  : existing?.logoutAt;
+                const logoutReason = !isLogged
+                  ? String(data?.logoutReason || existing?.logoutReason || 'Uscita manuale dall\'app').trim()
+                  : existing?.logoutReason;
+                const appVersion = String(data?.appVersion || existing?.appVersion || '').trim() || undefined;
                 state.loggedSessions[targetVolId] = {
-                  loggato: !!data.attivo,
+                  loggato: isLogged,
                   updatedAt: nowTs,
+                  ...(loginAt ? { loginAt } : {}),
+                  ...(logoutAt ? { logoutAt } : {}),
+                  ...(logoutReason ? { logoutReason } : {}),
+                  ...(appVersion ? { appVersion } : {}),
                   volontarioNome: data.volontarioNome || existing?.volontarioNome || undefined,
-                  mezzoScelto: data.attivo ? (data.mezzoScelto || '') : '',
+                  mezzoScelto: isLogged ? (data.mezzoScelto || '') : '',
                   orarioInizio: data.orarioInizio || existing?.orarioInizio || undefined
                 };
                 state.volontari = state.volontari.map(v =>
                   v.id === targetVolId
                     ? {
                         ...v,
-                        loggato: !!data.attivo,
+                        loggato: isLogged,
                         loggatoUpdatedAt: nowTs,
-                        ...(data.attivo ? { ultimoAccesso: formatTimeItaly(new Date(nowTs), true) } : {}),
+                        ...(isLogged ? { ultimoAccesso: formatTimeItaly(new Date(loginAt || nowTs), true) } : {}),
+                        ...(loginAt ? { ultimoLoginAt: loginAt } : {}),
+                        ...(logoutAt ? { ultimoLogoutAt: logoutAt } : {}),
+                        ...(logoutReason ? { ultimoLogoutMotivo: logoutReason } : {}),
+                        ...(appVersion ? { appVersion } : {}),
                         inTurno: Boolean(hasTimbraturaApertaServer(v, state.timbrature || [])),
-                        mezzoAttivo: data.attivo ? (data.mezzoScelto || '') : ''
+                        mezzoAttivo: isLogged ? (data.mezzoScelto || '') : ''
                       }
                     : v
                 );
@@ -4923,14 +4950,29 @@ async function startServer() {
             const nextMezzo = incomingLoggato
               ? (data?.mezzoScelto !== undefined ? String(data.mezzoScelto || '') : (existing?.mezzoScelto || ''))
               : '';
+            const loginAt = incomingLoggato
+              ? (typeof data?.loginAt === 'number' && data.loginAt > 0 ? data.loginAt : existing?.loginAt || nowTs)
+              : existing?.loginAt;
+            const logoutAt = !incomingLoggato
+              ? (typeof data?.logoutAt === 'number' && data.logoutAt > 0 ? data.logoutAt : nowTs)
+              : existing?.logoutAt;
+            const logoutReason = !incomingLoggato
+              ? String(data?.logoutReason || existing?.logoutReason || 'Uscita manuale dall\'app').trim()
+              : existing?.logoutReason;
+            const appVersion = String(data?.appVersion || existing?.appVersion || '').trim() || undefined;
             const statusChanged =
               !existing ||
               Boolean(existing.loggato) !== incomingLoggato ||
-              (existing.mezzoScelto || '') !== nextMezzo;
+              (existing.mezzoScelto || '') !== nextMezzo ||
+              (appVersion && existing.appVersion !== appVersion);
 
             state.loggedSessions[targetVolId] = {
               loggato: incomingLoggato,
               updatedAt: nowTs,
+              ...(loginAt ? { loginAt } : {}),
+              ...(logoutAt ? { logoutAt } : {}),
+              ...(logoutReason ? { logoutReason } : {}),
+              ...(appVersion ? { appVersion } : {}),
               volontarioNome: data?.volontarioNome || existing?.volontarioNome || undefined,
               mezzoScelto: nextMezzo,
               orarioInizio: data?.orarioInizio || existing?.orarioInizio || undefined
@@ -4944,6 +4986,7 @@ async function startServer() {
                 Boolean(v.loggato) !== incomingLoggato ||
                 (v.loggatoUpdatedAt || 0) < nowTs ||
                 Boolean(v.inTurno) !== nextInTurno ||
+                (appVersion && v.appVersion !== appVersion) ||
                 (data?.mezzoScelto !== undefined && (v.mezzoAttivo || '') !== nextMezzo)
               ) {
                 volChanged = true;
@@ -4951,7 +4994,11 @@ async function startServer() {
                   ...v,
                   loggato: incomingLoggato,
                   loggatoUpdatedAt: nowTs,
-                  ...(incomingLoggato && !v.ultimoAccesso ? { ultimoAccesso: formatTimeItaly(new Date(nowTs), true) } : {}),
+                  ...(incomingLoggato && !v.ultimoAccesso ? { ultimoAccesso: formatTimeItaly(new Date(loginAt || nowTs), true) } : {}),
+                  ...(loginAt ? { ultimoLoginAt: loginAt } : {}),
+                  ...(logoutAt ? { ultimoLogoutAt: logoutAt } : {}),
+                  ...(logoutReason ? { ultimoLogoutMotivo: logoutReason } : {}),
+                  ...(appVersion ? { appVersion } : {}),
                   inTurno: nextInTurno,
                   ...(data?.mezzoScelto !== undefined ? { mezzoAttivo: nextMezzo } : {})
                 };
@@ -11570,40 +11617,57 @@ async function startServer() {
       const MITTENTE_UFFICIALE = 'CROCE ORO MASSA CARRARA OdV - Sistemi Automatizzati';
       const EMAIL_MITTENTE_UFFICIALE = 'sistemiautomatizzati@croceoro.org';
 
-      const smtpHost = process.env.SMTP_HOST || 'mail.tophost.it';
-      const smtpPass = process.env.SMTP_PASS || '';
+      const smtpHost = (process.env.SMTP_HOST || '').trim() || 'mail.tophost.it';
+      const smtpPass = (process.env.SMTP_PASS || '').trim();
       const smtpPort = Number(process.env.SMTP_PORT) || 587;
-      const isSecure = smtpPort === 465;
+      const candidatePorts =
+        (process.env.SMTP_PORT || '').trim()
+          ? [smtpPort]
+          : Array.from(new Set([smtpPort, 465]));
 
       const candidateUsers = Array.from(new Set([
+        (process.env.SMTP_USER || '').trim(),
         'croceoro.org10175',
-        'croceoro.org',
         'sistemiautomatizzati@croceoro.org',
-        process.env.SMTP_USER
+        'croceoro.org',
       ].filter(Boolean) as string[]));
 
       let transporter: any = null;
       let smtpInitError: string | null = null;
 
-      for (const candidate of candidateUsers) {
-        try {
-          const t = nodemailer.createTransport({
-            host: smtpHost,
-            port: smtpPort,
-            secure: isSecure,
-            auth: {
-              user: candidate,
-              pass: smtpPass
-            },
-            tls: {
-              rejectUnauthorized: false
+      if (!smtpPass) {
+        smtpInitError = 'Servizio SMTP non configurato sul server (variabile SMTP_PASS assente).';
+      } else {
+        outerPortLoop:
+        for (const port of candidatePorts) {
+          for (const candidate of candidateUsers) {
+            const t = nodemailer.createTransport({
+              host: smtpHost,
+              port,
+              secure: port === 465,
+              pool: true,
+              maxConnections: 1,
+              maxMessages: 100,
+              auth: {
+                user: candidate,
+                pass: smtpPass
+              },
+              tls: {
+                rejectUnauthorized: false
+              },
+              connectionTimeout: 10_000,
+              greetingTimeout: 10_000,
+              socketTimeout: 15_000
+            });
+            try {
+              await t.verify();
+              transporter = t;
+              break outerPortLoop;
+            } catch (e: any) {
+              smtpInitError = e?.message || 'Errore verifica SMTP';
+              try { t.close(); } catch {}
             }
-          });
-          await t.verify();
-          transporter = t;
-          break;
-        } catch (e: any) {
-          smtpInitError = e?.message || 'Errore verifica SMTP';
+          }
         }
       }
 
@@ -11742,6 +11806,8 @@ async function startServer() {
           console.error(`[Sollecito Firma/PIN] Errore SMTP per ${emailDest}:`, errSend?.message);
         }
       }
+
+      try { transporter?.close?.(); } catch {}
 
       const now = new Date();
       const campaign = {

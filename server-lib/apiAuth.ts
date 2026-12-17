@@ -410,18 +410,54 @@ function getAuthPgPool(): Pool | null {
       connStr.includes('localhost') ||
       connStr.includes('127.0.0.1') ||
       connStr.includes('sslmode=disable');
-    const allowSelfSigned = process.env.POSTGRES_SSL_ALLOW_SELF_SIGNED === 'true';
+    const requireStrictSsl =
+      process.env.POSTGRES_SSL_STRICT === 'true' ||
+      connStr.includes('sslmode=verify-full') ||
+      connStr.includes('sslmode=verify-ca');
+    let cleanConnStr = connStr;
+    if (!isLocal && !requireStrictSsl) {
+      try {
+        const u = new URL(connStr);
+        const sm = (u.searchParams.get('sslmode') || '').toLowerCase();
+        if (sm === 'require' || sm === 'prefer' || sm === 'allow') {
+          u.searchParams.delete('sslmode');
+          cleanConnStr = u.toString();
+        }
+      } catch {}
+    }
     authPgPool = new Pool({
-      connectionString: connStr,
+      connectionString: cleanConnStr,
       max: 2,
       idleTimeoutMillis: 15_000,
-      connectionTimeoutMillis: 6_000,
+      connectionTimeoutMillis: 15_000,
       ...(isLocal
         ? {}
-        : { ssl: allowSelfSigned ? { rejectUnauthorized: false } : true }),
+        : { ssl: requireStrictSsl ? true : { rejectUnauthorized: false } }),
     });
+    authPgPool.on('error', () => {});
   }
   return authPgPool;
+}
+
+function extractAdminHashesFromVolontariList(list: any[]): string[] {
+  const candidateHashes: string[] = [];
+  for (const v of list) {
+    if (!v || typeof v !== 'object') continue;
+    const vid = String(v.id || '').trim();
+    if (vid !== 'vol-admin' && vid !== 'admin-centrale-root') continue;
+    const pin = String(v.pin || '').trim();
+    if (/^\d{4,16}$/.test(pin)) {
+      candidateHashes.push(crypto.createHash('sha256').update(`pin:vol-admin:${pin}`).digest('hex'));
+      candidateHashes.push(
+        crypto.createHash('sha256').update(`pin:admin-centrale-root:${pin}`).digest('hex')
+      );
+    }
+    const storedH = typeof v.pinHash === 'string' ? v.pinHash.trim().toLowerCase() : '';
+    if (/^[0-9a-f]{64}$/.test(storedH)) {
+      candidateHashes.push(storedH);
+    }
+  }
+  return candidateHashes;
 }
 
 export async function verifyAdminPinHashOnServer(providedAdminHash: string): Promise<boolean> {
@@ -443,40 +479,43 @@ export async function verifyAdminPinHashOnServer(providedAdminHash: string): Pro
     }
   }
 
-  // Fallback sul record server-side 'vol-admin' / 'admin-centrale-root' salvato su Postgres (zero PIN hardcodati)
+  // Fallback sul record server-side 'vol-admin' / 'admin-centrale-root' salvato su Postgres o storage locale
   try {
-    if (storedAdminHashesCache && storedAdminHashesCache.expMs > Date.now()) {
+    if (storedAdminHashesCache && storedAdminHashesCache.expMs > Date.now() && storedAdminHashesCache.hashes.length > 0) {
       return storedAdminHashesCache.hashes.some((h) => timingSafeHexEqual(cleanHash, h));
     }
     const pool = getAuthPgPool();
-    if (!pool) return false;
-    const res = await pool.query(
-      `SELECT payload FROM croce_oro_sync_shards WHERE shard_id = 'volontari' LIMIT 1`
-    );
-    const payload = res.rows?.[0]?.payload;
-    const list = Array.isArray(payload?.volontari) ? payload.volontari : [];
-    const candidateHashes: string[] = [];
-    for (const v of list) {
-      if (!v || typeof v !== 'object') continue;
-      const vid = String(v.id || '').trim();
-      if (vid !== 'vol-admin' && vid !== 'admin-centrale-root') continue;
-      const pin = String(v.pin || '').trim();
-      if (/^\d{4,16}$/.test(pin)) {
-        candidateHashes.push(crypto.createHash('sha256').update(`pin:vol-admin:${pin}`).digest('hex'));
-        candidateHashes.push(
-          crypto.createHash('sha256').update(`pin:admin-centrale-root:${pin}`).digest('hex')
-        );
-      }
-      const storedH = typeof v.pinHash === 'string' ? v.pinHash.trim().toLowerCase() : '';
-      if (/^[0-9a-f]{64}$/.test(storedH)) {
-        candidateHashes.push(storedH);
+    if (pool) {
+      const res = await pool.query(
+        `SELECT payload FROM croce_oro_sync_shards WHERE shard_id = 'volontari' LIMIT 1`
+      );
+      const payload = res.rows?.[0]?.payload;
+      const list = Array.isArray(payload?.volontari) ? payload.volontari : [];
+      const candidateHashes = extractAdminHashesFromVolontariList(list);
+      if (candidateHashes.length > 0) {
+        storedAdminHashesCache = { hashes: candidateHashes, expMs: Date.now() + 30_000 };
+        return candidateHashes.some((h) => timingSafeHexEqual(cleanHash, h));
       }
     }
-    storedAdminHashesCache = { hashes: candidateHashes, expMs: Date.now() + 30_000 };
-    return candidateHashes.some((h) => timingSafeHexEqual(cleanHash, h));
-  } catch {
-    return false;
+  } catch {}
+
+  if (process.env.VERCEL !== '1' && process.env.VERCEL !== 'true') {
+    try {
+      const localShardsPath = path.resolve(process.cwd(), 'data', 'pin_sync_shards.json');
+      if (fs.existsSync(localShardsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(localShardsPath, 'utf8'));
+        const list = Array.isArray(parsed?.volontari?.payload?.volontari)
+          ? parsed.volontari.payload.volontari
+          : [];
+        const localHashes = extractAdminHashesFromVolontariList(list);
+        if (localHashes.some((h) => timingSafeHexEqual(cleanHash, h))) {
+          return true;
+        }
+      }
+    } catch {}
   }
+
+  return false;
 }
 
 export async function verifyApiCaller(req: IncomingMessage): Promise<VerifiedApiCaller> {

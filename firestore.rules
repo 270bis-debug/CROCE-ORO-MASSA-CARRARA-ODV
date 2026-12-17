@@ -847,6 +847,10 @@ service cloud.firestore {
           'gpsSpeed',
           'gpsUpdatedAtMs',
           'gpsOrario',
+          'loginAtMs',
+          'logoutAtMs',
+          'logoutReason',
+          'appVersion',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -887,6 +891,10 @@ service cloud.firestore {
         (!('gpsSpeed' in data) || (data.gpsSpeed is number && data.gpsSpeed >= -1 && data.gpsSpeed <= 500)) &&
         (!('gpsUpdatedAtMs' in data) || (data.gpsUpdatedAtMs is int && data.gpsUpdatedAtMs >= 0 && data.gpsUpdatedAtMs <= 4102444800000)) &&
         (!('gpsOrario' in data) || (data.gpsOrario is string && data.gpsOrario.size() <= 32)) &&
+        (!('loginAtMs' in data) || (data.loginAtMs is int && data.loginAtMs >= 0 && data.loginAtMs <= 4102444800000)) &&
+        (!('logoutAtMs' in data) || (data.logoutAtMs is int && data.logoutAtMs >= 0 && data.logoutAtMs <= 4102444800000)) &&
+        (!('logoutReason' in data) || (data.logoutReason is string && data.logoutReason.size() <= 180)) &&
+        (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 32)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         data.updatedAt == request.time;
@@ -2000,6 +2008,10 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'loggato',
               'lastHeartbeatMs',
+              'loginAtMs',
+              'logoutAtMs',
+              'logoutReason',
+              'appVersion',
               'firmaBase64',
               'firmaUpdatedAtMs',
               'firmaApplied',
@@ -2024,6 +2036,10 @@ service cloud.firestore {
                 'gpsSpeed',
                 'gpsUpdatedAtMs',
                 'gpsOrario',
+                'loginAtMs',
+                'logoutAtMs',
+                'logoutReason',
+                'appVersion',
                 'verifyingPinHash',
                 'updatedAt'
               ]) ||
@@ -2047,6 +2063,10 @@ service cloud.firestore {
                   'gpsSpeed',
                   'gpsUpdatedAtMs',
                   'gpsOrario',
+                  'loginAtMs',
+                  'logoutAtMs',
+                  'logoutReason',
+                  'appVersion',
                   'verifyingPinHash',
                   'updatedAt'
                 ])

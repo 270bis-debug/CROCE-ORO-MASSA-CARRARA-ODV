@@ -173,23 +173,73 @@ function verifySessionToken(rawToken: string): PinSyncAuthContext | null {
 let pgPool: Pool | null = null;
 let pgSchemaReady: Promise<void> | null = null;
 
+function buildPgPoolConfig(connStr: string, maxPool = 5) {
+  const isLocal =
+    connStr.includes('localhost') ||
+    connStr.includes('127.0.0.1') ||
+    connStr.includes('sslmode=disable');
+  const requireStrictSsl =
+    process.env.POSTGRES_SSL_STRICT === 'true' ||
+    connStr.includes('sslmode=verify-full') ||
+    connStr.includes('sslmode=verify-ca');
+
+  let cleanConnStr = connStr;
+  if (!isLocal && !requireStrictSsl) {
+    try {
+      const u = new URL(connStr);
+      const sm = (u.searchParams.get('sslmode') || '').toLowerCase();
+      if (sm === 'require' || sm === 'prefer' || sm === 'allow') {
+        u.searchParams.delete('sslmode');
+        cleanConnStr = u.toString();
+      }
+    } catch {}
+  }
+
+  return {
+    connectionString: cleanConnStr,
+    max: maxPool,
+    idleTimeoutMillis: 15_000,
+    connectionTimeoutMillis: 15_000,
+    ...(isLocal
+      ? {}
+      : { ssl: requireStrictSsl ? true : { rejectUnauthorized: false } }),
+  };
+}
+
+function isTransientPgError(err: any): boolean {
+  const code = String(err?.code || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    code === 'ECONNREFUSED' ||
+    code === '57P01' ||
+    code === '57P03' ||
+    msg.includes('timeout') ||
+    msg.includes('connection terminated') ||
+    msg.includes('the database system is starting up')
+  );
+}
+
+async function queryPgWithRetry<T = any>(pool: Pool, sql: string, params: any[] = []): Promise<T> {
+  try {
+    return (await pool.query(sql, params)) as T;
+  } catch (err: any) {
+    if (isTransientPgError(err)) {
+      await new Promise((r) => setTimeout(r, 450));
+      return (await pool.query(sql, params)) as T;
+    }
+    throw err;
+  }
+}
+
 function getPgPool(): Pool | null {
   const connStr = getPostgresConnectionString();
   if (!connStr) return null;
   if (!pgPool) {
-    const isLocal =
-      connStr.includes('localhost') ||
-      connStr.includes('127.0.0.1') ||
-      connStr.includes('sslmode=disable');
-    const allowSelfSigned = process.env.POSTGRES_SSL_ALLOW_SELF_SIGNED === 'true';
-    pgPool = new Pool({
-      connectionString: connStr,
-      max: 5,
-      idleTimeoutMillis: 15_000,
-      connectionTimeoutMillis: 8_000,
-      ...(isLocal
-        ? {}
-        : { ssl: allowSelfSigned ? { rejectUnauthorized: false } : true }),
+    pgPool = new Pool(buildPgPoolConfig(connStr, 5));
+    pgPool.on('error', (err) => {
+      console.warn('[PinSync] Postgres idle pool error:', err?.message || err);
     });
   }
   return pgPool;
@@ -197,16 +247,16 @@ function getPgPool(): Pool | null {
 
 async function ensurePgSchema(pool: Pool): Promise<void> {
   if (!pgSchemaReady) {
-    pgSchemaReady = pool
-      .query(
-        `CREATE TABLE IF NOT EXISTS croce_oro_sync_shards (
-          shard_id TEXT PRIMARY KEY,
-          version BIGINT NOT NULL DEFAULT 1,
-          payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-          updated_by TEXT NOT NULL DEFAULT '',
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )`
-      )
+    pgSchemaReady = queryPgWithRetry(
+      pool,
+      `CREATE TABLE IF NOT EXISTS croce_oro_sync_shards (
+        shard_id TEXT PRIMARY KEY,
+        version BIGINT NOT NULL DEFAULT 1,
+        payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_by TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`
+    )
       .then(() => undefined)
       .catch((err) => {
         pgSchemaReady = null;
@@ -248,7 +298,8 @@ async function readAllShardsFromStore(): Promise<Record<string, StoredShardRecor
     const pool = getPgPool();
     if (!pool) return {};
     await ensurePgSchema(pool);
-    const res = await pool.query(
+    const res = await queryPgWithRetry(
+      pool,
       'SELECT shard_id, version, payload, updated_by, updated_at FROM croce_oro_sync_shards'
     );
     const out: Record<string, StoredShardRecord> = {};
@@ -275,7 +326,8 @@ async function readSingleShardFromStore(shardId: PinSyncShardId): Promise<Stored
     const pool = getPgPool();
     if (!pool) return null;
     await ensurePgSchema(pool);
-    const res = await pool.query(
+    const res = await queryPgWithRetry(
+      pool,
       'SELECT shard_id, version, payload, updated_by, updated_at FROM croce_oro_sync_shards WHERE shard_id = $1',
       [shardId]
     );
@@ -302,7 +354,8 @@ async function writeSingleShardToStore(record: StoredShardRecord): Promise<Store
     const pool = getPgPool();
     if (!pool) throw new Error('Pool Postgres non disponibile.');
     await ensurePgSchema(pool);
-    const res = await pool.query(
+    const res = await queryPgWithRetry(
+      pool,
       `INSERT INTO croce_oro_sync_shards (shard_id, version, payload, updated_by, updated_at)
        VALUES ($1, $2, $3::jsonb, $4, NOW())
        ON CONFLICT (shard_id) DO UPDATE SET
@@ -1270,11 +1323,17 @@ export async function handlePinSyncHttpRequest(
 
     send(405, { ok: false, error: 'Metodo non supportato.' });
   } catch (err: any) {
-    console.error('[PinSync] Errore server:', err?.message || err);
+    console.error('[PinSync] Errore server:', err?.code || '', err?.message || err);
+    const rawDetail = String(err?.code || err?.message || 'Errore sconosciuto')
+      .replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[db-url]')
+      .replace(/[\r\n]+/g, ' ')
+      .trim()
+      .slice(0, 180);
     send(500, {
       ok: false,
       storageMode,
-      error: 'Errore di comunicazione con il database di sincronizzazione PIN.',
+      errorCode: typeof err?.code === 'string' ? err.code : undefined,
+      error: `Errore di comunicazione con il database di sincronizzazione PIN (${rawDetail}).`,
     });
   }
 }

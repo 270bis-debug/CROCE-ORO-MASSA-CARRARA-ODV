@@ -262,15 +262,40 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
       }
       const inviate = Array.isArray(data.emailsInviate) ? data.emailsInviate.length : 0;
       const saltate = Array.isArray(data.emailsSaltate) ? data.emailsSaltate.length : 0;
-      const errori = Array.isArray(data.erroriSmtp) ? data.erroriSmtp.length : 0;
+      const erroriList: Array<{ nome?: string; email?: string; errore?: string }> = Array.isArray(data.erroriSmtp)
+        ? data.erroriSmtp
+        : [];
+      const errori = erroriList.length;
       const tot = Number(data.totaleSenzaFirma || 0);
+
+      const dettagliRighe: string[] = [];
+      if (saltate > 0) {
+        dettagliRighe.push(
+          `Email non inviate per indirizzo assente/segnaposto: ${(data.emailsSaltate || [])
+            .map((x: any) => `${x.nome} (${x.email})`)
+            .join(', ')}`
+        );
+      }
+      if (errori > 0) {
+        const groupedErrors = new Map<string, string[]>();
+        for (const item of erroriList) {
+          const msg = String(item?.errore || 'Errore invio SMTP').trim();
+          const label = `${item?.nome || 'Volontario'} (${item?.email || '-'})`;
+          const arr = groupedErrors.get(msg) || [];
+          arr.push(label);
+          groupedErrors.set(msg, arr);
+        }
+        for (const [msg, targets] of groupedErrors.entries()) {
+          dettagliRighe.push(
+            `Motivo errore SMTP (${targets.length}): ${msg}${targets.length <= 5 ? ` — ${targets.join(', ')}` : ''}`
+          );
+        }
+      }
+
       setEsitoSollecitoFirma({
         ok: errori === 0,
         testo: `Sollecito inviato: notifica in-app attiva per ${tot} account senza firma • ${inviate} email inviate${saltate > 0 ? ` • ${saltate} senza email valida` : ''}${errori > 0 ? ` • ${errori} errori SMTP` : ''}.`,
-        dettaglio:
-          saltate > 0
-            ? `Email non inviate per indirizzo assente/segnaposto: ${(data.emailsSaltate || []).map((x: any) => `${x.nome} (${x.email})`).join(', ')}`
-            : undefined
+        dettaglio: dettagliRighe.length > 0 ? dettagliRighe.join('\n') : undefined
       });
       onNotificaRadio?.(
         `📢 SOLLECITO FIRMA & PIN: Inviata notifica in-app a ${tot} account senza firma e ${inviate} email ufficiali.`,
@@ -2032,7 +2057,7 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
               <div className="space-y-1">
                 <p className="font-bold">{esitoSollecitoFirma.testo}</p>
                 {esitoSollecitoFirma.dettaglio && (
-                  <p className="text-[11px] opacity-90">{esitoSollecitoFirma.dettaglio}</p>
+                  <p className="text-[11px] opacity-90 whitespace-pre-line">{esitoSollecitoFirma.dettaglio}</p>
                 )}
               </div>
               <button
