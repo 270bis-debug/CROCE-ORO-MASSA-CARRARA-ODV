@@ -69,11 +69,12 @@ export function generaSchedaVestiarioPDF(volontario: Volontario): jsPDF {
     const photoX = pageWidth - margin - photoWidth - 4;
     const photoY = currentY + 8;
     try {
+      const imgFmt = String(volontario.fotoBase64).toLowerCase().startsWith('data:image/png') ? 'PNG' : 'JPEG';
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(71, 85, 105);
       doc.setLineWidth(0.3);
       doc.roundedRect(photoX - 1, photoY - 1, photoWidth + 2, photoHeight + 2, 1, 1, 'FD');
-      doc.addImage(volontario.fotoBase64, 'JPEG', photoX, photoY, photoWidth, photoHeight, undefined, 'FAST');
+      doc.addImage(volontario.fotoBase64, imgFmt, photoX, photoY, photoWidth, photoHeight, undefined, 'FAST');
     } catch {
       photoWidth = 0;
     }

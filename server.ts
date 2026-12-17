@@ -563,6 +563,7 @@ export interface ServerState {
   notificheBachecaRecenti?: NotificaBachecaRecord[];
   giornaleBordo?: any[];
   codiciEliminati?: string[];
+  codiciServiziChiusi?: string[];
   magazzinoParti?: any[];
   magazzinoMezzi?: any[];
   magazzinoMezziUpdatedAt?: number;
@@ -911,6 +912,38 @@ function ensureCodiciEliminati(codici?: any[]): string[] {
   return arr.length > 300 ? ['CO-VET-ROSSO-2026-001', ...arr.slice(-299)] : arr;
 }
 
+function isServizioConclusoServer(s: any): boolean {
+  if (!s || typeof s !== 'object') return false;
+  if (s.inAttesaInizio) return false;
+  return Boolean(
+    s.inAttesaKm ||
+    s.tempi?.rientro ||
+    Number(s.kmFine || 0) > 0 ||
+    s.pdfBase64 ||
+    s.annullata
+  );
+}
+
+function ensureCodiciServiziChiusi(codici?: any[], archivio?: any[]): string[] {
+  const set = new Set<string>(['CO-VET-ROSSO-2026-001']);
+  if (Array.isArray(codici)) {
+    codici.forEach((c) => {
+      if (typeof c === 'string' && c.trim()) {
+        set.add(c.trim());
+      }
+    });
+  }
+  if (Array.isArray(archivio)) {
+    archivio.forEach((s) => {
+      if (isServizioConclusoServer(s) && typeof s?.codice === 'string' && s.codice.trim()) {
+        set.add(s.codice.trim());
+      }
+    });
+  }
+  const arr = Array.from(set);
+  return arr.length > 300 ? ['CO-VET-ROSSO-2026-001', ...arr.slice(-299)] : arr;
+}
+
 const LEGACY_MOCK_CORSI_IDS_SERVER = new Set([
   'corso-psv-01',
   'corso-aut-01',
@@ -1103,6 +1136,7 @@ function loadPersistedState(): ServerState {
           notificheBachecaRecenti: Array.isArray(parsed.notificheBachecaRecenti) ? mergeNotificheBachecaRecenti([], parsed.notificheBachecaRecenti) : [],
           giornaleBordo: Array.isArray(parsed.giornaleBordo) ? parsed.giornaleBordo : [],
           codiciEliminati: ensureCodiciEliminati(parsed.codiciEliminati),
+          codiciServiziChiusi: ensureCodiciServiziChiusi(parsed.codiciServiziChiusi, parsed.serviziArchivio),
           magazzinoParti: filterDemoMagazzinoParti(parsed.magazzinoParti),
           magazzinoMezzi: filterDemoMagazzinoMezzi(parsed.magazzinoMezzi),
           magazzinoMezziUpdatedAt: typeof parsed.magazzinoMezziUpdatedAt === 'number' ? parsed.magazzinoMezziUpdatedAt : 0,
@@ -1303,6 +1337,7 @@ function loadPersistedState(): ServerState {
     notificheBachecaRecenti: [],
     giornaleBordo: [],
     codiciEliminati: ['CO-VET-ROSSO-2026-001'],
+    codiciServiziChiusi: ensureCodiciServiziChiusi([], INITIAL_SERVIZI),
     magazzinoParti: [],
     magazzinoMezzi: [],
     magazzinoMezziUpdatedAt: 0,
@@ -2923,12 +2958,16 @@ async function startServer() {
               break;
             }
 
-            if (!isManualDispatch && Array.isArray(state.codiciEliminati) && state.codiciEliminati.includes(cod)) {
-              console.warn(`[Server] Bloccata risincronizzazione automatica di servizio già eliminato/annullato: ${cod}`);
+            const isAlreadyEliminatedOrClosed =
+              (Array.isArray(state.codiciEliminati) && state.codiciEliminati.includes(cod)) ||
+              (Array.isArray(state.codiciServiziChiusi) && state.codiciServiziChiusi.includes(cod));
+            if (!isManualDispatch && isAlreadyEliminatedOrClosed) {
+              console.warn(`[Server] Bloccata risincronizzazione automatica di servizio già eliminato/chiuso/annullato: ${cod}`);
               const clearMsg = {
                 type: 'MISSION_CLEARED',
                 forceClear: true,
-                codiceEliminato: cod
+                codiceEliminato: cod,
+                codiciServiziChiusi: state.codiciServiziChiusi || []
               };
               if (excludeClient && excludeClient.readyState === WebSocket.OPEN) {
                 try { excludeClient.send(JSON.stringify(clearMsg)); } catch {}
@@ -2940,6 +2979,9 @@ async function startServer() {
             const { _manualDispatch: _ignoredFlag, ...missionPayload } = data;
             if (isManualDispatch && Array.isArray(state.codiciEliminati)) {
               state.codiciEliminati = state.codiciEliminati.filter(c => c === 'CO-VET-ROSSO-2026-001' || c !== cod);
+            }
+            if (isManualDispatch && Array.isArray(state.codiciServiziChiusi)) {
+              state.codiciServiziChiusi = state.codiciServiziChiusi.filter(c => c === 'CO-VET-ROSSO-2026-001' || c !== cod);
             }
 
             const urg = missionPayload.urgenza || 'VERDE';
@@ -4933,6 +4975,7 @@ async function startServer() {
             const clearedCod = data?.codice || state.activeMission?.codice;
             if (clearedCod) {
               state.codiciEliminati = ensureCodiciEliminati([...(state.codiciEliminati || []), clearedCod]);
+              state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), clearedCod]);
             }
             state.activeMission = null;
             state.letturaConfermata = false;
@@ -4955,6 +4998,8 @@ async function startServer() {
               type: 'MISSION_CLEARED',
               forceClear: true,
               codiceEliminato: clearedCod,
+              clearedCode: clearedCod,
+              codiciServiziChiusi: state.codiciServiziChiusi,
               notification: notif
             });
             break;
@@ -5039,15 +5084,28 @@ async function startServer() {
                 state.serviziArchivio = [nuovoServizio, ...state.serviziArchivio];
               }
 
-              persistState();
+              const isSchedaConclusa = isServizioConclusoServer(nuovoServizio);
+              if (isSchedaConclusa) {
+                state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), nuovoServizio.codice]);
+              }
 
-              const isSchedaConclusa = Boolean(
-                !nuovoServizio.inAttesaInizio &&
-                (nuovoServizio.inAttesaKm ||
-                  nuovoServizio.tempi?.rientro ||
-                  Number(nuovoServizio.kmFine || 0) > 0 ||
-                  nuovoServizio.annullata)
+              // Svuota subito activeMission sul server appena il servizio viene concluso o archiviato
+              const clearedMatchingActive = Boolean(
+                isSchedaConclusa &&
+                state.activeMission &&
+                state.activeMission.codice === nuovoServizio.codice
               );
+              if (clearedMatchingActive) {
+                state.activeMission = null;
+                state.letturaConfermata = false;
+                state.operativeTimes = {};
+                state.kmInizio = '';
+                state.kmFine = '';
+                state.datiDestinazione = null;
+                state.ringing = { active: false, source: '', soundType: 'telefono', timestamp: 0 };
+              }
+
+              persistState();
 
               const notif: RadioNotification = {
                 id: generateUniqueNotifId(),
@@ -5063,17 +5121,19 @@ async function startServer() {
                 type: 'SERVICE_ARCHIVED',
                 servizio: nuovoServizio,
                 serviziArchivio: state.serviziArchivio,
+                codiciServiziChiusi: state.codiciServiziChiusi,
                 notification: notif
               });
 
-              // Il servizio è stato salvato nel database archivio.
-              // Marca completata = true SOLO se il servizio è effettivamente concluso (non quando viene inserito in lilla in attesa di partenza!).
-              if (isSchedaConclusa && state.activeMission && state.activeMission.codice === nuovoServizio.codice) {
-                state.activeMission.completata = true;
-                state.operativeTimes = nuovoServizio.tempi || state.operativeTimes;
-                state.kmInizio = String(nuovoServizio.kmInizio || state.kmInizio);
-                state.kmFine = String(nuovoServizio.kmFine || state.kmFine);
-                persistState();
+              if (clearedMatchingActive) {
+                broadcast({
+                  type: 'MISSION_CLEARED',
+                  forceClear: false,
+                  archivedClear: true,
+                  clearedCode: nuovoServizio.codice,
+                  codiciServiziChiusi: state.codiciServiziChiusi,
+                  notification: notif
+                });
               }
             }
             break;
@@ -5103,6 +5163,7 @@ async function startServer() {
                   .replace(/KM INIZIO: [^\n]*/, `KM INIZIO: ${ini} | KM FINE: ${fin}`)
                   .replace(/KM TOTALI PERCORSI: [^\n]*/, `KM TOTALI PERCORSI: ${tot} KM`);
 
+                state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), serv.codice || data.codice]);
                 persistState();
 
                 const notif: RadioNotification = {
@@ -5117,6 +5178,7 @@ async function startServer() {
                   type: 'SERVICE_KM_UPDATED',
                   servizio: serv,
                   serviziArchivio: state.serviziArchivio,
+                  codiciServiziChiusi: state.codiciServiziChiusi,
                   notification: notif
                 });
 
@@ -5132,6 +5194,10 @@ async function startServer() {
 
                   broadcast({
                     type: 'MISSION_CLEARED',
+                    forceClear: false,
+                    archivedClear: true,
+                    clearedCode: serv.codice || data.codice,
+                    codiciServiziChiusi: state.codiciServiziChiusi,
                     notification: notif
                   });
                 }
@@ -5187,22 +5253,53 @@ async function startServer() {
                   ...state.serviziArchivio[idx],
                   ...data
                 };
+                const updatedServ = state.serviziArchivio[idx];
+                const isUpdatedConcluso = isServizioConclusoServer(updatedServ);
+                if (isUpdatedConcluso && updatedServ.codice) {
+                  state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), updatedServ.codice]);
+                }
+                const clearedActiveOnUpdate = Boolean(
+                  isUpdatedConcluso &&
+                  state.activeMission &&
+                  state.activeMission.codice === updatedServ.codice
+                );
+                if (clearedActiveOnUpdate) {
+                  state.activeMission = null;
+                  state.letturaConfermata = false;
+                  state.operativeTimes = {};
+                  state.kmInizio = '';
+                  state.kmFine = '';
+                  state.datiDestinazione = null;
+                  state.ringing = { active: false, source: '', soundType: 'telefono', timestamp: 0 };
+                }
                 persistState();
 
                 const notif: RadioNotification = {
                   id: generateUniqueNotifId(),
                   orario: formatTimeItaly(),
-                  testo: `✏️ CENTRALE: Foglio di viaggio ${data.codice} aggiornato nel database centrale.`,
+                  testo: `✏️ CENTRALE: Foglio di viaggio ${data.codice || updatedServ.codice} aggiornato nel database centrale.`,
                   tipo: 'centrale'
                 };
                 state.notifiche.push(notif);
 
                 broadcast({
                   type: 'SERVICE_UPDATED',
-                  servizio: state.serviziArchivio[idx],
+                  servizio: updatedServ,
                   serviziArchivio: state.serviziArchivio,
+                  codiciServiziChiusi: state.codiciServiziChiusi,
                   notification: notif
                 });
+
+                if (clearedActiveOnUpdate) {
+                  broadcast({
+                    type: 'MISSION_CLEARED',
+                    forceClear: false,
+                    archivedClear: true,
+                    clearedCode: updatedServ.codice,
+                    codiciServiziChiusi: state.codiciServiziChiusi,
+                    notification: notif
+                  });
+                }
               }
             }
             break;
@@ -5217,6 +5314,13 @@ async function startServer() {
                 const rimosso = state.serviziArchivio[idx];
                 state.serviziArchivio.splice(idx, 1);
 
+                const delCodes = [rimosso.codice, data.codice].filter(Boolean);
+                if (delCodes.length > 0) {
+                  state.codiciEliminati = ensureCodiciEliminati([...(state.codiciEliminati || []), ...delCodes]);
+                  state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), ...delCodes]);
+                }
+
+                let clearedOnDel = false;
                 if (state.activeMission && (state.activeMission.codice === rimosso.codice || state.activeMission.codice === targetId)) {
                   state.activeMission = null;
                   state.letturaConfermata = false;
@@ -5225,6 +5329,7 @@ async function startServer() {
                   state.kmFine = '';
                   state.datiDestinazione = null;
                   state.ringing = { active: false, source: '', soundType: 'telefono', timestamp: 0 };
+                  clearedOnDel = true;
                 }
 
                 persistState();
@@ -5242,9 +5347,21 @@ async function startServer() {
                   id: rimosso.id,
                   codice: rimosso.codice,
                   serviziArchivio: state.serviziArchivio,
+                  codiciServiziChiusi: state.codiciServiziChiusi,
                   prossimoProgressivo: calcolaProssimoNumeroMissione(state.serviziArchivio),
                   notification: notif
                 });
+
+                if (clearedOnDel) {
+                  broadcast({
+                    type: 'MISSION_CLEARED',
+                    forceClear: true,
+                    codiceEliminato: rimosso.codice,
+                    clearedCode: rimosso.codice,
+                    codiciServiziChiusi: state.codiciServiziChiusi,
+                    notification: notif
+                  });
+                }
               }
             }
             break;
@@ -5261,6 +5378,12 @@ async function startServer() {
               state.serviziArchivio = state.serviziArchivio.filter(s => !ids.includes(s.id) && !ids.includes(s.codice));
               const rimossiCount = primaCount - state.serviziArchivio.length;
 
+              if (rimossiCodici.length > 0) {
+                state.codiciEliminati = ensureCodiciEliminati([...(state.codiciEliminati || []), ...rimossiCodici]);
+                state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), ...rimossiCodici]);
+              }
+
+              let clearedBatch = false;
               if (state.activeMission && (ids.includes(state.activeMission.codice) || rimossiCodici.includes(state.activeMission.codice))) {
                 state.activeMission = null;
                 state.letturaConfermata = false;
@@ -5269,6 +5392,7 @@ async function startServer() {
                 state.kmFine = '';
                 state.datiDestinazione = null;
                 state.ringing = { active: false, source: '', soundType: 'telefono', timestamp: 0 };
+                clearedBatch = true;
               }
 
               persistState();
@@ -5287,9 +5411,20 @@ async function startServer() {
                 codici: rimossiCodici,
                 count: rimossiCount,
                 serviziArchivio: state.serviziArchivio,
+                codiciServiziChiusi: state.codiciServiziChiusi,
                 prossimoProgressivo: calcolaProssimoNumeroMissione(state.serviziArchivio),
                 notification: notif
               });
+
+              if (clearedBatch) {
+                broadcast({
+                  type: 'MISSION_CLEARED',
+                  forceClear: true,
+                  codiciEliminati: rimossiCodici,
+                  codiciServiziChiusi: state.codiciServiziChiusi,
+                  notification: notif
+                });
+              }
             }
             break;
           }
@@ -6664,12 +6799,37 @@ async function startServer() {
         state.serviziArchivio = [nuovoServ, ...state.serviziArchivio];
       }
 
+      const isConclusoPost = isServizioConclusoServer(nuovoServ);
+      if (isConclusoPost) {
+        state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), nuovoServ.codice]);
+      }
+      const clearedPostActive = Boolean(isConclusoPost && state.activeMission && state.activeMission.codice === nuovoServ.codice);
+      if (clearedPostActive) {
+        state.activeMission = null;
+        state.letturaConfermata = false;
+        state.operativeTimes = {};
+        state.kmInizio = '';
+        state.kmFine = '';
+        state.datiDestinazione = null;
+        state.ringing = { active: false, source: '', soundType: 'telefono', timestamp: 0 };
+      }
+
       persistState();
       broadcast({
         type: 'SERVICE_ARCHIVED',
         servizio: nuovoServ,
-        serviziArchivio: state.serviziArchivio
+        serviziArchivio: state.serviziArchivio,
+        codiciServiziChiusi: state.codiciServiziChiusi
       });
+      if (clearedPostActive) {
+        broadcast({
+          type: 'MISSION_CLEARED',
+          forceClear: false,
+          archivedClear: true,
+          clearedCode: nuovoServ.codice,
+          codiciServiziChiusi: state.codiciServiziChiusi
+        });
+      }
 
       return res.json({ success: true, servizio: nuovoServ });
     }
@@ -6684,6 +6844,7 @@ async function startServer() {
 
       if (!schedaAperta) {
         state.codiciEliminati = ensureCodiciEliminati([...(state.codiciEliminati || []), data.codice]);
+        state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), data.codice]);
         state.activeMission = null;
         state.letturaConfermata = false;
         state.operativeTimes = {};
@@ -6710,6 +6871,7 @@ async function startServer() {
           dettagli: data.dettagli,
           nonAperta: true,
           mission: null,
+          codiciServiziChiusi: state.codiciServiziChiusi,
           ringing: state.ringing,
           notification: notif
         });
@@ -6761,6 +6923,7 @@ async function startServer() {
     const clearedCod = state.activeMission?.codice;
     if (clearedCod) {
       state.codiciEliminati = ensureCodiciEliminati([...(state.codiciEliminati || []), clearedCod]);
+      state.codiciServiziChiusi = ensureCodiciServiziChiusi([...(state.codiciServiziChiusi || []), clearedCod]);
     }
     state.activeMission = null;
     state.letturaConfermata = false;
@@ -6781,6 +6944,8 @@ async function startServer() {
       type: 'MISSION_CLEARED',
       forceClear: true,
       codiceEliminato: clearedCod,
+      clearedCode: clearedCod,
+      codiciServiziChiusi: state.codiciServiziChiusi,
       notification: notif
     });
     console.log('[Server] Schede di servizio e missioni in essere cancellate con successo.');

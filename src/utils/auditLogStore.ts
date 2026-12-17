@@ -92,32 +92,43 @@ export function getAuditLogEntries(): AuditLogEntry[] {
   }
 }
 
+export function getAuditLogEntryDedupSignature(entry: Pick<AuditLogEntry, 'timestamp' | 'azione'>): string {
+  const ts = typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp) ? entry.timestamp : 0;
+  const az = String(entry.azione || '').trim().toLowerCase();
+  return `${ts}::${az}`;
+}
+
 export function mergeAuditLogEntries(
   localList: AuditLogEntry[],
   incomingRaw: any[]
 ): AuditLogEntry[] {
   const byId = new Map<string, AuditLogEntry>();
-  for (const item of localList) {
-    const norm = normalizzaEntry(item);
-    if (norm) byId.set(norm.id, norm);
+  const seenSignatures = new Set<string>();
+
+  const tryAdd = (rawItem: any) => {
+    const norm = normalizzaEntry(rawItem);
+    if (!norm) return;
+    if (byId.has(norm.id)) return;
+    const sig = getAuditLogEntryDedupSignature(norm);
+    if (seenSignatures.has(sig)) return;
+    byId.set(norm.id, norm);
+    seenSignatures.add(sig);
+  };
+
+  for (const item of localList || []) {
+    tryAdd(item);
   }
   for (const item of incomingRaw || []) {
-    const norm = normalizzaEntry(item);
-    if (norm && !byId.has(norm.id)) {
-      byId.set(norm.id, norm);
-    }
+    tryAdd(item);
   }
+
   return Array.from(byId.values())
     .sort((a, b) => b.timestamp - a.timestamp)
     .slice(0, MAX_AUDIT_ENTRIES);
 }
 
 export function salvaAuditLogEntries(entries: AuditLogEntry[]): AuditLogEntry[] {
-  const clean = entries
-    .map(normalizzaEntry)
-    .filter((x): x is AuditLogEntry => Boolean(x))
-    .sort((a, b) => b.timestamp - a.timestamp)
-    .slice(0, MAX_AUDIT_ENTRIES);
+  const clean = mergeAuditLogEntries([], entries || []);
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(AUDIT_LOG_STORAGE_KEY, JSON.stringify(clean));

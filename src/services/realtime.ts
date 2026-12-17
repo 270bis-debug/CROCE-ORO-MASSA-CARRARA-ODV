@@ -2,7 +2,7 @@
 // 1. Firebase Cloud Firestore Live (onSnapshot) -> Sincronizzazione globale reale su Vercel, Mobile PWA e Desktop
 // 2. WebSocket & HTTP Polling -> Sincronizzazione locale/Express (tsx server.ts / Cloud Server dedicato)
 
-import { authFetch } from '../utils/apiAuthFetch';
+import { authFetch, setApiAuthPinSyncToken } from '../utils/apiAuthFetch';
 import { isVolontarioInSezione } from '../utils/turniSezioniHelper';
 import {
   subscribeToFirebaseAuth,
@@ -94,6 +94,8 @@ import {
   syncRaspberryDevicesFirestore,
   listenPendingRaspberryNfcCheckinsFirestore,
   markRaspberryNfcCheckinAppliedFirestore,
+  writeAuditLogEntryFirestore,
+  fetchRecentAuditLogsFirestore,
 } from './firebase';
 import {
   calcolaHashCodiceRaspberry,
@@ -322,9 +324,12 @@ import {
   sanitizzaModelliPerCloud
 } from '../utils/modelliAttestatiStore';
 import {
+  AuditLogEntry,
   applicaAuditLogDaSync,
   getAuditLogEntries,
+  getAuditLogEntryDedupSignature,
   mergeAuditLogEntries,
+  salvaAuditLogEntries,
 } from '../utils/auditLogStore';
 import {
   applicaLibriSocialiDaSync,
@@ -829,12 +834,18 @@ class RealtimeService {
   private dirtyStatusNotifyTimer: any = null;
   private isRetryingDirtyShards = false;
   private pinSyncInitialCheckDone = false;
+  private readonly AUDIT_LOG_UPLOADED_STORAGE_KEY = 'CROCE_ORO_AUDIT_LOG_UPLOADED_V1';
+  private readonly CODICI_SERVIZI_CHIUSI_KEY = 'CROCE_ORO_CODICI_SERVIZI_CHIUSI';
+  private uploadedAuditLogKeys: Set<string> = new Set();
+  private auditLogUploadInFlight: Set<string> = new Set();
 
   constructor() {
     capturePublicUrlIfApplicable();
+    this.cloudState.codiciServiziChiusi = this.readCodiciServiziChiusiLocal();
     this.hydratePendingAutonomousMissionFromStorage();
     this.loadOfflineQueueFromStorage();
     this.loadDirtyLocalShardsFromStorage();
+    this.initUploadedAuditLogTracker();
     this.initFirebaseRealtime();
     this.connect();
     this.startFallbackPolling();
@@ -1111,6 +1122,92 @@ class RealtimeService {
     } catch {}
   }
 
+  private persistUploadedAuditLogKeys() {
+    if (typeof window === 'undefined') return;
+    try {
+      const keys = Array.from(this.uploadedAuditLogKeys);
+      const bounded = keys.length > 1400 ? keys.slice(keys.length - 1400) : keys;
+      if (bounded.length !== keys.length) {
+        this.uploadedAuditLogKeys = new Set(bounded);
+      }
+      localStorage.setItem(this.AUDIT_LOG_UPLOADED_STORAGE_KEY, JSON.stringify(bounded));
+    } catch {}
+  }
+
+  private recordKnownAuditLogEntries(entries: any[], persist = true) {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    let added = false;
+    for (const raw of entries) {
+      if (!raw || typeof raw !== 'object') continue;
+      const id = String(raw.id || '').trim();
+      const azione = String(raw.azione || '').trim();
+      const ts = typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp) ? raw.timestamp : 0;
+      if (id && !this.uploadedAuditLogKeys.has(id)) {
+        this.uploadedAuditLogKeys.add(id);
+        added = true;
+      }
+      if (azione && ts > 0) {
+        const sig = getAuditLogEntryDedupSignature({ timestamp: ts, azione });
+        if (!this.uploadedAuditLogKeys.has(sig)) {
+          this.uploadedAuditLogKeys.add(sig);
+          added = true;
+        }
+      }
+    }
+    if (added && persist) {
+      this.persistUploadedAuditLogKeys();
+    }
+  }
+
+  private initUploadedAuditLogTracker() {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(this.AUDIT_LOG_UPLOADED_STORAGE_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          this.uploadedAuditLogKeys = new Set(parsed.map((x) => String(x || '').trim()).filter(Boolean));
+        }
+        return;
+      }
+      // Prima migrazione verso la raccolta dedicata audit_log:
+      // marca le voci preesistenti già salvate localmente come storico noto per evitare ri-caricamenti massivi.
+      const preExisting = getAuditLogEntries();
+      if (preExisting.length > 0) {
+        this.recordKnownAuditLogEntries(preExisting, false);
+      }
+      this.persistUploadedAuditLogKeys();
+    } catch {}
+  }
+
+  private async uploadPendingAuditLogEntries(entries: AuditLogEntry[]): Promise<void> {
+    if (!this.firebaseSession.isAuthorized || !Array.isArray(entries) || entries.length === 0) return;
+    const pending = entries.filter((entry) => {
+      if (!entry || !entry.id || !entry.azione) return false;
+      if (this.auditLogUploadInFlight.has(entry.id)) return false;
+      const sig = getAuditLogEntryDedupSignature(entry);
+      return !this.uploadedAuditLogKeys.has(entry.id) && !this.uploadedAuditLogKeys.has(sig);
+    });
+    if (pending.length === 0) return;
+
+    // Ordine cronologico (più vecchio prima) per preservare l'ordine temporale dei documenti creati
+    const chronological = pending.slice().reverse();
+    for (const entry of chronological) {
+      this.auditLogUploadInFlight.add(entry.id);
+      try {
+        const createdId = await writeAuditLogEntryFirestore(entry);
+        this.uploadedAuditLogKeys.add(entry.id);
+        if (createdId) this.uploadedAuditLogKeys.add(createdId);
+        this.uploadedAuditLogKeys.add(getAuditLogEntryDedupSignature(entry));
+        this.persistUploadedAuditLogKeys();
+      } catch (err: any) {
+        console.warn('[Realtime] Errore scrittura audit_log su Firestore:', err?.message || err);
+      } finally {
+        this.auditLogUploadInFlight.delete(entry.id);
+      }
+    }
+  }
+
   private persistDirtyLocalShards() {
     if (typeof window === 'undefined') return;
     try {
@@ -1138,6 +1235,10 @@ class RealtimeService {
       if (Array.isArray(val)) this.cloudState[stateKey] = val;
     };
     switch (shardId) {
+      case 'mission': {
+        this.cloudState.codiciServiziChiusi = this.readCodiciServiziChiusiLocal();
+        break;
+      }
       case 'volontari': {
         setIfArray('volontari', 'CROCE_ORO_VOLONTARI_DB');
         setIfArray('volontariEliminatiIds', 'CROCE_ORO_VOLONTARI_ELIMINATI');
@@ -3359,6 +3460,11 @@ class RealtimeService {
           }
         }
 
+        // 1g-bis. Lista leggera codici servizi chiusi/archiviati (per dispositivi solo-PIN senza shard servizi)
+        if (Array.isArray(p.codiciServiziChiusi) && p.codiciServiziChiusi.length > 0) {
+          this.addCodiciServiziChiusi(p.codiciServiziChiusi);
+        }
+
         // 1g. Mirror Missione Attiva + Orari Operativi per sincronia immediata tra terminali PIN-only e Centrale
         if ('activeMissionMirror' in p) {
           const incomingMission = p.activeMissionMirror && typeof p.activeMissionMirror === 'object' ? p.activeMissionMirror : null;
@@ -3366,57 +3472,54 @@ class RealtimeService {
             p.activeMissionOperativeTimes && typeof p.activeMissionOperativeTimes === 'object'
               ? p.activeMissionOperativeTimes
               : null;
-          const codiciElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
           const prevMission = this.cloudState.activeMission || null;
-          if (incomingMission && incomingMission.codice && !codiciElim.includes(incomingMission.codice)) {
-            const archList = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
-            const alreadyClosed = archList.some(
-              (x: any) =>
-                x &&
-                x.codice === incomingMission.codice &&
-                !x.inAttesaInizio &&
-                !x.inAttesaKm &&
-                (Boolean(x.tempi?.rientro) || Number(x.kmFine || 0) > 0 || Boolean(x.pdfBase64) || Boolean(x.annullata))
-            );
-            if (!alreadyClosed) {
-              if (!prevMission || prevMission.codice !== incomingMission.codice) {
-                this.cloudState.activeMission = incomingMission;
-                if (incomingMirrorTimes && Object.keys(incomingMirrorTimes).length > 0) {
-                  this.cloudState.operativeTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, incomingMirrorTimes);
-                }
-                this.emit('MISSION_DISPATCHED', {
-                  mission: incomingMission,
-                  ringing: p.ringing || this.cloudState.ringing,
+          if (incomingMission && incomingMission.codice && !this.isServiceClosedCode(incomingMission.codice)) {
+            if (!prevMission || prevMission.codice !== incomingMission.codice) {
+              this.cloudState.activeMission = incomingMission;
+              if (incomingMirrorTimes && Object.keys(incomingMirrorTimes).length > 0) {
+                this.cloudState.operativeTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, incomingMirrorTimes);
+              }
+              this.emit('MISSION_DISPATCHED', {
+                mission: incomingMission,
+                ringing: p.ringing || this.cloudState.ringing,
+                source: 'radio_live_state',
+              });
+            } else if (incomingMirrorTimes && Object.keys(incomingMirrorTimes).length > 0) {
+              const prevTimesSig = JSON.stringify(this.cloudState.operativeTimes || {});
+              const mergedTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, incomingMirrorTimes);
+              if (JSON.stringify(mergedTimes) !== prevTimesSig) {
+                this.cloudState.operativeTimes = mergedTimes;
+                this.emit('OPERATIVE_TIMES_UPDATED', {
+                  times: mergedTimes,
+                  codice: incomingMission.codice,
                   source: 'radio_live_state',
                 });
-              } else if (incomingMirrorTimes && Object.keys(incomingMirrorTimes).length > 0) {
-                const prevTimesSig = JSON.stringify(this.cloudState.operativeTimes || {});
-                const mergedTimes = mergeOperativeTimesImmutable(this.cloudState.operativeTimes, incomingMirrorTimes);
-                if (JSON.stringify(mergedTimes) !== prevTimesSig) {
-                  this.cloudState.operativeTimes = mergedTimes;
-                  this.emit('OPERATIVE_TIMES_UPDATED', {
-                    times: mergedTimes,
-                    codice: incomingMission.codice,
-                    source: 'radio_live_state',
-                  });
-                }
-              }
-              if (incomingMission.autonomoVolontario && this.firebaseSession.isAuthorized) {
-                if (this.shardLoadedFromCloud['servizi']) {
-                  this.ensureAutonomousArchiveEntryFromMission(
-                    incomingMission,
-                    this.cloudState.operativeTimes || incomingMirrorTimes || {}
-                  );
-                }
-                if (this.shardLoadedFromCloud['mission'] && (!prevMission || prevMission.codice !== incomingMission.codice)) {
-                  this.scheduleShardWrite('mission', {
-                    activeMission: incomingMission,
-                    letturaConfermata: true,
-                    operativeTimes: this.cloudState.operativeTimes || {},
-                  });
-                }
               }
             }
+            if (incomingMission.autonomoVolontario && this.firebaseSession.isAuthorized) {
+              if (this.shardLoadedFromCloud['servizi']) {
+                this.ensureAutonomousArchiveEntryFromMission(
+                  incomingMission,
+                  this.cloudState.operativeTimes || incomingMirrorTimes || {}
+                );
+              }
+              if (this.shardLoadedFromCloud['mission'] && (!prevMission || prevMission.codice !== incomingMission.codice)) {
+                this.scheduleShardWrite('mission', {
+                  activeMission: incomingMission,
+                  letturaConfermata: true,
+                  operativeTimes: this.cloudState.operativeTimes || {},
+                });
+              }
+            }
+          } else if (
+            !incomingMission &&
+            prevMission &&
+            prevMission.codice &&
+            this.isServiceClosedCode(prevMission.codice)
+          ) {
+            this.clearPendingAutonomousMission(prevMission.codice);
+            this.cloudState.activeMission = null;
+            this.emit('MISSION_CLEARED', { forceClear: true, clearedCode: prevMission.codice });
           }
         }
 
@@ -3622,6 +3725,7 @@ class RealtimeService {
           this.cloudState.notificheServiziProgrammatiUpdatedAt || getNotificheServiziProgrammatiUpdatedAt() || 0,
         activeMissionMirror: this.cloudState.activeMission || null,
         activeMissionOperativeTimes: this.cloudState.operativeTimes || {},
+        codiciServiziChiusi: this.getCodiciServiziChiusiCached().slice(-120),
         listaAnimali: Array.isArray(this.cloudState.listaAnimali) ? this.cloudState.listaAnimali : loadListaAnimali(),
         listaAnimaliUpdatedAt: this.cloudState.listaAnimaliUpdatedAt || getListaAnimaliUpdatedAt() || 0,
         posizioniVolontariLive:
@@ -4624,6 +4728,80 @@ class RealtimeService {
             }
             break;
           }
+          case 'mission_clear': {
+            const clearedCod = String(parsed.codice || '').trim();
+            if (clearedCod) {
+              this.clearPendingAutonomousMission(clearedCod);
+            } else {
+              this.clearPendingAutonomousMission();
+            }
+            const nextClosed = this.addCodiciServiziChiusi([clearedCod]);
+            const curActiveCod = String(this.cloudState.activeMission?.codice || '').trim();
+            const shouldClearActive = !clearedCod || !curActiveCod || curActiveCod === clearedCod;
+            if (shouldClearActive) {
+              this.cloudState.activeMission = null;
+              this.cloudState.letturaConfermata = false;
+              this.cloudState.operativeTimes = {};
+              this.cloudState.datiDestinazione = null;
+              this.cloudState.kmInizio = '';
+              this.cloudState.kmFine = '';
+              this.cloudState.ringing = { active: false, source: '', soundType: 'telefono', timestamp: Date.now() };
+            }
+            this.scheduleShardWrite('mission', {
+              ...(shouldClearActive
+                ? {
+                    activeMission: null,
+                    letturaConfermata: false,
+                    operativeTimes: {},
+                    datiDestinazione: null,
+                    kmInizio: '',
+                    kmFine: '',
+                    ringing: { active: false, source: '', soundType: 'telefono', timestamp: Date.now() },
+                  }
+                : {}),
+              codiciServiziChiusi: nextClosed,
+            });
+            this.writeRadioLiveStateToCloud('general');
+            this.emit('MISSION_CLEARED', { forceClear: true, clearedCode: clearedCod || undefined });
+            appliedCount++;
+            break;
+          }
+          case 'volontario_profilo': {
+            const targetVolId = String(parsed.volontarioId || op.volontarioId || '').trim();
+            const fotoBase64 = typeof parsed.fotoBase64 === 'string' ? parsed.fotoBase64.trim() : '';
+            const fotoUpdatedAtMs = Number(parsed.fotoUpdatedAtMs || Date.now());
+            if (targetVolId && fotoBase64.startsWith('data:image/')) {
+              const currentVols = Array.isArray(this.cloudState.volontari) ? [...this.cloudState.volontari] : [];
+              const idxVol = currentVols.findIndex((v: any) => v && String(v.id || '').trim() === targetVolId);
+              if (idxVol >= 0) {
+                const prevTs = Number(currentVols[idxVol].fotoUpdatedAtMs || 0);
+                if (fotoUpdatedAtMs >= prevTs) {
+                  const updatedVols = currentVols.map((v: any, i: number) =>
+                    i === idxVol
+                      ? {
+                          ...v,
+                          fotoBase64,
+                          fotoUpdatedAtMs,
+                          updatedAt: new Date(fotoUpdatedAtMs).toISOString(),
+                        }
+                      : v
+                  );
+                  const deletedIds = normalizeDeletedIds(this.cloudState.volontariEliminatiIds);
+                  this.cloudState.volontari = updatedVols;
+                  this.scheduleShardWrite('volontari', {
+                    volontari: updatedVols,
+                    volontariEliminatiIds: deletedIds,
+                  });
+                  this.emit('VOLONTARI_UPDATED', {
+                    volontari: updatedVols,
+                    volontariEliminatiIds: deletedIds,
+                  });
+                  appliedCount++;
+                }
+              }
+            }
+            break;
+          }
           case 'rifornimento': {
             const item = parsed.record || parsed;
             if (item && item.id) {
@@ -5381,6 +5559,8 @@ class RealtimeService {
             if (Object.keys(this.dirtyLocalShards).length > 0) {
               void this.retryDirtyLocalShards();
             }
+            // Invia eventuali nuove voci di audit log create offline prima dell'accesso cloud
+            this.uploadPendingAuditLogEntries(getAuditLogEntries()).catch(() => {});
             this.emit('cloud_shards_ready', { shardExists: { ...this.shardExists } });
           }
         },
@@ -5963,6 +6143,12 @@ class RealtimeService {
       const prevRadioEmBeforeAssign = this.cloudState.radioEmergency ? { ...this.cloudState.radioEmergency } : null;
       Object.assign(this.cloudState, payload);
       if (shardId === 'mission') {
+        if (Array.isArray(payload.codiciServiziChiusi)) {
+          this.addCodiciServiziChiusi(payload.codiciServiziChiusi);
+        }
+        if (this.cloudState.activeMission?.codice && this.isServiceClosedCode(this.cloudState.activeMission.codice)) {
+          this.cloudState.activeMission = null;
+        }
         if (Array.isArray(payload.notifiche)) {
           this.cloudState.notifiche = this.mergeRadioNotificheById(prevNotificheBeforeAssign, payload.notifiche);
         }
@@ -5985,18 +6171,7 @@ class RealtimeService {
         // eliminato in codiciEliminati o sostituito da una diversa missione della Centrale.
         const pendingAuto = this.readPendingAutonomousMission();
         if (pendingAuto) {
-          const codElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
-          const archList = Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [];
-          const isDeletedOrArchived =
-            codElim.includes(pendingAuto.codice) ||
-            archList.some(
-              (x: any) =>
-                x &&
-                x.codice === pendingAuto.codice &&
-                !x.inAttesaInizio &&
-                !x.inAttesaKm &&
-                (Boolean(x.tempi?.rientro) || Number(x.kmFine || 0) > 0 || Boolean(x.pdfBase64) || Boolean(x.annullata))
-            );
+          const isDeletedOrArchived = this.isServiceClosedCode(pendingAuto.codice);
           const replacedByCentralMission = Boolean(
             payload.activeMission &&
             payload.activeMission.codice &&
@@ -6454,7 +6629,13 @@ class RealtimeService {
         this.emit('PROMEMORIA_TURNI_SCOPERTI_UPDATED', { promemoriaTurniScopertiInviati: merged });
       }
       if (Array.isArray(payload.auditLog)) {
-        const mergedAudit = applicaAuditLogDaSync(payload.auditLog);
+        // Sola lettura legacy da sync_shards/config: unisce con storico locale/audit_log deduplicando e senza re-inviare
+        this.recordKnownAuditLogEntries(payload.auditLog);
+        const currentPool = mergeAuditLogEntries(
+          getAuditLogEntries(),
+          Array.isArray(this.cloudState.auditLog) ? this.cloudState.auditLog : []
+        );
+        const mergedAudit = salvaAuditLogEntries(mergeAuditLogEntries(currentPool, payload.auditLog));
         this.cloudState.auditLog = mergedAudit;
         this.emit('AUDIT_LOG_UPDATED', { auditLog: mergedAudit });
       }
@@ -6647,14 +6828,18 @@ class RealtimeService {
       }
 
       if (isRemoteLiveDelta) {
-        if (payload.activeMission && (!prevMission || payload.activeMission.codice !== prevMission.codice)) {
+        const effectiveIncomingMission =
+          payload.activeMission && !this.isServiceClosedCode(payload.activeMission.codice)
+            ? payload.activeMission
+            : null;
+        if (effectiveIncomingMission && (!prevMission || effectiveIncomingMission.codice !== prevMission.codice)) {
           this.emit('MISSION_DISPATCHED', {
-            mission: payload.activeMission,
+            mission: effectiveIncomingMission,
             ringing: payload.ringing,
           });
-        } else if (!payload.activeMission && prevMission && !protectedPendingAutoMission) {
-          this.emit('MISSION_CLEARED', { forceClear: true });
-        } else if (payload.activeMission && prevMission && payload.activeMission.codice === prevMission.codice) {
+        } else if (!effectiveIncomingMission && prevMission && !protectedPendingAutoMission) {
+          this.emit('MISSION_CLEARED', { forceClear: true, clearedCode: prevMission.codice });
+        } else if (effectiveIncomingMission && prevMission && effectiveIncomingMission.codice === prevMission.codice) {
           const prevDraftSig = JSON.stringify({
             m: prevMission.manovreEffettuatePatologie || '',
             n: prevMission.noteNonVet || '',
@@ -7140,7 +7325,7 @@ class RealtimeService {
     let resp = await runWithTimeout(firstHeaders);
     // Se il token HMAC in memoria è scaduto o la funzione serverless ha ruotato la chiave, riautentica 1 volta automaticamente
     if (resp.status === 401 && this.pinSyncToken) {
-      this.pinSyncToken = null;
+      this.setPinSyncTokenState(null);
       const retryHeaders = {
         ...this.buildPinSyncAuthHeaders(false),
         ...(init.headers && typeof init.headers === 'object' ? (init.headers as Record<string, string>) : {}),
@@ -7180,7 +7365,7 @@ class RealtimeService {
           this.pinSyncStorageMode = json.storageMode;
         }
         if (json?.sessionToken) {
-          this.pinSyncToken = String(json.sessionToken);
+          this.setPinSyncTokenState(String(json.sessionToken));
         }
         if (json?.accessLevel) {
           this.pinSyncAccessLevel = json.accessLevel;
@@ -7264,8 +7449,13 @@ class RealtimeService {
     return this.pinSyncAuthInFlight;
   }
 
+  private setPinSyncTokenState(token: string | null): void {
+    this.pinSyncToken = token;
+    setApiAuthPinSyncToken(token);
+  }
+
   public deactivatePinCloudSync() {
-    this.pinSyncToken = null;
+    this.setPinSyncTokenState(null);
     this.pinSyncActive = false;
     this.pinSyncAccessLevel = 'none';
     this.pinSyncActorName = null;
@@ -7310,7 +7500,7 @@ class RealtimeService {
       const resp = await this.pinSyncFetch(url, { method: 'GET' });
       const json: any = await resp.json().catch(() => null);
       if (json?.sessionToken) {
-        this.pinSyncToken = String(json.sessionToken);
+        this.setPinSyncTokenState(String(json.sessionToken));
       }
       if (json?.storageMode) {
         this.pinSyncStorageMode = json.storageMode;
@@ -7363,7 +7553,7 @@ class RealtimeService {
   }
 
   private async sendPinSyncVolunteerAppend(
-    kind: 'timbratura' | 'checklist' | 'servizio_archivio' | 'rifornimento' | 'guasto',
+    kind: 'timbratura' | 'checklist' | 'servizio_archivio' | 'rifornimento' | 'guasto' | 'volontario_profilo',
     record: any
   ): Promise<boolean> {
     if (typeof window === 'undefined' || !record || typeof record !== 'object') return false;
@@ -7387,7 +7577,7 @@ class RealtimeService {
       });
       const json: any = await resp.json().catch(() => null);
       if (json?.sessionToken) {
-        this.pinSyncToken = String(json.sessionToken);
+        this.setPinSyncTokenState(String(json.sessionToken));
       }
       if (resp.ok && json?.ok) {
         if (json.shardId && typeof json.version === 'number') {
@@ -7427,7 +7617,7 @@ class RealtimeService {
       });
       const json: any = await resp.json().catch(() => null);
       if (json?.sessionToken) {
-        this.pinSyncToken = String(json.sessionToken);
+        this.setPinSyncTokenState(String(json.sessionToken));
       }
       if (resp.ok && json?.ok) {
         if (typeof json.version === 'number') {
@@ -7493,7 +7683,7 @@ class RealtimeService {
       });
       const json: any = await resp.json().catch(() => null);
       if (json?.sessionToken) {
-        this.pinSyncToken = String(json.sessionToken);
+        this.setPinSyncTokenState(String(json.sessionToken));
       }
       if (resp.ok && json?.ok) {
         const versions = json?.versions && typeof json.versions === 'object' ? json.versions : {};
@@ -7652,6 +7842,7 @@ class RealtimeService {
           radioPttActiveSpeaker: this.cloudState.radioPtt?.activeSpeaker || null,
           radioGroupSpeakers: this.cloudState.radioGroupSpeakers || {},
           radioEmergency: this.cloudState.radioEmergency || { active: false },
+          codiciServiziChiusi: this.getCodiciServiziChiusiCached(),
           radioAudioBurst: null,
         };
       }
@@ -7789,7 +7980,6 @@ class RealtimeService {
             this.cloudState.promemoriaTurniScopertiInviati && typeof this.cloudState.promemoriaTurniScopertiInviati === 'object'
               ? this.cloudState.promemoriaTurniScopertiInviati
               : undefined,
-          auditLog: Array.isArray(this.cloudState.auditLog) ? this.cloudState.auditLog.slice(0, 500) : undefined,
           libriSocialiVerbali: Array.isArray(this.cloudState.libriSocialiVerbali) ? this.cloudState.libriSocialiVerbali : undefined,
           libriSocialiDelibere: Array.isArray(this.cloudState.libriSocialiDelibere) ? this.cloudState.libriSocialiDelibere : undefined,
           libriSocialiUpdatedAt: this.cloudState.libriSocialiUpdatedAt || undefined,
@@ -7937,6 +8127,74 @@ class RealtimeService {
 
   public getCodiciEliminatiCached(): string[] {
     return Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
+  }
+
+  private readCodiciServiziChiusiLocal(): string[] {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(this.CODICI_SERVIZI_CHIUSI_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return Array.from(new Set(parsed.map((c: any) => String(c || '').trim()).filter(Boolean))).slice(-180);
+    } catch {
+      return [];
+    }
+  }
+
+  private saveCodiciServiziChiusiLocal(list: string[]): string[] {
+    const normalized = Array.from(new Set((list || []).map((c) => String(c || '').trim()).filter(Boolean))).slice(-180);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(this.CODICI_SERVIZI_CHIUSI_KEY, JSON.stringify(normalized));
+      } catch {}
+    }
+    return normalized;
+  }
+
+  public addCodiciServiziChiusi(codes: Array<string | undefined | null>, removeCode?: string): string[] {
+    const base = new Set<string>([
+      ...this.readCodiciServiziChiusiLocal(),
+      ...(Array.isArray(this.cloudState.codiciServiziChiusi) ? this.cloudState.codiciServiziChiusi : []),
+    ]);
+    for (const c of codes) {
+      const clean = String(c || '').trim();
+      if (clean) base.add(clean);
+    }
+    if (removeCode) {
+      base.delete(String(removeCode).trim());
+    }
+    const saved = this.saveCodiciServiziChiusiLocal(Array.from(base));
+    this.cloudState.codiciServiziChiusi = saved;
+    return saved;
+  }
+
+  public getCodiciServiziChiusiCached(): string[] {
+    const archCodes = (Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : [])
+      .filter(
+        (x: any) =>
+          x &&
+          x.codice &&
+          !x.inAttesaInizio &&
+          (Boolean(x.inAttesaKm) || Boolean(x.tempi?.rientro) || Number(x.kmFine || 0) > 0 || Boolean(x.pdfBase64) || Boolean(x.annullata))
+      )
+      .map((x: any) => String(x.codice).trim());
+    return Array.from(
+      new Set<string>([
+        ...this.readCodiciServiziChiusiLocal(),
+        ...(Array.isArray(this.cloudState.codiciServiziChiusi) ? this.cloudState.codiciServiziChiusi : []),
+        ...(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []),
+        ...archCodes,
+      ].filter(Boolean))
+    ).slice(-180);
+  }
+
+  public isServiceClosedCode(codice?: string | null): boolean {
+    const clean = String(codice || '').trim();
+    if (!clean) return false;
+    if (this.getCodiciEliminatiCached().includes(clean)) return true;
+    if (this.getCodiciServiziChiusiCached().includes(clean)) return true;
+    return false;
   }
 
   /**
@@ -9124,6 +9382,15 @@ class RealtimeService {
     switch (type) {
       case 'DISPATCH_MISSION': {
         const isAutonomo = Boolean(data?.autonomoVolontario);
+        const isManualReopen = Boolean(data?._manualDispatch);
+        const dispatchCod = String(data?.codice || '').trim();
+        if (dispatchCod) {
+          if (isManualReopen) {
+            this.addCodiciServiziChiusi([], dispatchCod);
+          } else if (this.isServiceClosedCode(dispatchCod)) {
+            break;
+          }
+        }
         const kmInizioIniziale = String(data?.kmInizio ?? '');
         this.cloudState.activeMission = data;
         this.cloudState.letturaConfermata = isAutonomo;
@@ -9149,6 +9416,7 @@ class RealtimeService {
           kmInizio: kmInizioIniziale,
           kmFine: '',
           ringing: this.cloudState.ringing,
+          codiciServiziChiusi: this.getCodiciServiziChiusiCached(),
         });
         // Per servizi autonomi: invia subito su Postgres senza attendere il debounce di 200ms (protezione standby immediato)
         if (isAutonomo && this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
@@ -9858,8 +10126,14 @@ class RealtimeService {
           });
         }
         break;
-      case 'CLEAR_MISSION':
-        this.clearPendingAutonomousMission();
+      case 'CLEAR_MISSION': {
+        const clearedCod = String(data?.codice || this.cloudState.activeMission?.codice || '').trim();
+        if (clearedCod) {
+          this.clearPendingAutonomousMission(clearedCod);
+        } else {
+          this.clearPendingAutonomousMission();
+        }
+        const nextClosed = this.addCodiciServiziChiusi([clearedCod]);
         this.scheduleShardWrite('mission', {
           activeMission: null,
           letturaConfermata: false,
@@ -9868,8 +10142,11 @@ class RealtimeService {
           kmInizio: '',
           kmFine: '',
           ringing: { active: false, source: '', soundType: 'telefono', timestamp: Date.now() },
+          codiciServiziChiusi: nextClosed,
         });
+        this.writeRadioLiveStateToCloud('general');
         break;
+      }
       case 'ANNULLA_INTERVENTO': {
         this.clearPendingAutonomousMission(data?.codice);
         const list = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
@@ -9877,6 +10154,7 @@ class RealtimeService {
         if (data?.codice && !data?.schedaAperta) {
           codiciElim.add(data.codice);
         }
+        const nextClosed = data?.codice ? this.addCodiciServiziChiusi([data.codice]) : this.getCodiciServiziChiusiCached();
         this.scheduleShardWrite('mission', {
           activeMission: null,
           letturaConfermata: false,
@@ -9884,16 +10162,41 @@ class RealtimeService {
           kmInizio: '',
           kmFine: '',
           ringing: { active: false, source: '', soundType: 'telefono', timestamp: Date.now() },
+          codiciServiziChiusi: nextClosed,
         });
         this.scheduleShardWrite('servizi', {
           serviziArchivio: list,
           codiciEliminati: Array.from(codiciElim),
         });
+        this.writeRadioLiveStateToCloud('general');
         break;
       }
       case 'ARCHIVE_SERVICE': {
-        if (data?.codice && !data?.inAttesaInizio && !data?.inAttesaKm) {
+        const isConcluded = Boolean(
+          data?.codice &&
+          !data?.inAttesaInizio &&
+          (Boolean(data?.inAttesaKm) || Boolean(data?.tempi?.rientro) || Number(data?.kmFine || 0) > 0 || Boolean(data?.annullata))
+        );
+        if (isConcluded) {
           this.clearPendingAutonomousMission(data.codice);
+          const nextClosed = this.addCodiciServiziChiusi([data.codice]);
+          const activeCod = String(this.cloudState.activeMission?.codice || '').trim();
+          const shouldClearActive = !activeCod || activeCod === data.codice;
+          this.scheduleShardWrite('mission', {
+            ...(shouldClearActive
+              ? {
+                  activeMission: null,
+                  letturaConfermata: false,
+                  operativeTimes: {},
+                  datiDestinazione: null,
+                  kmInizio: '',
+                  kmFine: '',
+                  ringing: { active: false, source: '', soundType: 'telefono', timestamp: Date.now() },
+                }
+              : {}),
+            codiciServiziChiusi: nextClosed,
+          });
+          this.writeRadioLiveStateToCloud('general');
         } else if (data?.autonomoVolontario && data?.inAttesaInizio) {
           this.updatePendingAutonomousMissionState({
             archiveItem: data,
@@ -9910,19 +10213,42 @@ class RealtimeService {
       }
       case 'CENTRALE_UPDATE_KM': {
         const current = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
-        const updated = current.map((s: any) =>
-          s.id === data?.id || (data?.codice && s.codice === data.codice)
-            ? {
-                ...s,
-                kmInizio: data.kmInizio,
-                kmFine: data.kmFine,
-                kmTotali: Math.max(0, Math.round((data.kmFine - data.kmInizio) * 10) / 10),
-                inAttesaKm: false,
-              }
-            : s
-        );
+        let matchedCod = String(data?.codice || '').trim();
+        const updated = current.map((s: any) => {
+          if (s.id === data?.id || (data?.codice && s.codice === data.codice)) {
+            if (!matchedCod && s.codice) matchedCod = String(s.codice).trim();
+            return {
+              ...s,
+              kmInizio: data.kmInizio,
+              kmFine: data.kmFine,
+              kmTotali: Math.max(0, Math.round((data.kmFine - data.kmInizio) * 10) / 10),
+              inAttesaKm: false,
+            };
+          }
+          return s;
+        });
         saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', { serviziArchivio: updated });
+        if (matchedCod) {
+          this.clearPendingAutonomousMission(matchedCod);
+          const nextClosed = this.addCodiciServiziChiusi([matchedCod]);
+          const isMatchActive = this.cloudState.activeMission?.codice === matchedCod;
+          this.scheduleShardWrite('mission', {
+            ...(isMatchActive
+              ? {
+                  activeMission: null,
+                  letturaConfermata: false,
+                  operativeTimes: {},
+                  datiDestinazione: null,
+                  kmInizio: '',
+                  kmFine: '',
+                  ringing: { active: false, source: '', soundType: 'telefono', timestamp: Date.now() },
+                }
+              : {}),
+            codiciServiziChiusi: nextClosed,
+          });
+          this.writeRadioLiveStateToCloud('general');
+        }
         break;
       }
       case 'CENTRALE_SIGN_SERVICES': {
@@ -9950,6 +10276,30 @@ class RealtimeService {
         );
         saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', { serviziArchivio: updated });
+        const closedUpdated = Boolean(
+          data?.codice &&
+          !data?.inAttesaInizio &&
+          (Boolean(data?.inAttesaKm) || Boolean(data?.tempi?.rientro) || Number(data?.kmFine || 0) > 0 || Boolean(data?.annullata))
+        );
+        if (closedUpdated) {
+          this.clearPendingAutonomousMission(data.codice);
+          const nextClosed = this.addCodiciServiziChiusi([data.codice]);
+          const isMatchActive = this.cloudState.activeMission?.codice === data.codice;
+          this.scheduleShardWrite('mission', {
+            ...(isMatchActive
+              ? {
+                  activeMission: null,
+                  letturaConfermata: false,
+                  operativeTimes: {},
+                  datiDestinazione: null,
+                  kmInizio: '',
+                  kmFine: '',
+                }
+              : {}),
+            codiciServiziChiusi: nextClosed,
+          });
+          this.writeRadioLiveStateToCloud('general');
+        }
         break;
       }
       case 'DELETE_SERVICE': {
@@ -9959,6 +10309,7 @@ class RealtimeService {
         const current = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
         const codiciElim = new Set(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []);
         if (data?.codice) codiciElim.add(data.codice);
+        const nextClosed = data?.codice ? this.addCodiciServiziChiusi([data.codice]) : this.getCodiciServiziChiusiCached();
         const updated = current.filter((s: any) => s.id !== data?.id && s.codice !== data?.codice);
         const clearActive =
           this.cloudState.activeMission &&
@@ -9968,10 +10319,14 @@ class RealtimeService {
           serviziArchivio: updated,
           codiciEliminati: Array.from(codiciElim),
         });
+        this.scheduleShardWrite('mission', {
+          ...(clearActive ? { activeMission: null, letturaConfermata: false, operativeTimes: {} } : {}),
+          codiciServiziChiusi: nextClosed,
+        });
         if (clearActive) {
           this.clearPendingAutonomousMission(data?.codice);
-          this.scheduleShardWrite('mission', { activeMission: null, letturaConfermata: false, operativeTimes: {} });
         }
+        this.writeRadioLiveStateToCloud('general');
         break;
       }
       case 'DELETE_SERVICES_BATCH': {
@@ -9980,12 +10335,21 @@ class RealtimeService {
         const codSet = new Set(Array.isArray(data?.codici) ? data.codici : []);
         const codiciElim = new Set(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []);
         codSet.forEach((c: any) => codiciElim.add(c));
+        const nextClosed = this.addCodiciServiziChiusi(Array.from(codSet).map((c) => String(c || '')));
         const updated = current.filter((s: any) => !idSet.has(s.id) && !codSet.has(s.codice));
+        const clearActive =
+          this.cloudState.activeMission &&
+          (idSet.has(this.cloudState.activeMission.id) || codSet.has(this.cloudState.activeMission.codice));
         saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', {
           serviziArchivio: updated,
           codiciEliminati: Array.from(codiciElim),
         });
+        this.scheduleShardWrite('mission', {
+          ...(clearActive ? { activeMission: null, letturaConfermata: false, operativeTimes: {} } : {}),
+          codiciServiziChiusi: nextClosed,
+        });
+        this.writeRadioLiveStateToCloud('general');
         break;
       }
       case 'UPDATE_TURNI':
@@ -10501,11 +10865,12 @@ class RealtimeService {
       case 'UPDATE_AUDIT_LOG':
         if (Array.isArray(data?.auditLog)) {
           const merged = mergeAuditLogEntries(getAuditLogEntries(), data.auditLog);
-          this.scheduleShardWrite(
-            'config',
-            { auditLog: merged },
-            { debounceMs: this.CONFIG_LOW_PRIORITY_DEBOUNCE_MS }
-          );
+          const saved = salvaAuditLogEntries(merged);
+          this.cloudState.auditLog = saved;
+          this.emit('AUDIT_LOG_UPDATED', { auditLog: saved });
+          if (this.firebaseSession.isAuthorized) {
+            this.uploadPendingAuditLogEntries(saved).catch(() => {});
+          }
         }
         break;
       case 'UPDATE_LIBRI_SOCIALI':
@@ -12025,8 +12390,87 @@ class RealtimeService {
     return this.send('UPDATE_FOTO_DOCUMENTO', { codice, fotoDocumento });
   }
 
-  public clearMission() {
-    return this.send('CLEAR_MISSION', {});
+  public clearMission(codice?: string) {
+    const targetCodice = String(codice || this.cloudState.activeMission?.codice || '').trim();
+    if (!this.firebaseSession.isAuthorized) {
+      void this.submitVolunteerOp('mission_clear', {
+        codice: targetCodice,
+        clearedAt: Date.now(),
+      }).catch(() => {});
+    }
+    return this.send('CLEAR_MISSION', targetCodice ? { codice: targetCodice } : {});
+  }
+
+  public async syncVolunteerProfilePhoto(input: {
+    volontarioId: string;
+    fotoBase64: string;
+    volontarioNome?: string;
+    pinHash?: string;
+  }): Promise<boolean> {
+    const volId = String(input?.volontarioId || '').trim();
+    const fotoBase64 = typeof input?.fotoBase64 === 'string' ? input.fotoBase64.trim() : '';
+    if (!volId || volId === 'vol-admin' || volId === 'admin-centrale-root') return false;
+    if (!fotoBase64.startsWith('data:image/')) return false;
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let updatedRec: any = null;
+    if (Array.isArray(this.cloudState.volontari)) {
+      const nextList = this.cloudState.volontari.map((v: any) => {
+        if (v && String(v.id || '').trim() === volId) {
+          updatedRec = {
+            ...v,
+            fotoBase64,
+            fotoUpdatedAtMs: nowMs,
+            updatedAt: nowIso,
+          };
+          return updatedRec;
+        }
+        return v;
+      });
+      this.cloudState.volontari = nextList;
+    }
+
+    let ok = false;
+    if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+      const pgOk = await this.sendPinSyncVolunteerAppend('volontario_profilo', {
+        volontarioId: volId,
+        fotoBase64,
+        fotoUpdatedAtMs: nowMs,
+        updatedAt: nowIso,
+      });
+      if (pgOk) ok = true;
+    }
+
+    if (this.firebaseSession.isAuthorized) {
+      if (updatedRec) {
+        this.updateVolontario(updatedRec);
+        ok = true;
+      }
+    } else {
+      let opRes = await this.submitVolunteerOp('volontario_profilo', {
+        volontarioId: volId,
+        fotoBase64,
+        fotoUpdatedAtMs: nowMs,
+        updatedAt: nowIso,
+      });
+      if (!opRes.ok && opRes.code === 'no-active-volunteer' && input.pinHash) {
+        opRes = await submitVolunteerOpFirestore({
+          actionType: 'volontario_profilo',
+          volontarioId: volId,
+          volontarioNome: input.volontarioNome || volId,
+          payload: {
+            volontarioId: volId,
+            fotoBase64,
+            fotoUpdatedAtMs: nowMs,
+            updatedAt: nowIso,
+          },
+          verifyingPinHashes: [input.pinHash],
+        });
+      }
+      if (opRes.ok) ok = true;
+    }
+    return ok;
   }
 
   public archiveService(servizio: any) {
@@ -12977,6 +13421,30 @@ class RealtimeService {
     const clean = entries.slice(0, 500);
     this.cloudState.auditLog = clean;
     this.send('UPDATE_AUDIT_LOG', { auditLog: clean });
+  }
+
+  public async fetchRecentAuditLogs(limitCount = 50): Promise<AuditLogEntry[]> {
+    const localAndLegacy = mergeAuditLogEntries(
+      getAuditLogEntries(),
+      Array.isArray(this.cloudState.auditLog) ? this.cloudState.auditLog : []
+    );
+    if (!this.firebaseSession.isAuthorized) {
+      return localAndLegacy;
+    }
+    try {
+      const remoteEntries = await fetchRecentAuditLogsFirestore(limitCount);
+      if (Array.isArray(remoteEntries) && remoteEntries.length > 0) {
+        this.recordKnownAuditLogEntries(remoteEntries);
+        const merged = mergeAuditLogEntries(localAndLegacy, remoteEntries);
+        const saved = salvaAuditLogEntries(merged);
+        this.cloudState.auditLog = saved;
+        this.emit('AUDIT_LOG_UPDATED', { auditLog: saved });
+        return saved;
+      }
+    } catch (err) {
+      console.warn('[Realtime] Errore lettura audit_log da Firestore:', err);
+    }
+    return localAndLegacy;
   }
 
   public syncLibriSociali(verbali: any[], delibere: any[], updatedAt?: number) {

@@ -122,7 +122,8 @@ export function generaRicevutaTesseramentoPDF(
   let testoInizioX = col1X;
   if (volontario.fotoBase64) {
     try {
-      doc.addImage(volontario.fotoBase64, 'JPEG', col1X, currentY + 9, 23, 28, undefined, 'FAST');
+      const imgFmt = String(volontario.fotoBase64).toLowerCase().startsWith('data:image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(volontario.fotoBase64, imgFmt, col1X, currentY + 9, 23, 28, undefined, 'FAST');
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.3);
       doc.rect(col1X, currentY + 9, 23, 28, 'S');

@@ -746,6 +746,12 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
     const haMissioneAttivaInCorso = Boolean(
       missioneAttiva && !missioneAttiva.archiviata && !missioneAttiva.annullata
     );
+    const volAttivoObj = volontari.find(
+      (v) =>
+        (sessione.volontarioId && v.id === sessione.volontarioId) ||
+        (sessione.volontarioNome &&
+          `${v.nome} ${v.cognome}`.trim().toLowerCase() === sessione.volontarioNome.trim().toLowerCase())
+    );
     return (
       <div className="flex flex-col">
         <div
@@ -763,6 +769,13 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
                   : 'bg-sky-400'
               }`}
             />
+            {volAttivoObj?.fotoBase64 && (
+              <img
+                src={volAttivoObj.fotoBase64}
+                alt={sessione.volontarioNome}
+                className="w-7 h-7 rounded-full object-cover border border-amber-400/70 shrink-0 shadow-sm"
+              />
+            )}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="font-bold text-white text-xs truncate">

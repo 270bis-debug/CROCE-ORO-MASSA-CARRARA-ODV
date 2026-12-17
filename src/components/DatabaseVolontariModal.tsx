@@ -224,6 +224,8 @@ export interface Volontario {
   sbloccoUpdatedAt?: number; // Timestamp ms ultimo sblocco / reset PIN da Admin o Presidente
   firmaBase64?: string; // Firma autografa digitale acquisita sullo schermo del device
   fotoBase64?: string; // Foto della persona caricata dall'amministratore
+  fotoUpdatedAtMs?: number;
+  updatedAt?: number | string;
   documentoIdentita?: DocumentoIdentitaVolontario; // Tipo doc, numero, scadenza
   patente?: PatenteGuidaVolontario; // Patente di guida con alert scadenza
   vestiario?: DotazioneVestiario; // Capi consegnati con taglie XXS-XXL e date
@@ -3717,8 +3719,21 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                                     />
                                   </td>
                                   <td className="py-2.5 px-3 align-middle">
-                                    <div className="font-bold text-white text-xs">{v.nome} {v.cognome}</div>
-                                    <div className="text-[10px] text-slate-400 font-mono">Matr: {v.matricola || 'N/D'}</div>
+                                    <div className="flex items-center gap-2">
+                                      <div className="w-8 h-8 rounded-lg overflow-hidden bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                                        {v.fotoBase64 ? (
+                                          <img src={v.fotoBase64} alt={`${v.nome} ${v.cognome}`} className="w-full h-full object-cover" />
+                                        ) : (
+                                          <span className="font-black text-[10px] text-amber-400 font-mono">
+                                            {(v.nome?.[0] || '')}{(v.cognome?.[0] || '')}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className="font-bold text-white text-xs truncate">{v.nome} {v.cognome}</div>
+                                        <div className="text-[10px] text-slate-400 font-mono">Matr: {v.matricola || 'N/D'}</div>
+                                      </div>
+                                    </div>
                                   </td>
                                   <td className="py-2.5 px-3 align-middle">
                                     <span className={`px-2 py-0.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1 ${stilePrinc.coloreBg} ${stilePrinc.coloreTesto} ${stilePrinc.coloreBorder}`}>

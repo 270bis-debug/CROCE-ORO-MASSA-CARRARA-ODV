@@ -12,10 +12,31 @@ import {
 } from './telefoniServizioStore';
 
 let interceptorInstalled = false;
+let activePinSyncToken: string | null = null;
+
+export function setApiAuthPinSyncToken(token: string | null): void {
+  activePinSyncToken = typeof token === 'string' && token.startsWith('pinsync.') ? token.trim() : null;
+}
 
 interface StoredPinIdentity {
   volId: string;
   inlinePin?: string;
+}
+
+function readActiveAdminPinFromStorage(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const rawCentrale = localStorage.getItem('CROCE_ORO_UTENTE_CENTRALE');
+    if (rawCentrale) {
+      const parsed = JSON.parse(rawCentrale);
+      const id = String(parsed?.id || '').trim();
+      const pin = typeof parsed?.pin === 'string' ? parsed.pin.trim() : '';
+      if ((parsed?.isAdmin || id === 'vol-admin' || id === 'admin-centrale-root') && pin.length >= 4 && pin.length <= 16) {
+        return pin;
+      }
+    }
+  } catch {}
+  return null;
 }
 
 function readActivePinIdentityFromStorage(): StoredPinIdentity | null {
@@ -104,7 +125,25 @@ export async function getApiAuthHeaders(forceRefreshToken: boolean = false): Pro
     }
   } catch {}
 
-  // 2. PIN-verified Centrale Operator, Volunteer, or Service Phone credentials
+  // 2. PIN Sync server-signed Bearer Session Token (held in memory by realtime)
+  if (activePinSyncToken) {
+    headers['Authorization'] = `Bearer ${activePinSyncToken}`;
+    return headers;
+  }
+
+  // 3. Amministratore Centrale (vol-admin / admin-centrale-root) PIN hash
+  try {
+    const adminPin = readActiveAdminPinFromStorage();
+    if (adminPin) {
+      const adminHash = buildPinResetHash('vol-admin', adminPin);
+      if (adminHash) {
+        headers['X-Croce-Oro-Admin-Pin-Hash'] = adminHash;
+        return headers;
+      }
+    }
+  } catch {}
+
+  // 4. PIN-verified Centrale Operator, Volunteer, or Service Phone credentials
   try {
     const ident = readActivePinIdentityFromStorage();
     if (ident?.volId) {
@@ -159,6 +198,7 @@ async function performAuthenticatedFetch(
   );
   const alreadyHasAuth =
     existingHeaders.has('Authorization') ||
+    existingHeaders.has('X-Croce-Oro-Admin-Pin-Hash') ||
     (existingHeaders.has('X-Croce-Oro-Vol-Id') && existingHeaders.has('X-Croce-Oro-Pin-Hash'));
 
   if (!alreadyHasAuth) {

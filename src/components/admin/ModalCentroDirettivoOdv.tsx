@@ -171,7 +171,7 @@ interface ModalCentroDirettivoOdvProps {
   onApriAssembleeSondaggi?: () => void;
   onApriArchivioSop?: () => void;
   onInviaAvvisoTurniScoperti: (alerts: TurnoScopertoAlert[], forzaInvio: boolean) => Promise<{ ok: boolean; msg: string }>;
-  onEsportaBackupCompleto: () => { fileName: string; totalRecords: number };
+  onEsportaBackupCompleto: () => Promise<{ fileName: string; totalRecords: number }> | { fileName: string; totalRecords: number };
   onAnalizzaFileBackup: (jsonText: string, fileName: string) => { ok: boolean; error?: string; preview?: BackupPreviewInfo };
   onRipristinaBackupCompleto: (rawPayload: any) => { ok: boolean; message: string };
   onRegistraAudit?: (area: AreaAuditLog, azione: string, dettaglio: string, criticita?: 'info' | 'importante' | 'critico') => void;
@@ -640,6 +640,22 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
     window.addEventListener(AUDIT_LOG_UPDATED_EVENT, refresh);
     return () => window.removeEventListener(AUDIT_LOG_UPDATED_EVENT, refresh);
   }, []);
+
+  useEffect(() => {
+    if (!isOpen || tab !== 'audit_log' || !canAccessAdminOrPresident) return;
+    let cancelled = false;
+    realtime
+      .fetchRecentAuditLogs(50)
+      .then((entries) => {
+        if (!cancelled && Array.isArray(entries)) {
+          setAuditEntries(entries);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, tab, canAccessAdminOrPresident]);
 
   const auditFiltrati = useMemo(() => {
     const q = auditRicerca.trim().toLowerCase();
@@ -2171,12 +2187,16 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
 
                 <button
                   type="button"
-                  onClick={() => {
-                    const esito = onEsportaBackupCompleto();
-                    mostraFeedback(
-                      'ok',
-                      `Backup completo scaricato (${esito.fileName} • ${esito.totalRecords} record inclusi).`
-                    );
+                  onClick={async () => {
+                    try {
+                      const esito = await onEsportaBackupCompleto();
+                      mostraFeedback(
+                        'ok',
+                        `Backup completo scaricato (${esito.fileName} • ${esito.totalRecords} record inclusi).`
+                      );
+                    } catch {
+                      mostraFeedback('err', 'Errore durante l’esportazione del backup completo.');
+                    }
                   }}
                   className="w-full py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-lg cursor-pointer"
                 >

@@ -16,6 +16,8 @@ import {
   Eye,
   EyeOff,
   RotateCcw,
+  Camera,
+  Upload,
 } from 'lucide-react';
 import { Volontario } from './DatabaseVolontariModal';
 import {
@@ -43,11 +45,58 @@ interface ModalProfiloAccountProps {
     nuovoPin: string
   ) => { ok: boolean; error?: string };
   onAggiornaPasskeysAccount: (accountId: string, passkeys: PasskeyRecord[]) => void;
+  onAggiornaFotoProfilo?: (volId: string, fotoBase64: string) => void | Promise<void>;
 }
 
 type TabProfilo = 'dati' | 'notifiche' | 'pin' | 'passkey';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const compressProfilePhotoFile = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Impossibile leggere il file immagine.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Formato immagine non supportato.'));
+      img.onload = () => {
+        try {
+          let maxDim = 240;
+          let quality = 0.78;
+          let out = '';
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const ratio = Math.min(maxDim / Math.max(1, img.width), maxDim / Math.max(1, img.height), 1);
+            const w = Math.max(48, Math.round(img.width * ratio));
+            const h = Math.max(48, Math.round(img.height * ratio));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              reject(new Error('Contesto grafico non disponibile per comprimere la foto.'));
+              return;
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            out = canvas.toDataURL('image/jpeg', quality);
+            if (out.length <= 20000) break;
+            quality = Math.max(0.38, quality - 0.1);
+            maxDim = Math.max(140, Math.round(maxDim * 0.85));
+          }
+          if (!out) {
+            reject(new Error('Errore generazione immagine compressa.'));
+            return;
+          }
+          resolve(out);
+        } catch (err: any) {
+          reject(err instanceof Error ? err : new Error('Errore compressione foto.'));
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
 
 export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
   isOpen,
@@ -59,8 +108,11 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
   onAggiornaEmailNotifiche,
   onCambiaPinPersonale,
   onAggiornaPasskeysAccount,
+  onAggiornaFotoProfilo,
 }) => {
   const [activeTab, setActiveTab] = useState<TabProfilo>('dati');
+  const [caricamentoFoto, setCaricamentoFoto] = useState(false);
+  const [msgFoto, setMsgFoto] = useState<{ tipo: 'ok' | 'err'; testo: string } | null>(null);
 
   // Email notifiche
   const [emailNotificheInput, setEmailNotificheInput] = useState('');
@@ -93,12 +145,23 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
     ? 'Amministratore Centrale'
     : `${volontario?.nome || ''} ${volontario?.cognome || ''}`.trim() || volontario?.email || accountId;
 
+  const isFotoObbligatoriaMancante = Boolean(
+    !isSimulazione &&
+    !isAdminRoot &&
+    volontario &&
+    !(volontario.fotoBase64 || '').trim()
+  );
+
   useEffect(() => {
     if (!isOpen) return;
     setMsgEmail(null);
     setMsgPin(null);
     setMsgPasskey(null);
     setMsgSalvaPwd(null);
+    setMsgFoto(null);
+    if (!isSimulazione && !isAdminRoot && volontario && !(volontario.fotoBase64 || '').trim()) {
+      setActiveTab('dati');
+    }
     setPinAttuale('');
     setNuovoPin('');
     setConfermaPin('');
@@ -121,9 +184,44 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
     } else {
       setPasskeysAccount([]);
     }
-  }, [isOpen, accountId, volontario?.emailNotifiche, volontario?.passkeys]);
+  }, [isOpen, accountId, volontario?.emailNotifiche, volontario?.passkeys, isSimulazione, isAdminRoot, volontario?.fotoBase64]);
 
   if (!isOpen) return null;
+
+  const handleTentativoChiusura = () => {
+    if (isFotoObbligatoriaMancante) {
+      setActiveTab('dati');
+      setMsgFoto({
+        tipo: 'err',
+        testo: 'Carica o scatta obbligatoriamente la tua foto profilo prima di chiudere questa finestra.',
+      });
+      return;
+    }
+    onClose();
+  };
+
+  const handleSelezionaFotoProfilo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !volontario || isSimulazione || !onAggiornaFotoProfilo) return;
+    setCaricamentoFoto(true);
+    setMsgFoto(null);
+    try {
+      const compressed = await compressProfilePhotoFile(file);
+      await onAggiornaFotoProfilo(volontario.id, compressed);
+      setMsgFoto({
+        tipo: 'ok',
+        testo: 'Foto profilo salvata e sincronizzata su tutti gli elenchi e documenti PDF!',
+      });
+    } catch (err: any) {
+      setMsgFoto({
+        tipo: 'err',
+        testo: err?.message || 'Errore durante il caricamento della foto profilo.',
+      });
+    } finally {
+      setCaricamentoFoto(false);
+    }
+  };
 
   const handleSalvaEmailNotifiche = (e: React.FormEvent) => {
     e.preventDefault();
@@ -349,7 +447,7 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
   return (
     <div
       className="fixed inset-0 z-[95] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
-      onClick={onClose}
+      onClick={handleTentativoChiusura}
     >
       <div
         className="w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
@@ -358,22 +456,34 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
         {/* Header */}
         <div className="shrink-0 px-3.5 sm:px-5 py-3.5 bg-gradient-to-r from-[#1d1a60] via-slate-900 to-slate-900 border-b border-slate-700/80 flex items-start sm:items-center justify-between gap-2.5">
           <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
-              <User className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl overflow-hidden bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
+              {volontario?.fotoBase64 ? (
+                <img
+                  src={volontario.fotoBase64}
+                  alt={accountDisplayName}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <User className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
+              )}
             </div>
             <div className="min-w-0 flex-1">
               <h2 className="text-sm sm:text-lg font-black text-white whitespace-normal break-words leading-snug">
                 Profilo Account — {accountDisplayName}
               </h2>
               <p className="text-[11px] text-slate-300 whitespace-normal break-words leading-snug mt-0.5">
-                Dati anagrafici in sola lettura, Email Notifiche, Cambio PIN e Passkey (Impronta / Face ID)
+                Foto profilo personale, Dati anagrafici in sola lettura, Email Notifiche, Cambio PIN e Passkey
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
+            onClick={handleTentativoChiusura}
+            className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
+              isFotoObbligatoriaMancante
+                ? 'bg-red-950/60 text-red-300 border border-red-500/40'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white'
+            }`}
             aria-label="Chiudi Profilo"
           >
             <X className="w-4 h-4" />
@@ -451,14 +561,114 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
 
         {/* Body */}
         <div className="p-3.5 sm:p-5 overflow-y-auto space-y-4 flex-1 min-h-0">
-          {/* TAB 1: DATI PERSONALI (SOLA LETTURA) */}
+          {/* TAB 1: DATI PERSONALI (FOTO PROFILO + SOLA LETTURA) */}
           {activeTab === 'dati' && (
             <div className="space-y-3">
+              {!isAdminRoot && volontario && (
+                <div
+                  className={`p-3.5 rounded-2xl border space-y-3 ${
+                    isFotoObbligatoriaMancante
+                      ? 'bg-red-950/50 border-red-500/60 shadow-lg shadow-red-950/30'
+                      : 'bg-slate-950/80 border-slate-700'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3.5">
+                    <div className="w-20 h-20 rounded-2xl overflow-hidden bg-slate-800 border-2 border-amber-400/60 flex items-center justify-center shrink-0 mx-auto sm:mx-0 shadow-md">
+                      {volontario.fotoBase64 ? (
+                        <img
+                          src={volontario.fotoBase64}
+                          alt={`${volontario.nome} ${volontario.cognome}`}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="font-black text-xl text-amber-400 font-mono">
+                          {(volontario.nome?.[0] || '')}{(volontario.cognome?.[0] || '')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                      <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                        <span className="text-xs sm:text-sm font-black text-white">
+                          {isFotoObbligatoriaMancante
+                            ? '📸 Foto Profilo Obbligatoria'
+                            : 'Foto Profilo Personale'}
+                        </span>
+                        {isFotoObbligatoriaMancante ? (
+                          <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[9.5px] font-black uppercase animate-pulse">
+                            Mancante • Obbligatoria
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9.5px] font-black uppercase">
+                            Presente
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-snug">
+                        {isFotoObbligatoriaMancante
+                          ? 'Non risulta alcuna foto caricata sul tuo profilo. Carica dalla galleria o scatta una foto per proseguire: sarà visibile negli elenchi dell’Associazione e nelle schede PDF (Domanda di Iscrizione, Ricevuta, Vestiario).'
+                          : 'La tua foto compare nella tua scheda personale, negli elenchi volontari e nei documenti PDF ufficiali.'}
+                      </p>
+
+                      {!isSimulazione && onAggiornaFotoProfilo && (
+                        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-0.5">
+                          <label className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow active:scale-95">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>
+                              {caricamentoFoto
+                                ? 'Salvataggio...'
+                                : volontario.fotoBase64
+                                ? 'Cambia Foto'
+                                : 'Carica Foto'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={caricamentoFoto}
+                              onChange={handleSelezionaFotoProfilo}
+                              className="sr-only"
+                            />
+                          </label>
+                          <label className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow active:scale-95">
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>Scatta Foto</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="user"
+                              disabled={caricamentoFoto}
+                              onChange={handleSelezionaFotoProfilo}
+                              className="sr-only"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {msgFoto && (
+                    <div
+                      className={`p-2.5 rounded-xl text-xs font-bold flex items-start gap-2 border ${
+                        msgFoto.tipo === 'ok'
+                          ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                          : 'bg-red-950/70 border-red-500/50 text-red-200'
+                      }`}
+                    >
+                      {msgFoto.tipo === 'ok' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                      )}
+                      <span>{msgFoto.testo}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700 text-xs text-slate-300 flex items-start gap-2.5">
                 <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 <div>
                   <strong className="text-white block">Scheda Anagrafica in Sola Lettura</strong>
-                  I dati riportati qui sotto sono quelli caricati a sistema nella Gestione Volontari e non possono essere modificati da questa schermata. Puoi invece gestire autonomamente l&apos;email per le notifiche, il tuo PIN e le Passkey nelle schede accanto.
+                  I dati riportati qui sotto sono quelli caricati a sistema nella Gestione Volontari e non possono essere modificati da questa schermata. Puoi invece gestire autonomamente la tua foto, l&apos;email per le notifiche, il tuo PIN e le Passkey nelle schede accanto.
                 </div>
               </div>
 
@@ -889,11 +1099,23 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 px-4 sm:px-5 py-3 bg-slate-950/90 border-t border-slate-800 flex items-center justify-end">
+        <div className="shrink-0 px-4 sm:px-5 py-3 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between gap-2">
+          {isFotoObbligatoriaMancante ? (
+            <span className="text-[11px] font-bold text-red-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              <span>Carica la foto profilo per sbloccare la chiusura</span>
+            </span>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs cursor-pointer"
+            onClick={handleTentativoChiusura}
+            className={`px-4 py-2 rounded-xl font-bold text-xs cursor-pointer ${
+              isFotoObbligatoriaMancante
+                ? 'bg-red-950/60 text-red-300 border border-red-500/40'
+                : 'bg-slate-800 hover:bg-slate-700 text-white'
+            }`}
           >
             Chiudi
           </button>

@@ -3451,10 +3451,27 @@ export default function App() {
           localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
           return null;
         }
+        // Se il codice risulta già chiuso/archiviato sul dispositivo, non ricaricarlo (salvo consultazione countdown 30 min attiva per lo stesso codice)
+        const c30Raw = localStorage.getItem('CROCE_ORO_COUNTDOWN_30_MIN');
+        let c30Cod: string | null = null;
+        try {
+          c30Cod = c30Raw ? JSON.parse(c30Raw)?.codiceServizio || null : null;
+        } catch {}
+        if (parsed?.codice && realtime.isServiceClosedCode(parsed.codice) && parsed.codice !== c30Cod) {
+          localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
+          localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
+          localStorage.removeItem('CROCE_ORO_TEMPI');
+          localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
+          return null;
+        }
         return parsed;
       }
       const pendingAuto = realtime.getPendingAutonomousMission();
-      if (pendingAuto?.mission && pendingAuto.mission.codice !== 'CO-VET-ROSSO-2026-001') {
+      if (
+        pendingAuto?.mission &&
+        pendingAuto.mission.codice !== 'CO-VET-ROSSO-2026-001' &&
+        !realtime.isServiceClosedCode(pendingAuto.mission.codice)
+      ) {
         localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(pendingAuto.mission));
         return pendingAuto.mission;
       }
@@ -3536,22 +3553,33 @@ export default function App() {
     return false;
   };
 
+  const isMissioneGiaChiusaONelPassato = (m: any, codiciServiziChiusi?: string[]): boolean => {
+    const cod = typeof m === 'string' ? m : m?.codice;
+    if (!cod || typeof cod !== 'string') return false;
+    const clean = cod.trim();
+    if (!clean) return false;
+    if (Array.isArray(codiciServiziChiusi) && codiciServiziChiusi.includes(clean)) return true;
+    return realtime.isServiceClosedCode(clean);
+  };
+
   // Protegge un Servizio Autonomo avviato dal volontario da cancellazioni accidentali al rientro dallo standby
-  // finché il server non ha confermato la ricezione (a meno che non risulti eliminato o archiviato definitivamente).
+  // finché il server non ha confermato la ricezione (a meno che non risulti eliminato, chiuso o archiviato definitivamente).
   const isProtectedLocalAutonomousMission = (
     localMission: MissionData | null | undefined,
     codiciEliminati?: string[],
-    serviziArchivio?: any[]
+    serviziArchivio?: any[],
+    codiciServiziChiusi?: string[]
   ): boolean => {
     if (!localMission || !localMission.autonomoVolontario || !localMission.codice) return false;
     if (isBlockedOrGhostMission(localMission, codiciEliminati)) return false;
+    if (isMissioneGiaChiusaONelPassato(localMission, codiciServiziChiusi)) return false;
     if (
       Array.isArray(serviziArchivio) &&
       serviziArchivio.some((x: any) => x && x.codice === localMission.codice && isServizioArchiviatoDefinitivo(x))
     ) {
       return false;
     }
-    return realtime.hasPendingAutonomousMission(localMission.codice) || ruoloRef.current === 'volontario';
+    return realtime.hasPendingAutonomousMission(localMission.codice);
   };
 
   useEffect(() => {
@@ -4117,10 +4145,19 @@ export default function App() {
   }, [ruolo, sessioneTurno.attivo, sessioneTurno.volontarioId, sessioneTurno.volontarioNome, capoServizioAttivo]);
 
   // Visibilità collaborativa live:
-  // Tutti i volontari di turno sul turno/mezzo e tutti i destinatari assegnati vedono il servizio in tempo reale
-  // e ricevono automaticamente sul proprio dispositivo ogni dato/orario compilato dai colleghi.
+  // - Servizi ordinari senza destinatari specifici: visibili ai volontari di turno.
+  // - Servizi Autonomi (autonomoVolontario === true): visibili SOLO al volontario che li ha avviati e agli eventuali colleghi dello stesso equipaggio/mezzo, MAI a tutti i volontari!
+  const normalizeMezzoPerVisibilita = (raw?: string): string =>
+    String(raw || '').split(/\s*[-–(]/)[0].trim().toLowerCase();
+
+  const isAutonomoMissioneBase = Boolean(missioneBase?.autonomoVolontario);
+
   const isMissioneRiservataVolontari = Boolean(
-    missioneBase?.destinatariVolontariIds && missioneBase.destinatariVolontariIds.length > 0
+    isAutonomoMissioneBase ||
+    (missioneBase?.destinatariVolontariIds && missioneBase.destinatariVolontariIds.length > 0) ||
+    (missioneBase?.destinatariVolontariNomi && missioneBase.destinatariVolontariNomi.length > 0) ||
+    Boolean(missioneBase?.creatoDaVolontarioId) ||
+    Boolean(missioneBase?.creatoDaVolontarioNome)
   );
 
   const volontarioAttivoId = sessioneTurno.attivo ? sessioneTurno.volontarioId : undefined;
@@ -4131,14 +4168,30 @@ export default function App() {
     if (manualOpenedScheduledMissionRef.current && missioneBase.codice === manualOpenedScheduledMissionRef.current) {
       return true;
     }
-    // Se non ha destinatari specifici (servizio ordinario di equipaggio / mezzo), visibilità a tutti i volontari di turno
+    // Se non è autonomo e non ha destinatari specifici (servizio ordinario di equipaggio / mezzo), visibilità ai volontari di turno
     if (!isMissioneRiservataVolontari) return true;
 
-    // Se la missione è riservata ma nessun volontario è loggato sul terminale, non mostrare la missione
+    // Se la missione è riservata / autonoma ma nessun volontario è loggato sul terminale, non mostrare la missione
     const volNomeNorm = (sessioneTurno.volontarioNome || '').trim().toLowerCase();
-    if (!volontarioAttivoId && !volNomeNorm) return false;
+    if (!sessioneTurno.attivo || (!volontarioAttivoId && !volNomeNorm)) return false;
 
-    // Visibile a tutti i destinatari selezionati (per ID o per Nome e Cognome), al Capo Servizio del turno e ai colleghi di turno sullo stesso turno
+    const mezzoMissioneNorm = normalizeMezzoPerVisibilita(missioneBase.mezzoAssegnato);
+    const mezzoTurnoVolNorm = normalizeMezzoPerVisibilita(sessioneTurno.mezzoScelto);
+    const turnoAssociatoMezzoNorm = normalizeMezzoPerVisibilita(infoTurnoServizioAttivo.turno?.mezzoAssegnato);
+
+    // 1. Creatore esplicito del servizio (es. Servizio Autonomo avviato da questo volontario)
+    if (volontarioAttivoId && missioneBase.creatoDaVolontarioId && missioneBase.creatoDaVolontarioId === volontarioAttivoId) {
+      return true;
+    }
+    if (
+      volNomeNorm &&
+      missioneBase.creatoDaVolontarioNome &&
+      missioneBase.creatoDaVolontarioNome.trim().toLowerCase() === volNomeNorm
+    ) {
+      return true;
+    }
+
+    // 2. Destinatari espliciti / assegnazione esclusiva
     if (volontarioAttivoId && missioneBase.destinatariVolontariIds?.includes(volontarioAttivoId)) return true;
     if (volontarioAttivoId && missioneBase.volontarioAssegnatoEsclusivoId === volontarioAttivoId) return true;
     if (
@@ -4148,16 +4201,56 @@ export default function App() {
     ) {
       return true;
     }
-    if (isUtenteCapoServizio) return true;
-    if (
-      infoTurnoServizioAttivo.volontariAssegnati.some(
-        (v) =>
-          (v.id && volontarioAttivoId && v.id === volontarioAttivoId) ||
-          (volNomeNorm && v.nome.trim().toLowerCase() === volNomeNorm)
-      )
-    ) {
+
+    // 3. Stesso equipaggio / stesso mezzo del servizio
+    if (mezzoMissioneNorm && mezzoTurnoVolNorm && mezzoMissioneNorm === mezzoTurnoVolNorm) {
       return true;
     }
+    let mezzoProfiloVolNorm = '';
+    if (volontarioAttivoId) {
+      try {
+        const rawLog = localStorage.getItem('CROCE_ORO_VOLONTARIO_LOGGATO');
+        if (rawLog) {
+          const pLog = JSON.parse(rawLog);
+          if (pLog?.id === volontarioAttivoId && pLog?.mezzoAttivo) {
+            mezzoProfiloVolNorm = normalizeMezzoPerVisibilita(pLog.mezzoAttivo);
+          }
+        }
+        if (!mezzoProfiloVolNorm) {
+          const rawDb = localStorage.getItem('CROCE_ORO_VOLONTARI_DB');
+          if (rawDb) {
+            const pDb = JSON.parse(rawDb);
+            if (Array.isArray(pDb)) {
+              const foundVol = pDb.find((v: any) => v?.id === volontarioAttivoId);
+              if (foundVol?.mezzoAttivo) {
+                mezzoProfiloVolNorm = normalizeMezzoPerVisibilita(foundVol.mezzoAttivo);
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+    if (mezzoMissioneNorm && mezzoProfiloVolNorm && mezzoMissioneNorm === mezzoProfiloVolNorm) {
+      return true;
+    }
+
+    // Se esiste un turno pianificato sullo STESSO mezzo, includi solo i colleghi di quel medesimo equipaggio/mezzo
+    const stessoMezzoDelTurno = !isAutonomoMissioneBase || !mezzoMissioneNorm || (turnoAssociatoMezzoNorm && turnoAssociatoMezzoNorm === mezzoMissioneNorm);
+    if (stessoMezzoDelTurno) {
+      if (isUtenteCapoServizio && (!isAutonomoMissioneBase || (turnoAssociatoMezzoNorm && turnoAssociatoMezzoNorm === mezzoMissioneNorm))) {
+        return true;
+      }
+      if (
+        infoTurnoServizioAttivo.volontariAssegnati.some(
+          (v) =>
+            (v.id && volontarioAttivoId && v.id === volontarioAttivoId) ||
+            (volNomeNorm && v.nome.trim().toLowerCase() === volNomeNorm)
+        )
+      ) {
+        return true;
+      }
+    }
+
     return false;
   })();
 
@@ -6089,20 +6182,31 @@ export default function App() {
       if (Array.isArray(s.timbrature)) {
         syncInTurnoConTimbratureRef.current(s.timbrature.length > 0 ? s.timbrature : timbratureVolontariRef.current, false);
       }
+      if (Array.isArray(s.codiciServiziChiusi) && s.codiciServiziChiusi.length > 0) {
+        realtime.addCodiciServiziChiusi(s.codiciServiziChiusi);
+      }
       if (s.activeMission) {
-        if (isBlockedOrGhostMission(s.activeMission, s.codiciEliminati)) {
-          setMissione(null);
-          setLetturaConfermata(false);
-          setTempi({});
-          setKmInizio('');
-          setKmFine('');
-          setDatiDestinazione(null);
-          try {
-            localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
-            localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
-            localStorage.removeItem('CROCE_ORO_TEMPI');
-            localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
-          } catch {}
+        const isElimOrGhost = isBlockedOrGhostMission(s.activeMission, s.codiciEliminati);
+        const isClosedCode = isMissioneGiaChiusaONelPassato(s.activeMission, s.codiciServiziChiusi);
+        if (isElimOrGhost || isClosedCode) {
+          const isCountdownForThis = !isElimOrGhost && Boolean(
+            countdown30MinutiRef.current?.codiceServizio === s.activeMission.codice ||
+            schedaCompletataBloccataRef.current
+          );
+          if (!isCountdownForThis) {
+            setMissione(null);
+            setLetturaConfermata(false);
+            setTempi({});
+            setKmInizio('');
+            setKmFine('');
+            setDatiDestinazione(null);
+            try {
+              localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
+              localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
+              localStorage.removeItem('CROCE_ORO_TEMPI');
+              localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
+            } catch {}
+          }
         } else {
           const giaArchiviata = s.serviziArchivio && Array.isArray(s.serviziArchivio) &&
             s.serviziArchivio.some((x: any) => x.codice === s.activeMission.codice && isServizioArchiviatoDefinitivo(x));
@@ -6124,9 +6228,11 @@ export default function App() {
         const localMission = missioneRef.current;
         const isJustDispatchedHere = (Date.now() - lastLocalDispatchAtRef.current) < 8000;
         const isGhostOrEliminata = isBlockedOrGhostMission(localMission, s.codiciEliminati);
-        const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio);
+        const isClosedLocally = isMissioneGiaChiusaONelPassato(localMission, s.codiciServiziChiusi);
+        const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio, s.codiciServiziChiusi);
         const isManualOpenedScheduled =
           Boolean(manualOpenedScheduledMissionRef.current && localMission.codice === manualOpenedScheduledMissionRef.current) &&
+          !isClosedLocally &&
           !(s.serviziArchivio && Array.isArray(s.serviziArchivio) &&
             s.serviziArchivio.some((x: any) => x.codice === localMission.codice && isServizioArchiviatoDefinitivo(x)));
         const hasCountdownAttivo = !isGhostOrEliminata && Boolean(
@@ -6136,7 +6242,7 @@ export default function App() {
         );
         if (isPendingLocalAutonomo) {
           realtime.retryPendingAutonomousMissionSync(false);
-        } else if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
+        } else if (isGhostOrEliminata || (isClosedLocally && !hasCountdownAttivo) || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
           // Il server è autoritativo: se non c'è missione attiva sul server, pulisci la memoria locale senza mai ri-inviare la scheda!
           setMissione(null);
           setLetturaConfermata(false);
@@ -6385,6 +6491,15 @@ export default function App() {
     }
     return null;
   }, [accountSimulato, ruolo, sessioneTurno.attivo, sessioneTurno.volontarioId, sessioneTurno.volontarioNome, volontari]);
+
+  const profiloVolAttivoHeader: Volontario | null = useMemo(() => {
+    if (accountSimulato) return accountSimulato;
+    if (ruolo === 'volontario') return volontarioLoggatoCorrente;
+    if (utenteCentrale?.id && utenteCentrale.id !== 'admin-centrale-root') {
+      return volontari.find((v) => v.id === utenteCentrale.id) || null;
+    }
+    return null;
+  }, [accountSimulato, ruolo, volontarioLoggatoCorrente, utenteCentrale?.id, volontari]);
 
   // Nome di battesimo dell'account loggato (solo `nome` da anagrafica, mai il cognome) per saluto "Ciao, <Nome>" in header
   const nomeSalutoAccount = useMemo(() => {
@@ -7571,7 +7686,13 @@ export default function App() {
     return `CO-${(h >>> 0).toString(16).toUpperCase().padStart(8, '0')}-${str.length}`;
   };
 
-  const handleEsportaBackupCompleto = () => {
+  const handleEsportaBackupCompleto = async () => {
+    let auditEntriesForBackup = getAuditLogEntries();
+    try {
+      auditEntriesForBackup = await realtime.fetchRecentAuditLogs(200);
+    } catch {
+      auditEntriesForBackup = getAuditLogEntries();
+    }
     const dataPayload = {
       volontari,
       turniSedi,
@@ -7597,7 +7718,7 @@ export default function App() {
       libriSocialiVerbali: getVerbaliOrganiSociali(),
       libriSocialiDelibere: getDelibereSociOdv(),
       richiesteReintegroMagazzino: getRichiesteReintegroMagazzino(),
-      auditLog: getAuditLogEntries(),
+      auditLog: auditEntriesForBackup,
       localStorageExtra: collectProtectedLocalStorageEntries(),
     };
     const checksum = calcolaChecksumBackup(dataPayload);
@@ -11721,8 +11842,11 @@ export default function App() {
     setIsBloccatoPrivacy(false);
     setPrivacyCountdown(null);
 
-    // La scheda rimane visibile in sola consultazione fino allo scadere del countdown di 30 minuti
-    // oppure finché il volontario non la azzera manualmente. Non cancellare la missione qui!
+    // La scheda rimane visibile in sola consultazione locale fino allo scadere del countdown di 30 minuti,
+    // MA svuotiamo subito activeMission sul server e aggiungiamo il codice ai servizi chiusi così gli altri dispositivi vengono liberati subito.
+    realtime.addCodiciServiziChiusi([codiceServizioTerminato]);
+    realtime.clearMission(codiceServizioTerminato);
+    pulisciMezzoAssociatoPostServizio();
     aggiungiNotifica(`✅ Servizio ${codiceServizioTerminato} concluso con successo (${tot} KM)! Foglio di Viaggio PDF generato e archiviato. Dati visualizzabili in sola consultazione fino a fine countdown.`, 'mezzo');
   };
 
@@ -11900,13 +12024,24 @@ export default function App() {
     setModalKmObbligatoriAperta(false);
     setErroreKmObbligatori(null);
 
-    // Riporta subito il volontario alla schermata "In attesa di servizio"
+    // Riporta subito il volontario alla schermata "In attesa di servizio" e libera subito activeMission sul server
+    const codiceChiusoSenzaKm = missione.codice;
+    realtime.addCodiciServiziChiusi([codiceChiusoSenzaKm]);
+    realtime.clearMission(codiceChiusoSenzaKm);
     setMissione(null);
     setTempi({});
     setKmInizio('');
     setKmFine('');
+    setDatiDestinazione(null);
     setLetturaConfermata(false);
     setIsBloccatoPrivacy(false);
+    try {
+      localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
+      localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
+      localStorage.removeItem('CROCE_ORO_TEMPI');
+      localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
+    } catch {}
+    pulisciMezzoAssociatoPostServizio();
 
     aggiungiNotifica(
       `⚠️ Rientro registrato per ${cData.codice}. ATTENZIONE: Il PDF NON verrà generato finché non vengono inseriti i KM! Hai 30 minuti dal promemoria per inserirli prima che la pratica passi alla Centrale Operativa.`,
@@ -13787,6 +13922,43 @@ export default function App() {
     aggiornaVolontari(aggiornati);
   };
 
+  // Aggiornamento Foto Profilo personale (obbligatoria se assente) + sincronizzazione cloud/PIN-only
+  const handleAggiornaFotoProfilo = async (volId: string, fotoBase64: string) => {
+    const cleanFoto = String(fotoBase64 || '').trim();
+    if (!volId || !cleanFoto) return;
+    const currentList = volontariRef.current || volontari;
+    const target = currentList.find((v) => v.id === volId);
+    const updatedVol: Volontario | undefined = target
+      ? {
+          ...target,
+          fotoBase64: cleanFoto,
+          updatedAt: Date.now(),
+        }
+      : undefined;
+    const aggiornati = currentList.map((v) =>
+      v.id === volId ? { ...v, fotoBase64: cleanFoto, updatedAt: Date.now() } : v
+    );
+    aggiornaVolontari(aggiornati);
+    try {
+      const savedVolRaw = localStorage.getItem('CROCE_ORO_VOLONTARIO_LOGGATO');
+      if (savedVolRaw) {
+        const parsedSaved = JSON.parse(savedVolRaw);
+        if (parsedSaved?.id === volId) {
+          localStorage.setItem('CROCE_ORO_VOLONTARIO_LOGGATO', JSON.stringify({ ...parsedSaved, fotoBase64: cleanFoto }));
+        }
+      }
+    } catch {}
+    await realtime.syncVolunteerProfilePhoto({
+      volontarioId: volId,
+      fotoBase64: cleanFoto,
+      volontarioNome: target ? `${target.nome} ${target.cognome}`.trim() : undefined,
+      pinHash: updatedVol?.pinHash || (updatedVol?.pin ? buildPinResetHash(volId, updatedVol.pin) : undefined),
+    });
+    if (target) {
+      aggiungiNotifica(`📸 FOTO PROFILO AGGIORNATA: ${target.nome} ${target.cognome} ha caricato la propria foto profilo.`, 'sistema');
+    }
+  };
+
   const handleDisconnettiProfilo = (silenzioso = false) => {
     const prevOpId = utenteCentraleRef.current?.id;
     setProfiloScelto(null);
@@ -14800,6 +14972,46 @@ export default function App() {
       const soupRtPulito = isServizioProtezioneCivile ? (dati.numeroSegreteriaSoupRt?.trim() || undefined) : undefined;
       const allertaMeteoEffettiva = isServizioProtezioneCivile ? (dati.allertaMeteo || 'Nessuna') : undefined;
 
+      const normMezzoAuto = (raw?: string) => String(raw || '').split(/\s*[-–(]/)[0].trim().toLowerCase();
+      const targetMezzoAutoNorm = normMezzoAuto(mezzoEffettivo);
+      const destinatariAutoIdsSet = new Set<string>();
+      const destinatariAutoNomiSet = new Set<string>();
+      if (volId) destinatariAutoIdsSet.add(volId);
+      if (volNome) destinatariAutoNomiSet.add(volNome);
+
+      // Includi eventuali colleghi in turno o loggati sullo STESSO mezzo/equipaggio (mai altri volontari o altri mezzi!)
+      const turnoStessoMezzo = trovaTurnoAttivoPerServizio({
+        turni: turniSedi,
+        mezzo: mezzoEffettivo,
+        volontarioId: volId,
+        volontarioNome: volNome,
+      });
+      if (
+        turnoStessoMezzo.turno &&
+        targetMezzoAutoNorm &&
+        normMezzoAuto(turnoStessoMezzo.turno.mezzoAssegnato) === targetMezzoAutoNorm
+      ) {
+        turnoStessoMezzo.volontariAssegnati.forEach((va) => {
+          if (va.id) destinatariAutoIdsSet.add(va.id);
+          if (va.nome) destinatariAutoNomiSet.add(va.nome);
+        });
+      }
+      volontariRef.current.forEach((v) => {
+        if (targetMezzoAutoNorm && normMezzoAuto(v.mezzoAttivo) === targetMezzoAutoNorm && (v.inTurno || loggedSessions[v.id]?.loggato)) {
+          if (v.id) destinatariAutoIdsSet.add(v.id);
+          const full = `${v.nome || ''} ${v.cognome || ''}`.trim();
+          if (full) destinatariAutoNomiSet.add(full);
+        } else if (targetMezzoAutoNorm && loggedSessions[v.id]?.loggato && normMezzoAuto(loggedSessions[v.id]?.mezzoScelto) === targetMezzoAutoNorm) {
+          if (v.id) destinatariAutoIdsSet.add(v.id);
+          const full = `${v.nome || ''} ${v.cognome || ''}`.trim();
+          if (full) destinatariAutoNomiSet.add(full);
+        }
+      });
+
+      const telefoniStessoMezzoIds = telefoniServizioRef.current
+        .filter((t) => t.attivo && targetMezzoAutoNorm && normMezzoAuto(t.mezzoSigla || t.mezzoNome) === targetMezzoAutoNorm)
+        .map((t) => t.id);
+
       const nuovaMissione: MissionData = {
         codice: codiceGen,
         urgenza: dati.urgenza,
@@ -14822,6 +15034,9 @@ export default function App() {
         autonomoVolontario: true,
         creatoDaVolontarioNome: volNome,
         creatoDaVolontarioId: volId,
+        destinatariVolontariIds: Array.from(destinatariAutoIdsSet),
+        destinatariVolontariNomi: Array.from(destinatariAutoNomiSet),
+        ...(telefoniStessoMezzoIds.length > 0 ? { telefoniServizioDestinatariIds: telefoniStessoMezzoIds } : {}),
         operatoreMittenteNome: `Volontario (${volNome})`
       };
 
@@ -15772,20 +15987,31 @@ KM TOTALI: ${kmTot} KM`;
         if (Array.isArray(s.timbrature)) {
           syncInTurnoConTimbratureRef.current(s.timbrature.length > 0 ? s.timbrature : timbratureVolontariRef.current, false);
         }
+        if (Array.isArray(s.codiciServiziChiusi) && s.codiciServiziChiusi.length > 0) {
+          realtime.addCodiciServiziChiusi(s.codiciServiziChiusi);
+        }
         if (s.activeMission) {
-          if (isBlockedOrGhostMission(s.activeMission, s.codiciEliminati)) {
-            setMissione(null);
-            setLetturaConfermata(false);
-            setTempi({});
-            setKmInizio('');
-            setKmFine('');
-            setDatiDestinazione(null);
-            try {
-              localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
-              localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
-              localStorage.removeItem('CROCE_ORO_TEMPI');
-              localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
-            } catch {}
+          const isElimOrGhost = isBlockedOrGhostMission(s.activeMission, s.codiciEliminati);
+          const isClosedCode = isMissioneGiaChiusaONelPassato(s.activeMission, s.codiciServiziChiusi);
+          if (isElimOrGhost || isClosedCode) {
+            const isCountdownForThis = !isElimOrGhost && Boolean(
+              countdown30MinutiRef.current?.codiceServizio === s.activeMission.codice ||
+              schedaCompletataBloccataRef.current
+            );
+            if (!isCountdownForThis) {
+              setMissione(null);
+              setLetturaConfermata(false);
+              setTempi({});
+              setKmInizio('');
+              setKmFine('');
+              setDatiDestinazione(null);
+              try {
+                localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
+                localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
+                localStorage.removeItem('CROCE_ORO_TEMPI');
+                localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
+              } catch {}
+            }
           } else {
             // Se arriva una NUOVA missione dalla Centrale diversa da quella appena conclusa, azzera il countdown e carica la nuova missione
             if (countdown30MinutiRef.current && s.activeMission.codice !== countdown30MinutiRef.current.codiceServizio) {
@@ -15824,6 +16050,12 @@ KM TOTALI: ${kmTot} KM`;
                 setKmInizio('');
                 setKmFine('');
                 setDatiDestinazione(null);
+                try {
+                  localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
+                  localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
+                  localStorage.removeItem('CROCE_ORO_TEMPI');
+                  localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
+                } catch {}
               }
             }
           }
@@ -15833,9 +16065,11 @@ KM TOTALI: ${kmTot} KM`;
           if (localMission) {
             const isJustDispatchedHere = (Date.now() - lastLocalDispatchAtRef.current) < 8000;
             const isGhostOrEliminata = isBlockedOrGhostMission(localMission, s.codiciEliminati);
-            const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio);
+            const isClosedLocally = isMissioneGiaChiusaONelPassato(localMission, s.codiciServiziChiusi);
+            const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio, s.codiciServiziChiusi);
             const isManualOpenedScheduled =
               Boolean(manualOpenedScheduledMissionRef.current && localMission.codice === manualOpenedScheduledMissionRef.current) &&
+              !isClosedLocally &&
               !(s.serviziArchivio && Array.isArray(s.serviziArchivio) &&
                 s.serviziArchivio.some((x: any) => x.codice === localMission.codice && isServizioArchiviatoDefinitivo(x)));
             const hasCountdownAttivo = !isGhostOrEliminata && Boolean(
@@ -15845,7 +16079,7 @@ KM TOTALI: ${kmTot} KM`;
             );
             if (isPendingLocalAutonomo) {
               realtime.retryPendingAutonomousMissionSync(false);
-            } else if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
+            } else if (isGhostOrEliminata || (isClosedLocally && !hasCountdownAttivo) || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
               setMissione(null);
               setLetturaConfermata(false);
               setTempi({});
@@ -16362,20 +16596,31 @@ KM TOTALI: ${kmTot} KM`;
         if (Array.isArray(s.rubricaNumeriUtili)) {
           applicaRubricaNumeriUtiliDaSync(s.rubricaNumeriUtili, s.rubricaNumeriUtiliUpdatedAt);
         }
+        if (Array.isArray(s.codiciServiziChiusi) && s.codiciServiziChiusi.length > 0) {
+          realtime.addCodiciServiziChiusi(s.codiciServiziChiusi);
+        }
         if (s.activeMission) {
-          if (isBlockedOrGhostMission(s.activeMission, s.codiciEliminati)) {
-            setMissione(null);
-            setLetturaConfermata(false);
-            setTempi({});
-            setKmInizio('');
-            setKmFine('');
-            setDatiDestinazione(null);
-            try {
-              localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
-              localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
-              localStorage.removeItem('CROCE_ORO_TEMPI');
-              localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
-            } catch {}
+          const isElimOrGhost = isBlockedOrGhostMission(s.activeMission, s.codiciEliminati);
+          const isClosedCode = isMissioneGiaChiusaONelPassato(s.activeMission, s.codiciServiziChiusi);
+          if (isElimOrGhost || isClosedCode) {
+            const isCountdownForThis = !isElimOrGhost && Boolean(
+              countdown30MinutiRef.current?.codiceServizio === s.activeMission.codice ||
+              schedaCompletataBloccataRef.current
+            );
+            if (!isCountdownForThis) {
+              setMissione(null);
+              setLetturaConfermata(false);
+              setTempi({});
+              setKmInizio('');
+              setKmFine('');
+              setDatiDestinazione(null);
+              try {
+                localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
+                localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
+                localStorage.removeItem('CROCE_ORO_TEMPI');
+                localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
+              } catch {}
+            }
           } else {
             // Se arriva una NUOVA missione dalla Centrale diversa da quella appena conclusa, azzera il countdown e carica la nuova missione
             if (countdown30MinutiRef.current && s.activeMission.codice !== countdown30MinutiRef.current.codiceServizio) {
@@ -16402,7 +16647,9 @@ KM TOTALI: ${kmTot} KM`;
                 const isRingingActive = Boolean(s.ringing?.active);
                 const isRingingStale = rTs > 0 && (Date.now() - rTs > 25000);
                 const wasAlreadySilenced = rTs > 0 && rTs <= lastSilencedRingingTimestampRef.current;
+                const isAutonomoServer = Boolean(s.activeMission.autonomoVolontario);
                 if (
+                  !isAutonomoServer &&
                   ruoloRef.current === 'volontario' &&
                   isRingingActive &&
                   !isRingingStale &&
@@ -16511,6 +16758,12 @@ KM TOTALI: ${kmTot} KM`;
                 setKmInizio('');
                 setKmFine('');
                 setDatiDestinazione(null);
+                try {
+                  localStorage.removeItem('CROCE_ORO_MISSIONE_ATTIVA');
+                  localStorage.removeItem('CROCE_ORO_LETTURA_CONFERMATA');
+                  localStorage.removeItem('CROCE_ORO_TEMPI');
+                  localStorage.removeItem('CROCE_ORO_TEMPI_OPERATIVI');
+                } catch {}
               }
             }
           }
@@ -16519,9 +16772,11 @@ KM TOTALI: ${kmTot} KM`;
           const localMission = missioneRef.current;
           const isJustDispatchedHere = (Date.now() - lastLocalDispatchAtRef.current) < 8000;
           const isGhostOrEliminata = isBlockedOrGhostMission(localMission, s.codiciEliminati);
-          const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio);
+          const isClosedLocally = isMissioneGiaChiusaONelPassato(localMission, s.codiciServiziChiusi);
+          const isPendingLocalAutonomo = isProtectedLocalAutonomousMission(localMission, s.codiciEliminati, s.serviziArchivio, s.codiciServiziChiusi);
           const isManualOpenedScheduled =
             Boolean(manualOpenedScheduledMissionRef.current && localMission.codice === manualOpenedScheduledMissionRef.current) &&
+            !isClosedLocally &&
             !(s.serviziArchivio && Array.isArray(s.serviziArchivio) &&
               s.serviziArchivio.some((x: any) => x.codice === localMission.codice && isServizioArchiviatoDefinitivo(x)));
           const hasCountdownAttivo = !isGhostOrEliminata && Boolean(
@@ -16532,7 +16787,7 @@ KM TOTALI: ${kmTot} KM`;
 
           if (isPendingLocalAutonomo) {
             realtime.retryPendingAutonomousMissionSync(false);
-          } else if (isGhostOrEliminata || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
+          } else if (isGhostOrEliminata || (isClosedLocally && !hasCountdownAttivo) || (!isJustDispatchedHere && !hasCountdownAttivo && !isManualOpenedScheduled)) {
             setMissione(null);
             setLetturaConfermata(false);
             setTempi({});
@@ -16688,7 +16943,7 @@ KM TOTALI: ${kmTot} KM`;
       // 1. Nuova scheda inviata da Centrale -> fa squillare il telefono del volontario!
       realtime.on('MISSION_DISPATCHED', (payload: any) => {
         if (!payload || !payload.mission) return;
-        if (isBlockedOrGhostMission(payload.mission)) return;
+        if (isBlockedOrGhostMission(payload.mission) || isMissioneGiaChiusaONelPassato(payload.mission, payload.codiciServiziChiusi)) return;
         const codMissione = payload.mission.codice || '';
         const isSameMission = Boolean(codMissione && missioneRef.current?.codice === codMissione);
         const isAutonomoIncoming = Boolean(payload.mission.autonomoVolontario);
@@ -16735,14 +16990,21 @@ KM TOTALI: ${kmTot} KM`;
             ? String(payload.mission.kmInizio)
             : (prevKmFine !== null ? String(prevKmFine) : '');
 
-        // Se un volontario è loggato su questo terminale ed è destinatario del servizio, associa il mezzo assegnato dalla Centrale
+        // Associa il mezzo SOLO se questo terminale appartiene all'equipaggio/destinatario del servizio (mai su un servizio autonomo altrui!)
         if (mezzoMissione && sessioneTurnoRef.current.attivo && sessioneTurnoRef.current.volontarioId) {
           const destIds: string[] = Array.isArray(payload.mission.destinatariVolontariIds) ? payload.mission.destinatariVolontariIds : [];
           const myId = sessioneTurnoRef.current.volontarioId;
-          const matchesTarget =
-            payload.mission.volontarioAssegnatoEsclusivoId === myId ||
-            destIds.length === 0 ||
-            destIds.includes(myId);
+          const matchesTarget = isAutonomoIncoming
+            ? Boolean(
+                payload.mission.creatoDaVolontarioId === myId ||
+                destIds.includes(myId) ||
+                payload.mission.volontarioAssegnatoEsclusivoId === myId
+              )
+            : Boolean(
+                payload.mission.volontarioAssegnatoEsclusivoId === myId ||
+                destIds.length === 0 ||
+                destIds.includes(myId)
+              );
           if (matchesTarget && sessioneTurnoRef.current.mezzoScelto !== mezzoMissione) {
             aggiornaSessioneTurno({ ...sessioneTurnoRef.current, mezzoScelto: mezzoMissione });
           }
@@ -16808,6 +17070,28 @@ KM TOTALI: ${kmTot} KM`;
           return;
         }
 
+        // Per un Servizio Autonomo, non inviare notifiche/suonerie ai volontari estranei all'equipaggio/mezzo!
+        const myIdForAlert = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current.volontarioId : undefined;
+        const myNomeForAlert = (sessioneTurnoRef.current.volontarioNome || '').trim().toLowerCase();
+        const destIdsForAlert: string[] = Array.isArray(payload.mission.destinatariVolontariIds) ? payload.mission.destinatariVolontariIds : [];
+        const normMezzoAlert = (raw?: string) => String(raw || '').split(/\s*[-–(]/)[0].trim().toLowerCase();
+        const sameMezzoAlert = Boolean(
+          payload.mission.mezzoAssegnato &&
+          sessioneTurnoRef.current.mezzoScelto &&
+          normMezzoAlert(payload.mission.mezzoAssegnato) === normMezzoAlert(sessioneTurnoRef.current.mezzoScelto)
+        );
+        const isVolRecipientAlert =
+          !isAutonomoIncoming ||
+          Boolean(myIdForAlert && payload.mission.creatoDaVolontarioId === myIdForAlert) ||
+          Boolean(myNomeForAlert && payload.mission.creatoDaVolontarioNome?.trim().toLowerCase() === myNomeForAlert) ||
+          Boolean(myIdForAlert && destIdsForAlert.includes(myIdForAlert)) ||
+          sameMezzoAlert;
+
+        const isCentraleOrAdminAlert = ruoloRef.current === 'admin' || layoutViewRef.current === 'both' || layoutViewRef.current === 'centrale';
+        if (!isVolRecipientAlert && !isCentraleOrAdminAlert) {
+          return;
+        }
+
         const rTs = Number(payload.ringing?.timestamp || 0);
         if (rTs > lastServerRingTsRef.current) lastServerRingTsRef.current = rTs;
         const ringIsStaleOrSilenced = Boolean(
@@ -16826,15 +17110,17 @@ KM TOTALI: ${kmTot} KM`;
         });
 
         // Notifica nativa a schermo bloccato con vibrazione d'emergenza
-        mostraNotificaNativa(`🚨 ALLERTA ${payload.mission.urgenza || 'VERDE'}: Missione ${codMissione}`, {
-          body: `📍 ${payload.mission.indirizzo || 'Massa Carrara'} - Mezzo: ${payload.mission.mezzoAssegnato || 'Mezzo'}\nTocca per aprire subito la scheda d'intervento!`,
-          tag: `mission-${codMissione || Date.now()}`,
-          vibrate: [1000, 300, 1000, 300, 1500, 300, 1500],
-          requireInteraction: true
-        });
+        if (!isAutonomoIncoming || isCentraleOrAdminAlert) {
+          mostraNotificaNativa(`🚨 ALLERTA ${payload.mission.urgenza || 'VERDE'}: Missione ${codMissione}`, {
+            body: `📍 ${payload.mission.indirizzo || 'Massa Carrara'} - Mezzo: ${payload.mission.mezzoAssegnato || 'Mezzo'}\nTocca per aprire subito la scheda d'intervento!`,
+            tag: `mission-${codMissione || Date.now()}`,
+            vibrate: [1000, 300, 1000, 300, 1500, 300, 1500],
+            requireInteraction: true
+          });
+        }
 
-        // FA SUONARE IL TELEFONO IMMEDIATAMENTE A BORDO MEZZO SOLO PER IL VOLONTARIO!
-        if (!ringIsStaleOrSilenced && (ruoloRef.current === 'volontario' || layoutViewRef.current === 'both')) {
+        // FA SUONARE IL TELEFONO IMMEDIATAMENTE A BORDO MEZZO SOLO PER IL VOLONTARIO DESTINATARIO (mai per servizio autonomo altrui)!
+        if (!ringIsStaleOrSilenced && !isAutonomoIncoming && (ruoloRef.current === 'volontario' || layoutViewRef.current === 'both')) {
           faiSuonareTelefono(
             payload.ringing?.source || `Centrale Operativa (${codMissione || 'Servizio'})`,
             payload.ringing?.soundType || (payload.mission.urgenza === 'ROSSO' ? 'sirena' : 'telefono'),
@@ -18027,13 +18313,27 @@ KM TOTALI: ${kmTot} KM`;
 
       // 10. Chiusura / reset missione
       realtime.on('MISSION_CLEARED', (payload: any) => {
-        const forceClear = Boolean(payload?.forceClear || payload?.blockedGhost);
-        if (!payload?.blockedGhost && isProtectedLocalAutonomousMission(missioneRef.current)) {
+        if (Array.isArray(payload?.codiciServiziChiusi) && payload.codiciServiziChiusi.length > 0) {
+          realtime.addCodiciServiziChiusi(payload.codiciServiziChiusi);
+        }
+        const clearedCode = payload?.clearedCode || payload?.codiceEliminato || payload?.codice;
+        if (clearedCode) {
+          realtime.addCodiciServiziChiusi([clearedCode]);
+        }
+        const isArchivedClear = Boolean(payload?.archivedClear);
+        const forceClear = Boolean((payload?.forceClear && !isArchivedClear) || payload?.blockedGhost);
+        if (!payload?.blockedGhost && !isArchivedClear && !clearedCode && isProtectedLocalAutonomousMission(missioneRef.current)) {
           realtime.retryPendingAutonomousMissionSync(false);
           return;
         }
-        // Se il volontario ha completato tutti i passaggi o c'è il countdown attivo, la scheda rimane visualizzata a meno che non sia stata eliminata forzatamente
-        if (forceClear || (!schedaCompletataBloccataRef.current && !countdown30MinutiRef.current)) {
+        const hasLocalCountdown = Boolean(
+          schedaCompletataBloccataRef.current ||
+          countdown30MinutiRef.current ||
+          (typeof window !== 'undefined' && localStorage.getItem('CROCE_ORO_COUNTDOWN_30_MIN'))
+        );
+        // Se il volontario ha il countdown dei 30 min in corso sullo stesso servizio chiuso/archiviato, preserva la sola consultazione;
+        // altrimenti azzera subito la missione locale e rimuovi CROCE_ORO_MISSIONE_ATTIVA.
+        if (forceClear || !hasLocalCountdown) {
           setMissione(null);
           setLetturaConfermata(false);
           setTempi({});
@@ -20592,19 +20892,28 @@ KM TOTALI: ${kmTot} KM`;
                       )}
                     </button>
 
-                    {/* Saluto personalizzato con solo il nome di battesimo da anagrafica */}
+                    {/* Saluto personalizzato con avatar e nome di battesimo da anagrafica */}
                     {nomeSalutoAccount && (
-                      <span
-                        className={`ml-1 text-xs sm:text-[13px] font-bold tracking-tight truncate max-w-[140px] sm:max-w-[220px] ${
-                          isWeb ? 'text-slate-700' : 'text-amber-300'
-                        }`}
-                        title={`Ciao, ${nomeSalutoAccount}`}
-                      >
-                        Ciao,{' '}
-                        <span className={isWeb ? 'text-indigo-700 font-black' : 'text-white font-black'}>
-                          {nomeSalutoAccount}
+                      <div className="flex items-center gap-1.5 ml-1 min-w-0">
+                        {profiloVolAttivoHeader?.fotoBase64 ? (
+                          <img
+                            src={profiloVolAttivoHeader.fotoBase64}
+                            alt={nomeSalutoAccount}
+                            className="w-6 h-6 rounded-full object-cover border border-amber-400/70 shrink-0 shadow-sm"
+                          />
+                        ) : null}
+                        <span
+                          className={`text-xs sm:text-[13px] font-bold tracking-tight truncate max-w-[140px] sm:max-w-[220px] ${
+                            isWeb ? 'text-slate-700' : 'text-amber-300'
+                          }`}
+                          title={`Ciao, ${nomeSalutoAccount}`}
+                        >
+                          Ciao,{' '}
+                          <span className={isWeb ? 'text-indigo-700 font-black' : 'text-white font-black'}>
+                            {nomeSalutoAccount}
+                          </span>
                         </span>
-                      </span>
+                      </div>
                     )}
                   </div>
 
@@ -21006,10 +21315,25 @@ KM TOTALI: ${kmTot} KM`;
                               setMenuHeaderAzioniAperto(false);
                               setModalProfiloAccountAperta(true);
                             }}
-                            className="w-full px-2.5 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/40 font-black text-xs flex items-center gap-2 cursor-pointer"
+                            className="w-full px-2.5 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/40 font-black text-xs flex items-center justify-between gap-2 cursor-pointer"
                           >
-                            <User className="w-4 h-4 text-amber-400 shrink-0" />
-                            <span>Profilo (Dati, PIN, Email, Passkey)</span>
+                            <span className="flex items-center gap-2 min-w-0">
+                              {profiloVolAttivoHeader?.fotoBase64 ? (
+                                <img
+                                  src={profiloVolAttivoHeader.fotoBase64}
+                                  alt="Foto Profilo"
+                                  className="w-5 h-5 rounded-full object-cover border border-amber-400/70 shrink-0"
+                                />
+                              ) : (
+                                <User className="w-4 h-4 text-amber-400 shrink-0" />
+                              )}
+                              <span className="truncate">Profilo Account (Foto, Dati, PIN, Passkey)</span>
+                            </span>
+                            {profiloVolAttivoHeader && !profiloVolAttivoHeader.fotoBase64 && (
+                              <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-black uppercase shrink-0 animate-pulse">
+                                Foto
+                              </span>
+                            )}
                           </button>
                         )}
 
@@ -21460,16 +21784,34 @@ KM TOTALI: ${kmTot} KM`;
                       <button
                         type="button"
                         onClick={() => setModalProfiloAccountAperta(true)}
-                        className={`px-2 py-1 rounded-lg font-black text-[11px] flex items-center gap-1 cursor-pointer border whitespace-nowrap ${
+                        className={`relative px-2 py-1 rounded-lg font-black text-[11px] flex items-center gap-1 cursor-pointer border whitespace-nowrap ${
                           isWeb
                             ? 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-500'
                             : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/50'
                         }`}
                         style={isWeb ? { backgroundColor: '#fef3c7', color: '#78350f', borderColor: '#f59e0b' } : undefined}
-                        title="Profilo Account: Dati in sola lettura, Email Notifiche, Cambio PIN e Passkey"
+                        title={
+                          profiloVolAttivoHeader && !profiloVolAttivoHeader.fotoBase64
+                            ? 'Profilo Account: Carica obbligatoriamente la tua foto profilo!'
+                            : 'Profilo Account: Foto, Dati in sola lettura, Email Notifiche, Cambio PIN e Passkey'
+                        }
                       >
-                        <User className="w-3.5 h-3.5 shrink-0" />
+                        {profiloVolAttivoHeader?.fotoBase64 ? (
+                          <img
+                            src={profiloVolAttivoHeader.fotoBase64}
+                            alt="Profilo"
+                            className="w-4 h-4 rounded-full object-cover border border-amber-400/80 shrink-0"
+                          />
+                        ) : (
+                          <User className="w-3.5 h-3.5 shrink-0" />
+                        )}
                         <span>Profilo</span>
+                        {profiloVolAttivoHeader && !profiloVolAttivoHeader.fotoBase64 && (
+                          <span
+                            className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0"
+                            title="Foto profilo mancante"
+                          />
+                        )}
                       </button>
                     )}
 
@@ -30492,6 +30834,7 @@ KM TOTALI: ${kmTot} KM`;
             onAggiornaEmailNotifiche={handleAggiornaEmailNotificheProfilo}
             onCambiaPinPersonale={handleCambiaPinPersonale}
             onAggiornaPasskeysAccount={handleAggiornaPasskeysAccount}
+            onAggiornaFotoProfilo={handleAggiornaFotoProfilo}
           />
         );
       })()}

@@ -24,6 +24,8 @@ import {
   getDocs,
   query,
   where,
+  orderBy,
+  limit,
   onSnapshot,
   serverTimestamp,
   Unsubscribe
@@ -36,6 +38,7 @@ import {
   getCodiceNfcPersonaleVolontario,
 } from '../utils/raspberryNfc';
 import { sortComunicazioniBacheca } from '../utils/bachecaSort';
+import { AuditLogEntry, AreaAuditLog, CriticitaAuditLog } from '../utils/auditLogStore';
 import {
   TelefonoServizioProfile,
   CopiaMissioneTelefonoServizio,
@@ -884,7 +887,7 @@ function fitPayloadWithinFirestoreLimit(shardId: string, payload: Record<string,
       copy.volontari = list.map((v: any) => {
         if (!v || typeof v !== 'object') return v;
         const lean: any = { ...v };
-        if (typeof lean.fotoBase64 === 'string' && lean.fotoBase64.length > 10000) {
+        if (typeof lean.fotoBase64 === 'string' && lean.fotoBase64.length > 28000) {
           lean.fotoBase64 = undefined;
         }
         if (typeof lean.firmaBase64 === 'string' && lean.firmaBase64.length > 10000) {
@@ -4750,6 +4753,8 @@ export type VolunteerOpActionType =
   | 'mission_km'
   | 'mission_draft'
   | 'mission_autonomous'
+  | 'mission_clear'
+  | 'volontario_profilo'
   | 'notifica_servizio_letta'
   | 'account_bloccato'
   | 'rifornimento'
@@ -5801,6 +5806,122 @@ export async function markRaspberryNfcCheckinAppliedFirestore(checkinId: string)
       updatedAt: serverTimestamp(),
     });
   } catch {}
+}
+
+const VALID_AUDIT_AREAS = new Set<AreaAuditLog>([
+  'volontari',
+  'turni',
+  'timbrature',
+  'contabilita',
+  'mezzi',
+  'formazione',
+  'magazzino',
+  'sedi',
+  'bacheca',
+  'libri_sociali',
+  'backup',
+  'sistema',
+]);
+
+function normalizeAuditEntryId(rawId: unknown): string {
+  const cleaned = String(rawId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 128);
+  if (cleaned.length >= 1 && /^[a-zA-Z0-9_\-]+$/.test(cleaned)) {
+    return cleaned;
+  }
+  const rand = Math.random().toString(36).slice(2, 8) || '000000';
+  return `aud-${Date.now()}-${rand}`.slice(0, 128);
+}
+
+export async function writeAuditLogEntryFirestore(
+  entry: Partial<AuditLogEntry> & { azione: string }
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Utente non autenticato o email non verificata su Firebase Auth');
+  }
+
+  const entryId = normalizeAuditEntryId(entry?.id);
+  const ts =
+    typeof entry?.timestamp === 'number' && Number.isFinite(entry.timestamp) && entry.timestamp >= 0
+      ? Math.floor(entry.timestamp)
+      : Date.now();
+  const cleanArea: AreaAuditLog = VALID_AUDIT_AREAS.has(entry?.area as AreaAuditLog)
+    ? (entry.area as AreaAuditLog)
+    : 'sistema';
+  const cleanCriticita: CriticitaAuditLog =
+    entry?.criticita === 'critico' || entry?.criticita === 'importante' ? entry.criticita : 'info';
+
+  const cleanData = sanitizeForFirestore({
+    id: entryId,
+    timestamp: ts,
+    dataOra: (String(entry?.dataOra || '').trim() || new Date(ts).toLocaleString('it-IT')).slice(0, 64),
+    operatore: (String(entry?.operatore || '').trim() || user.displayName || user.email || 'Operatore').slice(0, 120),
+    area: cleanArea,
+    azione: (String(entry?.azione || '').trim() || 'Operazione sistema').slice(0, 160),
+    dettaglio: String(entry?.dettaglio || '').trim().slice(0, 500),
+    criticita: cleanCriticita,
+    updatedByUid: user.uid,
+  });
+
+  const path = `audit_log/${entryId}`;
+  try {
+    await setDoc(doc(db, 'audit_log', entryId), {
+      ...cleanData,
+      createdAt: serverTimestamp(),
+    });
+    return entryId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchRecentAuditLogsFirestore(limitCount = 50): Promise<AuditLogEntry[]> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return [];
+  }
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limitCount) || 50)));
+  const path = 'audit_log';
+  try {
+    const q = query(
+      collection(db, 'audit_log'),
+      orderBy('createdAt', 'desc'),
+      limit(safeLimit)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const raw = docSnap.data() as Record<string, any>;
+      const serverTsMs =
+        raw?.createdAt && typeof raw.createdAt?.toMillis === 'function'
+          ? Number(raw.createdAt.toMillis())
+          : 0;
+      const ts =
+        typeof raw?.timestamp === 'number' && Number.isFinite(raw.timestamp) && raw.timestamp >= 0
+          ? raw.timestamp
+          : serverTsMs || Date.now();
+      const area: AreaAuditLog = VALID_AUDIT_AREAS.has(raw?.area as AreaAuditLog)
+        ? (raw.area as AreaAuditLog)
+        : 'sistema';
+      const criticita: CriticitaAuditLog =
+        raw?.criticita === 'critico' || raw?.criticita === 'importante' ? raw.criticita : 'info';
+      return {
+        id: String(raw?.id || docSnap.id),
+        timestamp: ts,
+        dataOra: String(raw?.dataOra || new Date(ts).toLocaleString('it-IT')),
+        operatore: String(raw?.operatore || 'Operatore'),
+        area,
+        azione: String(raw?.azione || ''),
+        dettaglio: String(raw?.dettaglio || ''),
+        criticita,
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
 }
 
 

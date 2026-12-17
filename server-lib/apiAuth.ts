@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
+import { Pool } from 'pg';
 
 interface FirebaseAppletConfig {
   apiKey?: string;
@@ -72,11 +73,109 @@ export function getFirebaseConfig(): FirebaseAppletConfig {
 
 export interface VerifiedApiCaller {
   authorized: boolean;
-  kind: 'firebase_operator' | 'pin_volunteer' | 'none';
+  kind: 'firebase_operator' | 'pin_operator' | 'pin_volunteer' | 'none';
   uid?: string;
   email?: string;
   volontarioId?: string;
   reason?: string;
+}
+
+export type PinSyncTokenAccessLevel = 'operator' | 'volunteer' | 'none';
+
+export interface VerifiedPinSyncTokenContext {
+  authorized: true;
+  accessLevel: 'operator' | 'volunteer';
+  actorId: string;
+  actorName: string;
+  method: 'session_token';
+}
+
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+const SESSION_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function getPostgresConnStrForAuth(): string {
+  return (
+    process.env.POSTGRES_URL ||
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.POSTGRES_URL_NON_POOLING ||
+    process.env.NEON_DATABASE_URL ||
+    process.env.NEON_URL ||
+    process.env.STORAGE_URL ||
+    ''
+  ).trim();
+}
+
+function getPinSyncSessionSecret(): string {
+  const envSecret = (process.env.PIN_SYNC_SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) return envSecret;
+  const connStr = getPostgresConnStrForAuth();
+  if (connStr) {
+    return crypto.createHash('sha256').update(`croce-oro-pinsync-hmac-v1|${connStr}`).digest('hex');
+  }
+  return EPHEMERAL_SESSION_SECRET;
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+export function issuePinSyncSessionToken(ctx: {
+  actorId: string;
+  actorName: string;
+  accessLevel: 'operator' | 'volunteer';
+}): { token: string; expiresAtMs: number } {
+  const expiresAtMs = Date.now() + SESSION_TOKEN_TTL_MS;
+  const payloadObj = {
+    sub: ctx.actorId,
+    name: ctx.actorName.slice(0, 100),
+    lvl: ctx.accessLevel,
+    exp: expiresAtMs,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getPinSyncSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  return {
+    token: `pinsync.${payloadB64}.${sig}`,
+    expiresAtMs,
+  };
+}
+
+export function verifyPinSyncSessionToken(rawToken: string): VerifiedPinSyncTokenContext | null {
+  if (!rawToken.startsWith('pinsync.')) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sig] = parts;
+  if (!payloadB64 || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getPinSyncSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  if (!timingSafeStringEqual(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    const lvl: PinSyncTokenAccessLevel =
+      parsed.lvl === 'operator' || parsed.lvl === 'volunteer' ? parsed.lvl : 'none';
+    if (lvl === 'none') return null;
+    return {
+      authorized: true,
+      accessLevel: lvl,
+      actorId: String(parsed.sub || 'operator'),
+      actorName: String(parsed.name || 'Operatore'),
+      method: 'session_token',
+    };
+  } catch {
+    return null;
+  }
 }
 
 const ALLOWED_EXACT_ORIGINS = new Set([
@@ -124,7 +223,7 @@ export function applyStrictCors(
   res.setHeader('Access-Control-Allow-Methods', allowedMethods);
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Croce-Oro-Vol-Id, X-Croce-Oro-Pin-Hash, X-Requested-With'
+    'Content-Type, Authorization, X-Croce-Oro-Vol-Id, X-Croce-Oro-Pin-Hash, X-Croce-Oro-Pin-Hash-Alt, X-Croce-Oro-Admin-Pin-Hash, X-Requested-With'
   );
 
   if (origin) {
@@ -300,17 +399,121 @@ async function verifyServicePhonePinHash(phoneId: string, pinHash: string): Prom
   return false;
 }
 
+let authPgPool: Pool | null = null;
+let storedAdminHashesCache: { hashes: string[]; expMs: number } | null = null;
+
+function getAuthPgPool(): Pool | null {
+  const connStr = getPostgresConnStrForAuth();
+  if (!connStr) return null;
+  if (!authPgPool) {
+    const isLocal =
+      connStr.includes('localhost') ||
+      connStr.includes('127.0.0.1') ||
+      connStr.includes('sslmode=disable');
+    const allowSelfSigned = process.env.POSTGRES_SSL_ALLOW_SELF_SIGNED === 'true';
+    authPgPool = new Pool({
+      connectionString: connStr,
+      max: 2,
+      idleTimeoutMillis: 15_000,
+      connectionTimeoutMillis: 6_000,
+      ...(isLocal
+        ? {}
+        : { ssl: allowSelfSigned ? { rejectUnauthorized: false } : true }),
+    });
+  }
+  return authPgPool;
+}
+
+export async function verifyAdminPinHashOnServer(providedAdminHash: string): Promise<boolean> {
+  const cleanHash = String(providedAdminHash || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanHash)) return false;
+
+  const configuredAdminPin = (process.env.ADMIN_SYNC_PIN || '').trim();
+  if (configuredAdminPin) {
+    const hVolAdmin = crypto
+      .createHash('sha256')
+      .update(`pin:vol-admin:${configuredAdminPin}`)
+      .digest('hex');
+    const hRootAdmin = crypto
+      .createHash('sha256')
+      .update(`pin:admin-centrale-root:${configuredAdminPin}`)
+      .digest('hex');
+    if (timingSafeHexEqual(cleanHash, hVolAdmin) || timingSafeHexEqual(cleanHash, hRootAdmin)) {
+      return true;
+    }
+  }
+
+  // Fallback sul record server-side 'vol-admin' / 'admin-centrale-root' salvato su Postgres (zero PIN hardcodati)
+  try {
+    if (storedAdminHashesCache && storedAdminHashesCache.expMs > Date.now()) {
+      return storedAdminHashesCache.hashes.some((h) => timingSafeHexEqual(cleanHash, h));
+    }
+    const pool = getAuthPgPool();
+    if (!pool) return false;
+    const res = await pool.query(
+      `SELECT payload FROM croce_oro_sync_shards WHERE shard_id = 'volontari' LIMIT 1`
+    );
+    const payload = res.rows?.[0]?.payload;
+    const list = Array.isArray(payload?.volontari) ? payload.volontari : [];
+    const candidateHashes: string[] = [];
+    for (const v of list) {
+      if (!v || typeof v !== 'object') continue;
+      const vid = String(v.id || '').trim();
+      if (vid !== 'vol-admin' && vid !== 'admin-centrale-root') continue;
+      const pin = String(v.pin || '').trim();
+      if (/^\d{4,16}$/.test(pin)) {
+        candidateHashes.push(crypto.createHash('sha256').update(`pin:vol-admin:${pin}`).digest('hex'));
+        candidateHashes.push(
+          crypto.createHash('sha256').update(`pin:admin-centrale-root:${pin}`).digest('hex')
+        );
+      }
+      const storedH = typeof v.pinHash === 'string' ? v.pinHash.trim().toLowerCase() : '';
+      if (/^[0-9a-f]{64}$/.test(storedH)) {
+        candidateHashes.push(storedH);
+      }
+    }
+    storedAdminHashesCache = { hashes: candidateHashes, expMs: Date.now() + 30_000 };
+    return candidateHashes.some((h) => timingSafeHexEqual(cleanHash, h));
+  } catch {
+    return false;
+  }
+}
+
 export async function verifyApiCaller(req: IncomingMessage): Promise<VerifiedApiCaller> {
   const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
   if (authHeader.toLowerCase().startsWith('bearer ')) {
     const token = authHeader.slice(7).trim();
-    const verified = await verifyFirebaseIdToken(token);
-    if (verified) {
+    if (token.startsWith('pinsync.')) {
+      const pinCtx = verifyPinSyncSessionToken(token);
+      if (pinCtx) {
+        return {
+          authorized: true,
+          kind: pinCtx.accessLevel === 'operator' ? 'pin_operator' : 'pin_volunteer',
+          volontarioId: pinCtx.actorId,
+        };
+      }
+    } else {
+      const verified = await verifyFirebaseIdToken(token);
+      if (verified) {
+        return {
+          authorized: true,
+          kind: 'firebase_operator',
+          uid: verified.uid,
+          email: verified.email,
+        };
+      }
+    }
+  }
+
+  const adminPinHashRaw = req.headers['x-croce-oro-admin-pin-hash'];
+  const adminPinHash = typeof adminPinHashRaw === 'string' ? adminPinHashRaw.trim().toLowerCase() : '';
+  if (/^[0-9a-f]{64}$/.test(adminPinHash)) {
+    const okAdmin = await verifyAdminPinHashOnServer(adminPinHash);
+    if (okAdmin) {
       return {
         authorized: true,
-        kind: 'firebase_operator',
-        uid: verified.uid,
-        email: verified.email,
+        kind: 'pin_operator',
+        volontarioId: 'vol-admin',
       };
     }
   }

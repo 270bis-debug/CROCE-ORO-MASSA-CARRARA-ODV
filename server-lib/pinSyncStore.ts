@@ -13,7 +13,15 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { Pool } from 'pg';
-import { applyStrictCors, getFirebaseConfig, readJsonBody, verifyApiCaller } from './apiAuth.js';
+import {
+  applyStrictCors,
+  getFirebaseConfig,
+  issuePinSyncSessionToken,
+  readJsonBody,
+  verifyAdminPinHashOnServer,
+  verifyApiCaller,
+  verifyPinSyncSessionToken,
+} from './apiAuth.js';
 
 export const ALLOWED_PIN_SYNC_SHARDS = [
   'mission',
@@ -67,20 +75,7 @@ interface RosterIdentity {
   bloccatoPerTentativi: boolean;
 }
 
-// Ephemeral fallback signing key when PIN_SYNC_SESSION_SECRET is not provided in process.env
-const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
-const SESSION_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 giorni: sessione sempre connessa finché l'utente non clicca Esci
 const MAX_PAYLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
-
-function getSessionSecret(): string {
-  const envSecret = (process.env.PIN_SYNC_SESSION_SECRET || '').trim();
-  if (envSecret.length >= 16) return envSecret;
-  const connStr = getPostgresConnectionString();
-  if (connStr) {
-    return crypto.createHash('sha256').update(`croce-oro-pinsync-hmac-v1|${connStr}`).digest('hex');
-  }
-  return EPHEMERAL_SESSION_SECRET;
-}
 
 function getPostgresConnectionString(): string {
   return (
@@ -166,59 +161,10 @@ function buildPinHashServer(volunteerId: string, pin: string): string {
 }
 
 // ============================================================================
-// HMAC-SHA256 Signed Bearer Session Token (held in JS memory on client only)
+// HMAC-SHA256 Signed Bearer Session Token (shared via ./apiAuth.js)
 // ============================================================================
-function issueSessionToken(ctx: {
-  actorId: string;
-  actorName: string;
-  accessLevel: PinSyncAccessLevel;
-}): { token: string; expiresAtMs: number } {
-  const expiresAtMs = Date.now() + SESSION_TOKEN_TTL_MS;
-  const payloadObj = {
-    sub: ctx.actorId,
-    name: ctx.actorName.slice(0, 100),
-    lvl: ctx.accessLevel,
-    exp: expiresAtMs,
-  };
-  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(payloadB64)
-    .digest('base64url');
-  return {
-    token: `pinsync.${payloadB64}.${sig}`,
-    expiresAtMs,
-  };
-}
-
 function verifySessionToken(rawToken: string): PinSyncAuthContext | null {
-  if (!rawToken.startsWith('pinsync.')) return null;
-  const parts = rawToken.split('.');
-  if (parts.length !== 3) return null;
-  const [, payloadB64, sig] = parts;
-  if (!payloadB64 || !sig) return null;
-  const expectedSig = crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(payloadB64)
-    .digest('base64url');
-  if (!timingSafeHexEqual(sig, expectedSig)) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    if (!parsed || typeof parsed !== 'object') return null;
-    if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
-    const lvl: PinSyncAccessLevel =
-      parsed.lvl === 'operator' || parsed.lvl === 'volunteer' ? parsed.lvl : 'none';
-    if (lvl === 'none') return null;
-    return {
-      authorized: true,
-      accessLevel: lvl,
-      actorId: String(parsed.sub || 'operator'),
-      actorName: String(parsed.name || 'Operatore'),
-      method: 'session_token',
-    };
-  } catch {
-    return null;
-  }
+  return verifyPinSyncSessionToken(rawToken);
 }
 
 // ============================================================================
@@ -763,14 +709,15 @@ export async function authenticatePinSyncRequest(
     }
   }
 
-  // 3. Optional server-configured Admin Sync PIN (from process.env.ADMIN_SYNC_PIN only — never hardcoded)
+  // 3. Admin Centrale PIN verification (checks process.env.ADMIN_SYNC_PIN or stored vol-admin shard record)
   const configuredAdminPin = (process.env.ADMIN_SYNC_PIN || '').trim();
   const providedAdminHash = String(
     req.headers['x-croce-oro-admin-pin-hash'] || bodyOverride?.adminPinHash || ''
   )
     .trim()
     .toLowerCase();
-  if (configuredAdminPin && /^[0-9a-f]{64}$/.test(providedAdminHash)) {
+  let adminHashSourceExists = Boolean(configuredAdminPin);
+  if (/^[0-9a-f]{64}$/.test(providedAdminHash)) {
     if (isRateLimited(ip, 'vol-admin')) {
       return {
         authorized: false,
@@ -782,8 +729,8 @@ export async function authenticatePinSyncRequest(
         reason: 'Troppi tentativi errati. Riprova tra 15 minuti.',
       };
     }
-    const expectedAdminHash = buildPinHashServer('vol-admin', configuredAdminPin);
-    if (timingSafeHexEqual(providedAdminHash, expectedAdminHash)) {
+    const okAdmin = await verifyAdminPinHashOnServer(providedAdminHash);
+    if (okAdmin) {
       clearFailedAttempts(ip, 'vol-admin');
       return {
         authorized: true,
@@ -793,7 +740,40 @@ export async function authenticatePinSyncRequest(
         method: 'admin_pin',
       };
     }
-    recordFailedAttempt(ip, 'vol-admin');
+    // Check stored volontari shard directly (supports file mode in local Node dev too)
+    try {
+      const volShard = await readSingleShardFromStore('volontari');
+      const list = Array.isArray(volShard?.payload?.volontari) ? volShard.payload.volontari : [];
+      const storedAdminHashes: string[] = [];
+      for (const v of list) {
+        if (!v || typeof v !== 'object') continue;
+        const vid = String(v.id || '').trim();
+        if (vid !== 'vol-admin' && vid !== 'admin-centrale-root') continue;
+        const vpin = String(v.pin || '').trim();
+        if (/^\d{4,16}$/.test(vpin)) {
+          storedAdminHashes.push(buildPinHashServer('vol-admin', vpin));
+          storedAdminHashes.push(buildPinHashServer('admin-centrale-root', vpin));
+        }
+        const sh = typeof v.pinHash === 'string' ? v.pinHash.trim().toLowerCase() : '';
+        if (/^[0-9a-f]{64}$/.test(sh)) storedAdminHashes.push(sh);
+      }
+      if (storedAdminHashes.length > 0) {
+        adminHashSourceExists = true;
+        if (storedAdminHashes.some((h) => timingSafeHexEqual(providedAdminHash, h))) {
+          clearFailedAttempts(ip, 'vol-admin');
+          return {
+            authorized: true,
+            accessLevel: 'operator',
+            actorId: 'vol-admin',
+            actorName: 'Amministratore Centrale',
+            method: 'admin_pin',
+          };
+        }
+      }
+    } catch {}
+    if (adminHashSourceExists) {
+      recordFailedAttempt(ip, 'vol-admin');
+    }
   }
 
   // 4. Individual Volunteer / Operator / Dirigente PIN verification (No Google required!)
@@ -874,7 +854,7 @@ export async function authenticatePinSyncRequest(
     };
   }
 
-  if (/^[0-9a-f]{64}$/.test(providedAdminHash) && !configuredAdminPin) {
+  if (/^[0-9a-f]{64}$/.test(providedAdminHash) && !adminHashSourceExists) {
     return {
       authorized: false,
       accessLevel: 'none',
@@ -967,10 +947,10 @@ export async function handlePinSyncHttpRequest(
   const freshSession =
     authCtx.method === 'session_token'
       ? null
-      : issueSessionToken({
+      : issuePinSyncSessionToken({
           actorId: authCtx.actorId,
           actorName: authCtx.actorName,
-          accessLevel: authCtx.accessLevel,
+          accessLevel: authCtx.accessLevel === 'operator' ? 'operator' : 'volunteer',
         });
 
   if (storageMode === 'unconfigured') {
@@ -1195,6 +1175,35 @@ export async function handlePinSyncHttpRequest(
           const prevList = Array.isArray(prevPayload.segnalazioniGuastiMezzi) ? prevPayload.segnalazioniGuastiMezzi : [];
           const mergedList = mergeArrayByKey(prevList, [rec], (x) => String(x?.id || '').trim()).slice(0, 80);
           nextPayload = { ...prevPayload, segnalazioniGuastiMezzi: mergedList, segnalazioniGuastiUpdatedAt: Date.now() };
+        } else if (kind === 'volontario_profilo') {
+          const targetVolId = String(rec.volontarioId || rec.id || '').trim();
+          const fotoBase64 = typeof rec.fotoBase64 === 'string' ? rec.fotoBase64.trim() : '';
+          if (!targetVolId || !/^[a-zA-Z0-9_\-]{1,128}$/.test(targetVolId)) {
+            send(400, { ok: false, error: 'ID volontario mancante.' });
+            return;
+          }
+          if (authCtx.accessLevel === 'volunteer' && targetVolId !== authCtx.actorId) {
+            send(403, { ok: false, error: 'Puoi aggiornare la foto solo per il tuo profilo.' });
+            return;
+          }
+          if (!fotoBase64.startsWith('data:image/') || fotoBase64.length > 260_000) {
+            send(400, { ok: false, error: 'Immagine profilo non valida o troppo grande.' });
+            return;
+          }
+          targetShard = 'volontari';
+          const existing = await readSingleShardFromStore(targetShard);
+          const prevPayload = existing?.payload && typeof existing.payload === 'object' ? existing.payload : {};
+          const prevList = Array.isArray(prevPayload.volontari) ? prevPayload.volontari : [];
+          const idxFound = prevList.findIndex((v: any) => String(v?.id || '').trim() === targetVolId);
+          if (idxFound < 0) {
+            send(404, { ok: false, error: 'Profilo volontario non trovato nello shard.' });
+            return;
+          }
+          const updatedAtIso = String(rec.updatedAt || new Date().toISOString());
+          const updatedList = prevList.map((v: any, idx: number) =>
+            idx === idxFound ? { ...v, fotoBase64, updatedAt: updatedAtIso } : v
+          );
+          nextPayload = { ...prevPayload, volontari: updatedList };
         } else {
           send(400, { ok: false, error: 'Tipo operazione volontario non supportato.' });
           return;

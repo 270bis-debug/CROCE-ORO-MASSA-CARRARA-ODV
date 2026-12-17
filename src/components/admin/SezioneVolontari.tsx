@@ -79,6 +79,7 @@ import { mergeVolontariListsSafe } from '../../utils/volontariMerge';
 import { normalizzaNomeCarraraTesto, normalizzaListaLuoghiTimbratura } from '../../utils/sediNormalize';
 import { calcolaCauzioneTotale } from '../../data/vestiarioDocumenti';
 import { realtime } from '../../services/realtime';
+import { getApiAuthHeaders } from '../../utils/apiAuthFetch';
 import {
   isTimbraturaConUscitaValida,
   isTimbraturaNfc,
@@ -243,9 +244,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
     setInvioSollecitoFirmaInCorso(true);
     setEsitoSollecitoFirma(null);
     try {
+      const authHeaders = await getApiAuthHeaders();
       const resp = await fetch(`${realtime.getApiBaseUrl()}/api/invia-sollecito-firma-pin`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           volontari,
           operatoreNome: operatoreCorrente || 'Amministratore Centrale'
@@ -2124,17 +2126,30 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                       return (
                       <tr key={v.id} className="hover:bg-slate-900/50 transition-colors">
                         <td className="py-3 px-4">
-                          <div className="font-black text-white text-sm flex items-center gap-1.5 flex-wrap">
-                            <span>{v.nome} {v.cognome}</span>
-                            {isVistaDipendenti && (
-                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-black uppercase">
-                                Dipendente
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-slate-400 font-mono flex items-center gap-2 flex-wrap">
-                            <span>Matricola: <strong>{v.matricola || 'N/D'}</strong></span>
-                            {v.codiceFiscale && <span>• CF: {v.codiceFiscale}</span>}
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-9 h-9 rounded-xl overflow-hidden bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                              {v.fotoBase64 ? (
+                                <img src={v.fotoBase64} alt={`${v.nome} ${v.cognome}`} className="w-full h-full object-cover" />
+                              ) : (
+                                <span className="font-black text-[11px] text-amber-400 font-mono">
+                                  {(v.nome?.[0] || '')}{(v.cognome?.[0] || '')}
+                                </span>
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-black text-white text-sm flex items-center gap-1.5 flex-wrap">
+                                <span>{v.nome} {v.cognome}</span>
+                                {isVistaDipendenti && (
+                                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-black uppercase">
+                                    Dipendente
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400 font-mono flex items-center gap-2 flex-wrap">
+                                <span>Matricola: <strong>{v.matricola || 'N/D'}</strong></span>
+                                {v.codiceFiscale && <span>• CF: {v.codiceFiscale}</span>}
+                              </div>
+                            </div>
                           </div>
                           {isVistaDipendenti && sezioniAssegnateIds.length > 0 && (
                             <div className="flex flex-wrap gap-1 mt-1.5">
@@ -2541,15 +2556,28 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                     return (
                       <tr key={v.id} className="hover:bg-slate-900/50 transition-colors">
                         <td className="py-3 px-4">
-                          <div className="font-bold text-white text-sm flex items-center gap-1.5 flex-wrap">
-                            <span>{v.nome} {v.cognome}</span>
-                            {isDip && (
-                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-black uppercase">
-                                Dipendente
-                              </span>
-                            )}
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-9 h-9 rounded-xl overflow-hidden bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                              {v.fotoBase64 ? (
+                                <img src={v.fotoBase64} alt={`${v.nome} ${v.cognome}`} className="w-full h-full object-cover" />
+                              ) : (
+                                <span className="font-black text-[11px] text-amber-400 font-mono">
+                                  {(v.nome?.[0] || '')}{(v.cognome?.[0] || '')}
+                                </span>
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-bold text-white text-sm flex items-center gap-1.5 flex-wrap">
+                                <span>{v.nome} {v.cognome}</span>
+                                {isDip && (
+                                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-black uppercase">
+                                    Dipendente
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400">{v.qualifica}</div>
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-400">{v.qualifica}</div>
                         </td>
                         <td className="py-3 px-4">
                           {giaccaConsegnata ? (
@@ -2685,14 +2713,25 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                   key={v.id}
                   className="bg-slate-950 p-4 rounded-2xl border border-slate-800 flex items-center justify-between gap-3 shadow-md hover:border-slate-700 transition-all"
                 >
-                  <div>
-                    <div className="font-black text-white text-sm">{v.nome} {v.cognome}</div>
-                    <div className="text-[11px] text-slate-400">{v.qualifica || 'Volontario'} • Matricola: {v.matricola || 'N/D'}</div>
-                    <div className="mt-2 flex items-center gap-2">
-                      <span className="text-[10px] text-slate-500 uppercase font-bold">PIN Accesso:</span>
-                      <span className="px-2.5 py-1 rounded bg-slate-900 text-amber-300 font-mono font-black text-sm tracking-widest border border-slate-700">
-                        {mostraTuttiPin ? v.pin : '••••'}
-                      </span>
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl overflow-hidden bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 mt-0.5">
+                      {v.fotoBase64 ? (
+                        <img src={v.fotoBase64} alt={`${v.nome} ${v.cognome}`} className="w-full h-full object-cover" />
+                      ) : (
+                        <span className="font-black text-[11px] text-amber-400 font-mono">
+                          {(v.nome?.[0] || '')}{(v.cognome?.[0] || '')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-black text-white text-sm truncate">{v.nome} {v.cognome}</div>
+                      <div className="text-[11px] text-slate-400">{v.qualifica || 'Volontario'} • Matricola: {v.matricola || 'N/D'}</div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <span className="text-[10px] text-slate-500 uppercase font-bold">PIN Accesso:</span>
+                        <span className="px-2.5 py-1 rounded bg-slate-900 text-amber-300 font-mono font-black text-sm tracking-widest border border-slate-700">
+                          {mostraTuttiPin ? v.pin : '••••'}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -5667,11 +5706,24 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                                   />
                                 </td>
                                 <td className="py-3 px-4 align-middle">
-                                  <div className="font-bold text-white text-xs">
-                                    {v.nome} {v.cognome}
-                                  </div>
-                                  <div className="text-[10px] text-slate-400 font-mono">
-                                    Matricola: {v.matricola || 'N/D'}
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-8 h-8 rounded-lg overflow-hidden bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                                      {v.fotoBase64 ? (
+                                        <img src={v.fotoBase64} alt={`${v.nome} ${v.cognome}`} className="w-full h-full object-cover" />
+                                      ) : (
+                                        <span className="font-black text-[10px] text-amber-400 font-mono">
+                                          {(v.nome?.[0] || '')}{(v.cognome?.[0] || '')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-white text-xs truncate">
+                                        {v.nome} {v.cognome}
+                                      </div>
+                                      <div className="text-[10px] text-slate-400 font-mono">
+                                        Matricola: {v.matricola || 'N/D'}
+                                      </div>
+                                    </div>
                                   </div>
                                 </td>
                                 <td className="py-3 px-4 align-middle">
@@ -6499,18 +6551,31 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
                                 />
                               </td>
                               <td className="py-3 px-4 align-middle min-w-[200px]">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-bold text-white text-xs">
-                                    {v.nome} {v.cognome}
-                                  </span>
-                                  {v.profiloCentrale && (
-                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black uppercase">
-                                      Centrale
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-slate-400 font-mono">
-                                  {v.matricola || 'N/D'} • {v.qualifica}
+                                <div className="flex items-center gap-2">
+                                  <div className="w-8 h-8 rounded-lg overflow-hidden bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                                    {v.fotoBase64 ? (
+                                      <img src={v.fotoBase64} alt={`${v.nome} ${v.cognome}`} className="w-full h-full object-cover" />
+                                    ) : (
+                                      <span className="font-black text-[10px] text-amber-400 font-mono">
+                                        {(v.nome?.[0] || '')}{(v.cognome?.[0] || '')}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-bold text-white text-xs">
+                                        {v.nome} {v.cognome}
+                                      </span>
+                                      {v.profiloCentrale && (
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black uppercase">
+                                          Centrale
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400 font-mono">
+                                      {v.matricola || 'N/D'} • {v.qualifica}
+                                    </div>
+                                  </div>
                                 </div>
                               </td>
                               <td className="py-3 px-3 align-middle" onClick={(e) => e.stopPropagation()}>

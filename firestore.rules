@@ -1085,6 +1085,8 @@ service cloud.firestore {
           'mission_km',
           'mission_draft',
           'mission_autonomous',
+          'mission_clear',
+          'volontario_profilo',
           'notifica_servizio_letta',
           'account_bloccato',
           'rifornimento',
@@ -1441,6 +1443,70 @@ service cloud.firestore {
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         data.updatedAt == request.time;
+    }
+
+    function isValidAuditLogData(data, entryId) {
+      return data.keys().hasAll([
+          'id',
+          'timestamp',
+          'dataOra',
+          'operatore',
+          'area',
+          'azione',
+          'dettaglio',
+          'criticita',
+          'updatedByUid',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'timestamp',
+          'dataOra',
+          'operatore',
+          'area',
+          'azione',
+          'dettaglio',
+          'criticita',
+          'updatedByUid',
+          'createdAt'
+        ]) &&
+        data.id is string &&
+        data.id == entryId &&
+        isValidId(data.id) &&
+        data.timestamp is number &&
+        data.timestamp >= 0 &&
+        data.dataOra is string &&
+        data.dataOra.size() >= 1 &&
+        data.dataOra.size() <= 64 &&
+        data.operatore is string &&
+        data.operatore.size() >= 1 &&
+        data.operatore.size() <= 120 &&
+        data.area is string &&
+        data.area in [
+          'volontari',
+          'turni',
+          'timbrature',
+          'contabilita',
+          'mezzi',
+          'formazione',
+          'magazzino',
+          'sedi',
+          'bacheca',
+          'libri_sociali',
+          'backup',
+          'sistema'
+        ] &&
+        data.azione is string &&
+        data.azione.size() >= 1 &&
+        data.azione.size() <= 160 &&
+        data.dettaglio is string &&
+        data.dettaglio.size() <= 500 &&
+        data.criticita is string &&
+        data.criticita in ['info', 'importante', 'critico'] &&
+        data.updatedByUid is string &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp;
     }
 
     // 4. Sharded Live Cloud State Collection
@@ -2273,6 +2339,19 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidRaspberryNfcCheckinId(checkinId) && isOperator();
+    }
+
+    // 28. Immutable Append-Only Operational Audit Log (Separated from sync_shards/config)
+    match /audit_log/{entryId} {
+      allow get: if isValidId(entryId) && isOperator();
+      allow list: if isOperator();
+      allow create: if isValidId(entryId) &&
+        isOperator() &&
+        isValidAuditLogData(incoming(), entryId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedByUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if isValidId(entryId) && isAdmin();
     }
   }
 }

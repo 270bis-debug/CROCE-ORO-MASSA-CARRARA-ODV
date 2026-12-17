@@ -170,7 +170,8 @@ export function generaPDFDomandaIscrizione(
   let textStartX = margin + 4;
   if (volontario.fotoBase64) {
     try {
-      doc.addImage(volontario.fotoBase64, 'JPEG', margin + 3, currentY + 7, 20, 24, undefined, 'FAST');
+      const imgFmt = String(volontario.fotoBase64).toLowerCase().startsWith('data:image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(volontario.fotoBase64, imgFmt, margin + 3, currentY + 7, 20, 24, undefined, 'FAST');
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.2);
       doc.rect(margin + 3, currentY + 7, 20, 24, 'S');

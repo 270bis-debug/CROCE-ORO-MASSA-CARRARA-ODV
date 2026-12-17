@@ -1187,6 +1187,8 @@
             "mission_km",
             "mission_draft",
             "mission_autonomous",
+            "mission_clear",
+            "volontario_profilo",
             "notifica_servizio_letta",
             "account_bloccato",
             "rifornimento",
@@ -1637,6 +1639,78 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable append-only operational and administrative audit trail entry written when significant actions occur.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique entry identifier matching document ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": {
+          "type": "number",
+          "description": "Epoch milliseconds timestamp of the audited event"
+        },
+        "dataOra": {
+          "type": "string",
+          "description": "Formatted Italian date/time label",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "operatore": {
+          "type": "string",
+          "description": "Display name of the operator performing the action",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "area": {
+          "type": "string",
+          "enum": ["volontari", "turni", "timbrature", "contabilita", "mezzi", "formazione", "magazzino", "sedi", "bacheca", "libri_sociali", "backup", "sistema"]
+        },
+        "azione": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "dettaglio": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "criticita": {
+          "type": "string",
+          "enum": ["info", "importante", "critico"]
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase UID of the verified operator who wrote this audit log entry",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp enforced by Firestore rules"
+        }
+      },
+      "required": [
+        "id",
+        "timestamp",
+        "dataOra",
+        "operatore",
+        "area",
+        "azione",
+        "dettaglio",
+        "criticita",
+        "updatedByUid",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1731,6 +1805,10 @@
     "/raspberry_nfc_checkins/{checkinId}": {
       "schema": { "$ref": "#/entities/RaspberryNfcCheckin" },
       "description": "Zero-PII write-only NFC clock-in/out queue submitted by verified sede Raspberry Pi computers and reconciled into official timbrature exclusively by verified operators."
+    },
+    "/audit_log/{entryId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable append-only operational audit log entries written on-demand and queried via bounded recent reads."
     }
   }
 }
