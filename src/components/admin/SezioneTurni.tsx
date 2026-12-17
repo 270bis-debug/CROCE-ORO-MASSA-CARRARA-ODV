@@ -85,6 +85,8 @@ import { PannelloTipiTurno } from './PannelloTipiTurno';
 import { PannelloStrumentiTurni } from './PannelloStrumentiTurni';
 import { SelectVolontarioAffinita, StelleAffinita } from './SelectVolontarioAffinita';
 import { addDaysISODate, formatDateItaly, formatISODateItaly, formatTimeItaly } from '../../utils/italianTime';
+import { realtime } from '../../services/realtime';
+import { authFetch } from '../../utils/apiAuthFetch';
 
 const addMonthsISODate = (iso: string, months: number): string => {
   const [y, m, d] = iso.split('-').map(Number);
@@ -526,16 +528,28 @@ export const SezioneTurni: React.FC<SezioneTurniProps> = ({
   const handleInviaPromemoriaDomani = async () => {
     setInviandoPromemoria(true);
     try {
-      const res = await fetch('/api/promemoria-turni/invia-ora', {
+      const res = await authFetch(`${realtime.getApiBaseUrl()}/api/promemoria-turni/invia-ora`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ forzaTutti: true })
+        body: JSON.stringify({
+          forzaTutti: true,
+          forzaInvio: true,
+          cloudSyncVerified: true,
+          turni,
+          volontari,
+        })
       });
-      const data = await res.json();
-      if (data.success) {
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+      if (res.ok && data?.success) {
         mostraAvviso(`🔔 ${data.messaggio || `Inviati ${data.countInviati} promemoria per i turni di domani!`}`);
       } else {
-        mostraAvviso(`⚠️ Errore invio promemoria: ${data.error || 'Errore server'}`);
+        mostraAvviso(`⚠️ Errore invio promemoria (${res.status}): ${data?.error || 'Risposta non valida dal server'}`);
       }
     } catch {
       mostraAvviso('⚠️ Impossibile comunicare con il server per inviare i promemoria.');

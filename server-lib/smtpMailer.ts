@@ -367,7 +367,10 @@ async function sendMailWithFallback(
       }
     }
   }
-  return { ok: false, error: lastErr?.message || 'Errore invio SMTP' };
+  return {
+    ok: false,
+    error: `${lastErr?.message || 'Errore invio SMTP'} [host: ${cfg.host}, porta: ${cfg.port}, utenti: ${cfg.candidateUsers.join(', ')}]`,
+  };
 }
 
 async function createVerifiedBulkSmtpTransporter(): Promise<{
@@ -1638,7 +1641,14 @@ export async function handleServerlessEmailRoute(
     if (turniDomani.length === 0) {
       return {
         status: 200,
-        payload: { ok: true, success: true, countInviati: 0, dettagli: [], promemoriaTurniInviati: promemoriaLog },
+        payload: {
+          ok: true,
+          success: true,
+          countInviati: 0,
+          dettagli: [],
+          messaggio: `Nessun turno programmato per domani (${formatIsoToItalianDate(nowInfo.tomorrowStr)}).`,
+          promemoriaTurniInviati: promemoriaLog,
+        },
       };
     }
 
@@ -1663,17 +1673,32 @@ export async function handleServerlessEmailRoute(
         if (typeof slot === 'string' && slot.trim()) {
           out.push({ nome: slot.trim(), ruolo: ruoloLabel });
         } else if (typeof slot === 'object') {
-          const nome = String(slot.volontarioNome || slot.nomeCompleto || `${slot.nome || ''} ${slot.cognome || ''}`).trim();
+          const nome = String(slot.volontarioNome || slot.nomeCompleto || slot.nome || `${slot.nome || ''} ${slot.cognome || ''}`).trim();
           if (nome) out.push({ id: slot.volontarioId || slot.id, nome, email: slot.email, ruolo: String(slot.ruolo || ruoloLabel) });
         }
       };
       if (Array.isArray(t.equipaggio)) t.equipaggio.forEach((s: any) => addSlot(s, 'Equipaggio'));
       if (Array.isArray(t.assegnazioni)) t.assegnazioni.forEach((s: any) => addSlot(s, 'Volontario'));
       addSlot(t.autista, 'Autista');
+      addSlot(t.caposervizio, 'Caposervizio');
       addSlot(t.caposquadra, 'Caposquadra');
       addSlot(t.soccorritore1, 'Soccorritore 1');
-      addSlot(t.soccorritore2, 'Soccorritore 2');
+      addSlot(t.soccorritore2, 'Secondo Soccorritore');
+      addSlot(t.terzoSoccorritore, 'Terzo Soccorritore');
+      addSlot(t.operatoreCentrale, 'Operatore Centrale');
       addSlot(t.centralinista, 'Centralinista');
+      addSlot(t.osservatore, 'Osservatore');
+      if (Array.isArray(t.richiesteIscrizione)) {
+        for (const reqItem of t.richiesteIscrizione) {
+          if (reqItem && reqItem.stato === 'Approvato' && reqItem.volontarioNome) {
+            out.push({
+              id: reqItem.volontarioId ? String(reqItem.volontarioId) : undefined,
+              nome: String(reqItem.volontarioNome).trim(),
+              ruolo: reqItem.ruoloRichiesto ? String(reqItem.ruoloRichiesto) : 'Soccorritore',
+            });
+          }
+        }
+      }
       return out;
     };
 
@@ -1696,13 +1721,15 @@ export async function handleServerlessEmailRoute(
     }
 
     let countInviati = 0;
+    let validEmailTargets = 0;
+    let lastSmtpError = '';
     const dettagli: any[] = [];
     for (const entry of perAccount.values()) {
       const key = `promemoria_giorno_${nowInfo.todayStr}_${entry.volKey}`;
       if (!forzaInvio && promemoriaLog[key]) continue;
       if (!isValidEmail(entry.email)) continue;
+      validEmailTargets++;
 
-      promemoriaLog[key] = new Date().toISOString();
       const primo = entry.turni[0];
       const subject = `📅 Promemoria Turno di Domani (${primo.dataFmt}) — ${primo.sede}`;
       const righe = entry.turni
@@ -1722,10 +1749,36 @@ export async function handleServerlessEmailRoute(
       const html = wrapBrandedEmail(`Promemoria Turno — ${primo.dataFmt}`, 'CALENDARIO TURNI OPERATIVI', bodyHtml);
       const resSend = await sendMailWithFallback({ to: entry.email, subject, html });
       if (resSend.ok) {
+        promemoriaLog[key] = new Date().toISOString();
         countInviati++;
         dettagli.push({ volontario: entry.nome, data: primo.dataFmt, turni: entry.turni.length });
+      } else if (resSend.error) {
+        lastSmtpError = resSend.error;
       }
     }
+
+    if (validEmailTargets > 0 && countInviati === 0 && lastSmtpError) {
+      return {
+        status: 502,
+        payload: {
+          ok: false,
+          success: false,
+          countInviati: 0,
+          dettagli,
+          error: lastSmtpError,
+          promemoriaTurniInviati: promemoriaLog,
+        },
+      };
+    }
+
+    const messaggio =
+      countInviati > 0
+        ? `Inviati ${countInviati} promemoria per i turni in programma per domani.`
+        : perAccount.size === 0
+          ? `Trovati ${turniDomani.length} turni per domani, ma nessun volontario risulta ancora assegnato.`
+          : validEmailTargets === 0
+            ? `Nessun volontario di turno domani ha un indirizzo email valido in anagrafica.`
+            : `Nessun nuovo promemoria da inviare per i turni di domani.`;
 
     return {
       status: 200,
@@ -1734,6 +1787,7 @@ export async function handleServerlessEmailRoute(
         success: true,
         countInviati,
         dettagli,
+        messaggio,
         promemoriaTurniInviati: promemoriaLog,
       },
     };
