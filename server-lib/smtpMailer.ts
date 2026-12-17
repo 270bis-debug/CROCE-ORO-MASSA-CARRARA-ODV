@@ -261,25 +261,37 @@ function normalizzaChiaveNome(nome: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
+function stripWrappingQuotes(raw: string): string {
+  const s = raw.trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function getSmtpConfig(): {
   host: string;
   port: number;
   pass: string;
+  candidatePasses: string[];
   from: string;
   candidateUsers: string[];
   error?: string;
 } {
-  const host = (process.env.SMTP_HOST || '').trim() || DEFAULT_SMTP_HOST;
-  const port = Number(process.env.SMTP_PORT) || 587;
-  const pass = (process.env.SMTP_PASS || '').trim();
+  const host = stripWrappingQuotes(process.env.SMTP_HOST || '') || DEFAULT_SMTP_HOST;
+  const port = Number(stripWrappingQuotes(process.env.SMTP_PORT || '')) || 587;
+  const rawPass = (process.env.SMTP_PASS || '').trim();
+  const unquotedPass = stripWrappingQuotes(rawPass);
+  const candidatePasses = Array.from(new Set([rawPass, unquotedPass].filter(Boolean)));
+  const pass = unquotedPass || rawPass;
   const from =
-    (process.env.SMTP_FROM || '').trim() ||
+    stripWrappingQuotes(process.env.SMTP_FROM || '') ||
     `"${MITTENTE_UFFICIALE}" <${DEFAULT_FROM_ADDR}>`;
 
   const candidateUsers = Array.from(
     new Set(
       [
-        (process.env.SMTP_USER || '').trim(),
+        stripWrappingQuotes(process.env.SMTP_USER || ''),
         DEFAULT_FROM_ADDR,
         'croceoro.org10175',
         'croceoro.org',
@@ -287,11 +299,12 @@ function getSmtpConfig(): {
     )
   );
 
-  if (!host || !pass || candidateUsers.length === 0) {
+  if (!host || candidatePasses.length === 0 || candidateUsers.length === 0) {
     return {
       host,
       port,
       pass,
+      candidatePasses,
       from,
       candidateUsers,
       error:
@@ -299,7 +312,7 @@ function getSmtpConfig(): {
     };
   }
 
-  return { host, port, pass, from, candidateUsers };
+  return { host, port, pass, candidatePasses, from, candidateUsers };
 }
 
 async function sendMailWithFallback(
@@ -322,34 +335,36 @@ async function sendMailWithFallback(
 
   let lastErr: any = null;
   for (const candidateUser of cfg.candidateUsers) {
-    try {
-      const t = nodemailer.createTransport({
-        host: cfg.host,
-        port: cfg.port,
-        secure: cfg.port === 465,
-        auth: { user: candidateUser, pass: cfg.pass },
-        tls: { rejectUnauthorized: false },
-        connectionTimeout: 10_000,
-        greetingTimeout: 10_000,
-        socketTimeout: 15_000,
-      });
-      await t.sendMail({
-        from: mailOptions.from || cfg.from,
-        sender: DEFAULT_FROM_ADDR,
-        replyTo: mailOptions.replyTo || DEFAULT_FROM_ADDR,
-        to: mailOptions.to,
-        ...(mailOptions.cc ? { cc: mailOptions.cc } : {}),
-        ...(mailOptions.bcc ? { bcc: mailOptions.bcc } : {}),
-        subject: sanitizeHeaderValue(mailOptions.subject, 200),
-        ...(mailOptions.text ? { text: mailOptions.text } : {}),
-        html: mailOptions.html,
-        ...(mailOptions.attachments && mailOptions.attachments.length > 0
-          ? { attachments: mailOptions.attachments }
-          : {}),
-      });
-      return { ok: true };
-    } catch (err: any) {
-      lastErr = err;
+    for (const candidatePass of cfg.candidatePasses) {
+      try {
+        const t = nodemailer.createTransport({
+          host: cfg.host,
+          port: cfg.port,
+          secure: cfg.port === 465,
+          auth: { user: candidateUser, pass: candidatePass },
+          tls: { rejectUnauthorized: false },
+          connectionTimeout: 10_000,
+          greetingTimeout: 10_000,
+          socketTimeout: 15_000,
+        });
+        await t.sendMail({
+          from: mailOptions.from || cfg.from,
+          sender: DEFAULT_FROM_ADDR,
+          replyTo: mailOptions.replyTo || DEFAULT_FROM_ADDR,
+          to: mailOptions.to,
+          ...(mailOptions.cc ? { cc: mailOptions.cc } : {}),
+          ...(mailOptions.bcc ? { bcc: mailOptions.bcc } : {}),
+          subject: sanitizeHeaderValue(mailOptions.subject, 200),
+          ...(mailOptions.text ? { text: mailOptions.text } : {}),
+          html: mailOptions.html,
+          ...(mailOptions.attachments && mailOptions.attachments.length > 0
+            ? { attachments: mailOptions.attachments }
+            : {}),
+        });
+        return { ok: true };
+      } catch (err: any) {
+        lastErr = err;
+      }
     }
   }
   return { ok: false, error: lastErr?.message || 'Errore invio SMTP' };
@@ -366,34 +381,36 @@ async function createVerifiedBulkSmtpTransporter(): Promise<{
   }
 
   const candidatePorts =
-    (process.env.SMTP_PORT || '').trim()
+    stripWrappingQuotes(process.env.SMTP_PORT || '')
       ? [cfg.port]
       : Array.from(new Set([cfg.port, 465]));
 
   let lastErr: any = null;
   for (const port of candidatePorts) {
     for (const candidateUser of cfg.candidateUsers) {
-      const t = nodemailer.createTransport({
-        host: cfg.host,
-        port,
-        secure: port === 465,
-        pool: true,
-        maxConnections: 1,
-        maxMessages: 100,
-        auth: { user: candidateUser, pass: cfg.pass },
-        tls: { rejectUnauthorized: false },
-        connectionTimeout: 10_000,
-        greetingTimeout: 10_000,
-        socketTimeout: 15_000,
-      });
-      try {
-        await t.verify();
-        return { transporter: t, from: cfg.from };
-      } catch (err: any) {
-        lastErr = err;
+      for (const candidatePass of cfg.candidatePasses) {
+        const t = nodemailer.createTransport({
+          host: cfg.host,
+          port,
+          secure: port === 465,
+          pool: true,
+          maxConnections: 1,
+          maxMessages: 100,
+          auth: { user: candidateUser, pass: candidatePass },
+          tls: { rejectUnauthorized: false },
+          connectionTimeout: 10_000,
+          greetingTimeout: 10_000,
+          socketTimeout: 15_000,
+        });
         try {
-          t.close();
-        } catch {}
+          await t.verify();
+          return { transporter: t, from: cfg.from };
+        } catch (err: any) {
+          lastErr = err;
+          try {
+            t.close();
+          } catch {}
+        }
       }
     }
   }
@@ -401,7 +418,7 @@ async function createVerifiedBulkSmtpTransporter(): Promise<{
   return {
     transporter: null,
     from: cfg.from,
-    error: lastErr?.message || 'Errore verifica connessione SMTP',
+    error: `${lastErr?.message || 'Errore verifica connessione SMTP'} [host: ${cfg.host}, porte: ${candidatePorts.join('/')}, utenti: ${cfg.candidateUsers.join(', ')}]`,
   };
 }
 
