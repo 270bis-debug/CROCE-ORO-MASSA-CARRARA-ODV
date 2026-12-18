@@ -649,7 +649,7 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
     setErrore('');
   };
 
-  const completaAdeguamentoEdEntra = (risultato: RisultatoObbligoFirmaEPin) => {
+  const completaAdeguamentoEdEntra = async (risultato: RisultatoObbligoFirmaEPin) => {
     if (!volontarioDaFirmare) return;
 
     const nowTs = Date.now();
@@ -659,7 +659,9 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
       loggato: true,
       loggatoUpdatedAt: nowTs,
       ultimoAccesso: orarioAdesso,
-      ...(risultato.firmaBase64 ? { firmaBase64: risultato.firmaBase64, hasFirma: true } : {}),
+      ...(risultato.firmaBase64
+        ? { firmaBase64: risultato.firmaBase64, hasFirma: true, firmaUpdatedAtMs: nowTs }
+        : {}),
       ...(risultato.nuovoPin
         ? {
             pin: risultato.nuovoPin,
@@ -685,28 +687,6 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
     }
     if (risultato.nuovoPin) {
       cacheActiveVolunteerPinHash(volontarioDaFirmare.id, risultato.nuovoPin, true);
-    }
-
-    // Se il terminale non è autenticato con Google Operatore, propaga subito il nuovo PIN e/o la Firma Digitale
-    // verso la Centrale tramite i canali protetti pin_reset_profiles e volunteer_activity
-    const isCloudOp = realtime.getFirebaseSession().isAuthorized;
-    if (!isCloudOp && risultato.nuovoPin) {
-      completaResetPinProfiloFirestore(
-        volontarioDaFirmare.id,
-        previousPinHash || buildPinResetHash(volontarioDaFirmare.id, '0000'),
-        risultato.nuovoPin
-      ).catch(() => {});
-    }
-    if (!isCloudOp && risultato.firmaBase64) {
-      realtime.publishVolunteerSignature({
-        volunteerId: aggiornato.id,
-        firmaBase64: risultato.firmaBase64,
-        volontarioNome: `${aggiornato.nome || ''} ${aggiornato.cognome || ''}`.trim(),
-        qualificaTurno: ruoloSelezionato,
-        orarioInizio: orarioAdesso,
-        loggato: true,
-        extraPinHashes: [previousPinHash, aggiornato.pinHash],
-      }).catch(() => {});
     }
 
     if (onAggiornaVolontari) {
@@ -739,6 +719,29 @@ export const SchermataTurnoVolontario: React.FC<SchermataTurnoVolontarioProps> =
     }
     setPinInput('');
     setErrore('');
+
+    // Propaga subito il nuovo PIN e poi la Firma Digitale su tutti i canali (Postgres PIN Sync + Firestore)
+    // eseguendo prima l'aggiornamento del PIN per evitare race condition nelle regole Firestore
+    const isCloudOp = realtime.getFirebaseSession().isAuthorized;
+    if (!isCloudOp && risultato.nuovoPin) {
+      await completaResetPinProfiloFirestore(
+        volontarioDaFirmare.id,
+        previousPinHash || buildPinResetHash(volontarioDaFirmare.id, '0000'),
+        risultato.nuovoPin
+      ).catch(() => {});
+    }
+    if (risultato.firmaBase64) {
+      void realtime.syncVolunteerProfileSignature({
+        volontarioId: aggiornato.id,
+        firmaBase64: risultato.firmaBase64,
+        volontarioNome: `${aggiornato.nome || ''} ${aggiornato.cognome || ''}`.trim(),
+        pinHash: aggiornato.pinHash,
+        extraPinHashes: [previousPinHash, aggiornato.pinHash],
+        qualificaTurno: ruoloSelezionato,
+        orarioInizio: orarioAdesso,
+        loggato: true,
+      }).catch(() => {});
+    }
   };
 
   // Se la sessione è attiva, mostra il badge riassuntivo compatto in testa al terminale:

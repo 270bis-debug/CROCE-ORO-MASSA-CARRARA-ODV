@@ -143,6 +143,7 @@ import {
   getCustomEmojiIconsUpdatedAt,
 } from '../utils/emojiIconsArchive';
 import { applicaNomiDatabaseDaSync, getNomiDatabaseUpdatedAt } from '../constants/macroCategorie';
+import { compressSignatureForCloudSync } from '../utils/signatureUtils';
 import { applicaTipologieMezzoDaSync, getTipologieMezzoUpdatedAt } from '../utils/tipologieMezzo';
 import { applicaTipologieSedeDaSync, getTipologieSedeUpdatedAt } from '../utils/tipologieSede';
 import {
@@ -4781,20 +4782,29 @@ class RealtimeService {
           case 'volontario_profilo': {
             const targetVolId = String(parsed.volontarioId || op.volontarioId || '').trim();
             const fotoBase64 = typeof parsed.fotoBase64 === 'string' ? parsed.fotoBase64.trim() : '';
+            const firmaBase64 = typeof parsed.firmaBase64 === 'string' ? parsed.firmaBase64.trim() : '';
             const fotoUpdatedAtMs = Number(parsed.fotoUpdatedAtMs || Date.now());
-            if (targetVolId && fotoBase64.startsWith('data:image/')) {
+            const firmaUpdatedAtMs = Number(parsed.firmaUpdatedAtMs || Date.now());
+            const hasValidFoto = fotoBase64.startsWith('data:image/') && fotoBase64.length >= 20;
+            const hasValidFirma = firmaBase64.startsWith('data:image/') && firmaBase64.length >= 20;
+            if (targetVolId && (hasValidFoto || hasValidFirma)) {
               const currentVols = Array.isArray(this.cloudState.volontari) ? [...this.cloudState.volontari] : [];
               const idxVol = currentVols.findIndex((v: any) => v && String(v.id || '').trim() === targetVolId);
               if (idxVol >= 0) {
-                const prevTs = Number(currentVols[idxVol].fotoUpdatedAtMs || 0);
-                if (fotoUpdatedAtMs >= prevTs) {
+                const targetV = currentVols[idxVol];
+                const prevFotoTs = Number(targetV.fotoUpdatedAtMs || 0);
+                const prevFirmaTs = Number(targetV.firmaUpdatedAtMs || 0);
+                const applyFoto = hasValidFoto && fotoUpdatedAtMs >= prevFotoTs;
+                const applyFirma = hasValidFirma && firmaUpdatedAtMs >= prevFirmaTs;
+                if (applyFoto || applyFirma) {
+                  const latestTs = Math.max(applyFoto ? fotoUpdatedAtMs : 0, applyFirma ? firmaUpdatedAtMs : 0, Date.now());
                   const updatedVols = currentVols.map((v: any, i: number) =>
                     i === idxVol
                       ? {
                           ...v,
-                          fotoBase64,
-                          fotoUpdatedAtMs,
-                          updatedAt: new Date(fotoUpdatedAtMs).toISOString(),
+                          ...(applyFoto ? { fotoBase64, fotoUpdatedAtMs } : {}),
+                          ...(applyFirma ? { firmaBase64, hasFirma: true, firmaUpdatedAtMs } : {}),
+                          updatedAt: new Date(latestTs).toISOString(),
                         }
                       : v
                   );
@@ -4804,10 +4814,14 @@ class RealtimeService {
                     volontari: updatedVols,
                     volontariEliminatiIds: deletedIds,
                   });
+                  this.pushVolontariToExpressIfNeeded(updatedVols, deletedIds);
                   this.emit('VOLONTARI_UPDATED', {
                     volontari: updatedVols,
                     volontariEliminatiIds: deletedIds,
                   });
+                  if (applyFirma) {
+                    syncPublicVolunteerRosterFirestore(updatedVols, deletedIds).catch(() => {});
+                  }
                   appliedCount++;
                 }
               }
@@ -11436,27 +11450,16 @@ class RealtimeService {
     loggato?: boolean;
     extraPinHashes?: Array<string | undefined | null>;
   }): Promise<boolean> {
-    const volId = String(input?.volunteerId || '').trim();
-    if (!volId || !input?.firmaBase64 || input.firmaBase64.trim().length < 20) return false;
-    if (this.firebaseSession.isAuthorized) {
-      // Terminale già autenticato su Firestore: la firma viene già scritta in sync_shards/volontari
-      return true;
-    }
-    const hashes = this.resolveVolunteerPinHashCandidates(volId, input.extraPinHashes);
-    const now = Date.now();
-    const res = await publishVolunteerActivityFirestore({
-      volunteerId: volId,
-      verifyingPinHashes: hashes,
-      loggato: input.loggato !== false,
-      lastHeartbeatMs: now,
-      volontarioNome: input.volontarioNome || '',
-      mezzoScelto: input.mezzoScelto || '',
-      orarioInizio: input.orarioInizio || '',
-      qualificaTurno: input.qualificaTurno || '',
-      firmaBase64: input.firmaBase64,
-      firmaUpdatedAtMs: now,
+    return this.syncVolunteerProfileSignature({
+      volontarioId: input?.volunteerId || '',
+      firmaBase64: input?.firmaBase64 || '',
+      volontarioNome: input?.volontarioNome,
+      qualificaTurno: input?.qualificaTurno,
+      mezzoScelto: input?.mezzoScelto,
+      orarioInizio: input?.orarioInizio,
+      loggato: input?.loggato,
+      extraPinHashes: input?.extraPinHashes,
     });
-    return res.ok;
   }
 
   /**
@@ -12605,6 +12608,112 @@ class RealtimeService {
       }
       if (opRes.ok) ok = true;
     }
+    return ok;
+  }
+
+  public async syncVolunteerProfileSignature(input: {
+    volontarioId: string;
+    firmaBase64: string;
+    volontarioNome?: string;
+    pinHash?: string;
+    extraPinHashes?: Array<string | undefined | null>;
+    qualificaTurno?: string;
+    mezzoScelto?: string;
+    orarioInizio?: string;
+    loggato?: boolean;
+  }): Promise<boolean> {
+    const volId = String(input?.volontarioId || '').trim();
+    const rawFirma = typeof input?.firmaBase64 === 'string' ? input.firmaBase64.trim() : '';
+    if (!volId || volId === 'vol-admin' || volId === 'admin-centrale-root') return false;
+    if (!rawFirma.startsWith('data:image/') || rawFirma.length < 20) return false;
+
+    const compactFirma =
+      (await compressSignatureForCloudSync(rawFirma, 24000)) ||
+      (await compressSignatureForCloudSync(rawFirma, 215000)) ||
+      rawFirma;
+    if (!compactFirma || compactFirma.length < 20) return false;
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let updatedRec: any = null;
+    if (Array.isArray(this.cloudState.volontari)) {
+      const nextList = this.cloudState.volontari.map((v: any) => {
+        if (v && String(v.id || '').trim() === volId) {
+          updatedRec = {
+            ...v,
+            firmaBase64: compactFirma,
+            hasFirma: true,
+            firmaUpdatedAtMs: nowMs,
+            updatedAt: nowIso,
+          };
+          return updatedRec;
+        }
+        return v;
+      });
+      this.cloudState.volontari = nextList;
+    }
+
+    let ok = false;
+
+    // 1. Canale Postgres PIN Sync (funziona anche se la Centrale è in modalità PIN-only senza Google Auth)
+    if (this.pinSyncStorageMode !== 'unconfigured') {
+      const pgOk = await this.sendPinSyncVolunteerAppend('volontario_profilo', {
+        volontarioId: volId,
+        firmaBase64: compactFirma,
+        hasFirma: true,
+        firmaUpdatedAtMs: nowMs,
+        updatedAt: nowIso,
+      });
+      if (pgOk) ok = true;
+    }
+
+    // 2. Canale Cloud Firestore Auth (Centrale / Operatore autenticato Google) oppure code PIN-only (volunteer_ops + volunteer_activity)
+    if (this.firebaseSession.isAuthorized) {
+      if (updatedRec) {
+        this.updateVolontario(updatedRec);
+        ok = true;
+      }
+    } else {
+      const candidateHashes = this.resolveVolunteerPinHashCandidates(volId, [
+        input.pinHash,
+        ...(Array.isArray(input.extraPinHashes) ? input.extraPinHashes : []),
+      ]);
+      const opPayload = {
+        volontarioId: volId,
+        firmaBase64: compactFirma,
+        hasFirma: true,
+        firmaUpdatedAtMs: nowMs,
+        updatedAt: nowIso,
+      };
+      const [opOutcome, actOutcome] = await Promise.all([
+        this.submitVolunteerOp('volontario_profilo', opPayload).then(async (opRes) => {
+          if (!opRes.ok && opRes.code === 'no-active-volunteer' && candidateHashes.length > 0) {
+            return submitVolunteerOpFirestore({
+              actionType: 'volontario_profilo',
+              volontarioId: volId,
+              volontarioNome: input.volontarioNome || volId,
+              payload: opPayload,
+              verifyingPinHashes: candidateHashes,
+            });
+          }
+          return opRes;
+        }),
+        publishVolunteerActivityFirestore({
+          volunteerId: volId,
+          verifyingPinHashes: candidateHashes,
+          loggato: input.loggato !== false,
+          lastHeartbeatMs: nowMs,
+          volontarioNome: input.volontarioNome || '',
+          mezzoScelto: input.mezzoScelto || '',
+          orarioInizio: input.orarioInizio || '',
+          qualificaTurno: input.qualificaTurno || '',
+          firmaBase64: compactFirma,
+          firmaUpdatedAtMs: nowMs,
+        }),
+      ]);
+      if (opOutcome.ok || actOutcome.ok) ok = true;
+    }
+
     return ok;
   }
 

@@ -529,12 +529,43 @@ function mergeShardPayloadNonDestructive(
         .filter(Boolean)
     );
     out.volontariEliminatiIds = Array.from(deletedIds);
-    out.volontari = mergeArrayByKey(
+    const prevVolById = new Map<string, any>();
+    for (const pv of Array.isArray(prev.volontari) ? prev.volontari : []) {
+      const pid = String(pv?.id || '').trim();
+      if (pid) prevVolById.set(pid, pv);
+    }
+    const mergedVols = mergeArrayByKey(
       Array.isArray(prev.volontari) ? prev.volontari : [],
       Array.isArray(next.volontari) ? next.volontari : [],
       (v) => String(v?.id || '').trim(),
       deletedIds
-    );
+    ).map((v: any) => {
+      const vid = String(v?.id || '').trim();
+      const prevV = vid ? prevVolById.get(vid) : null;
+      if (!prevV || typeof prevV !== 'object') return v;
+      const mergedV: any = { ...v };
+      const prevFoto = typeof prevV.fotoBase64 === 'string' ? prevV.fotoBase64.trim() : '';
+      const incFoto = typeof v.fotoBase64 === 'string' ? v.fotoBase64.trim() : '';
+      const prevFotoTs = Number(prevV.fotoUpdatedAtMs || 0);
+      const incFotoTs = Number(v.fotoUpdatedAtMs || 0);
+      if (prevFoto.startsWith('data:image/') && (!incFoto.startsWith('data:image/') || prevFotoTs > incFotoTs)) {
+        mergedV.fotoBase64 = prevFoto;
+        if (prevFotoTs > 0) mergedV.fotoUpdatedAtMs = prevFotoTs;
+      }
+      const prevFirma = typeof prevV.firmaBase64 === 'string' ? prevV.firmaBase64.trim() : '';
+      const incFirma = typeof v.firmaBase64 === 'string' ? v.firmaBase64.trim() : '';
+      const prevFirmaTs = Number(prevV.firmaUpdatedAtMs || 0);
+      const incFirmaTs = Number(v.firmaUpdatedAtMs || 0);
+      if (prevFirma.startsWith('data:image/') && (!incFirma.startsWith('data:image/') || prevFirmaTs > incFirmaTs)) {
+        mergedV.firmaBase64 = prevFirma;
+        mergedV.hasFirma = true;
+        if (prevFirmaTs > 0) mergedV.firmaUpdatedAtMs = prevFirmaTs;
+      } else if (prevV.hasFirma === true && mergedV.hasFirma !== true) {
+        mergedV.hasFirma = true;
+      }
+      return mergedV;
+    });
+    out.volontari = mergedVols;
     if (next.sollecitoFirmaPin && !prev.sollecitoFirmaPin) {
       out.sollecitoFirmaPin = next.sollecitoFirmaPin;
     }
@@ -1231,16 +1262,19 @@ export async function handlePinSyncHttpRequest(
         } else if (kind === 'volontario_profilo') {
           const targetVolId = String(rec.volontarioId || rec.id || '').trim();
           const fotoBase64 = typeof rec.fotoBase64 === 'string' ? rec.fotoBase64.trim() : '';
+          const firmaBase64 = typeof rec.firmaBase64 === 'string' ? rec.firmaBase64.trim() : '';
+          const hasValidFoto = fotoBase64.startsWith('data:image/') && fotoBase64.length >= 20 && fotoBase64.length <= 260_000;
+          const hasValidFirma = firmaBase64.startsWith('data:image/') && firmaBase64.length >= 20 && firmaBase64.length <= 260_000;
           if (!targetVolId || !/^[a-zA-Z0-9_\-]{1,128}$/.test(targetVolId)) {
             send(400, { ok: false, error: 'ID volontario mancante.' });
             return;
           }
           if (authCtx.accessLevel === 'volunteer' && targetVolId !== authCtx.actorId) {
-            send(403, { ok: false, error: 'Puoi aggiornare la foto solo per il tuo profilo.' });
+            send(403, { ok: false, error: 'Puoi aggiornare i dati profilo solo per il tuo profilo.' });
             return;
           }
-          if (!fotoBase64.startsWith('data:image/') || fotoBase64.length > 260_000) {
-            send(400, { ok: false, error: 'Immagine profilo non valida o troppo grande.' });
+          if (!hasValidFoto && !hasValidFirma) {
+            send(400, { ok: false, error: 'Immagine profilo o firma non valida o troppo grande.' });
             return;
           }
           targetShard = 'volontari';
@@ -1253,9 +1287,23 @@ export async function handlePinSyncHttpRequest(
             return;
           }
           const updatedAtIso = String(rec.updatedAt || new Date().toISOString());
-          const updatedList = prevList.map((v: any, idx: number) =>
-            idx === idxFound ? { ...v, fotoBase64, updatedAt: updatedAtIso } : v
-          );
+          const nowMs = Date.now();
+          const fotoTs = Number(rec.fotoUpdatedAtMs || nowMs);
+          const firmaTs = Number(rec.firmaUpdatedAtMs || nowMs);
+          const updatedList = prevList.map((v: any, idx: number) => {
+            if (idx !== idxFound) return v;
+            const nextVol: any = { ...v, updatedAt: updatedAtIso };
+            if (hasValidFoto && fotoTs >= Number(v?.fotoUpdatedAtMs || 0)) {
+              nextVol.fotoBase64 = fotoBase64;
+              nextVol.fotoUpdatedAtMs = fotoTs;
+            }
+            if (hasValidFirma && firmaTs >= Number(v?.firmaUpdatedAtMs || 0)) {
+              nextVol.firmaBase64 = firmaBase64;
+              nextVol.hasFirma = true;
+              nextVol.firmaUpdatedAtMs = firmaTs;
+            }
+            return nextVol;
+          });
           nextPayload = { ...prevPayload, volontari: updatedList };
         } else {
           send(400, { ok: false, error: 'Tipo operazione volontario non supportato.' });

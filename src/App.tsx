@@ -251,6 +251,7 @@ import {
   completaResetPinProfiloFirestore,
   creaTicketResetPinFirestore,
   generaTokenResetPinSicuro,
+  readPublicVolunteerRosterFromServer,
   syncPinResetProfilesFirestore
 } from './services/firebase';
 import { getConfiguredPublicUrl } from './utils/publicUrl';
@@ -6402,6 +6403,35 @@ export default function App() {
       appVersion: APP_VERSION,
     });
     aggiornaVolontari(next);
+    if (
+      effLoggedIn &&
+      targetId !== 'vol-admin' &&
+      targetId !== 'admin-centrale-root' &&
+      typeof targetVol.firmaBase64 === 'string' &&
+      targetVol.firmaBase64.trim().length >= 20
+    ) {
+      const localFirma = targetVol.firmaBase64;
+      const pinHashFallback =
+        targetVol.pinHash ||
+        (targetVol.pin && /^\d{4}$/.test(targetVol.pin) ? buildPinResetHash(targetId, targetVol.pin) : undefined);
+      void readPublicVolunteerRosterFromServer()
+        .then((rosterRes) => {
+          const entry = rosterRes?.data?.entries?.find((e) => e && e.id === targetId);
+          if (entry && entry.hasFirma !== true) {
+            return realtime.syncVolunteerProfileSignature({
+              volontarioId: targetId,
+              firmaBase64: localFirma,
+              volontarioNome: volNome || undefined,
+              pinHash: pinHashFallback,
+              extraPinHashes: [pinHashFallback],
+              qualificaTurno: targetVol.qualifica,
+              loggato: true,
+            });
+          }
+          return false;
+        })
+        .catch(() => {});
+    }
   }, [aggiornaVolontari]);
 
   const pulisciMezzoAssociatoPostServizio = useCallback(() => {
@@ -9579,6 +9609,32 @@ export default function App() {
     // Registra subito la sottoscrizione Push cloud del volontario (se permessi notifiche già concessi) e allinea la bacheca
     attivaServiceWorkerEPush('volontario', volontario.id, nomeCompleto, { silentOnly: true }).catch(() => {});
     realtime.refreshPublicRaspberryBoard().catch(() => {});
+
+    // Auto-riallineamento firma: se il volontario ha una firma salvata localmente ma il roster pubblico la segnala ancora assente, risincronizzala automaticamente
+    if (typeof volontario.firmaBase64 === 'string' && volontario.firmaBase64.trim().length >= 20) {
+      void readPublicVolunteerRosterFromServer()
+        .then((rosterRes) => {
+          const entry = rosterRes?.data?.entries?.find((e) => e && e.id === volontario.id);
+          if (entry && entry.hasFirma !== true) {
+            return realtime.syncVolunteerProfileSignature({
+              volontarioId: volontario.id,
+              firmaBase64: volontario.firmaBase64!,
+              volontarioNome: nomeCompleto,
+              pinHash: volontario.pinHash,
+              extraPinHashes: [
+                volontario.pin && /^\d{4}$/.test(volontario.pin)
+                  ? buildPinResetHash(volontario.id, volontario.pin)
+                  : undefined,
+              ],
+              qualificaTurno: ruolo,
+              orarioInizio: orarioInizioTurno,
+              loggato: true,
+            });
+          }
+          return false;
+        })
+        .catch(() => {});
+    }
 
     const aggiornati = volontariRef.current.map(v =>
       v.id === volontario.id
@@ -14038,6 +14094,64 @@ export default function App() {
     });
     if (target) {
       aggiungiNotifica(`📸 FOTO PROFILO AGGIORNATA: ${target.nome} ${target.cognome} ha caricato la propria foto profilo.`, 'sistema');
+    }
+  };
+
+  // Aggiornamento Firma Digitale personale dal Profilo + sincronizzazione multi-canale (Postgres + Firestore)
+  const handleAggiornaFirmaProfilo = async (volId: string, firmaBase64: string) => {
+    const cleanFirma = String(firmaBase64 || '').trim();
+    if (!volId || cleanFirma.length < 20) return;
+    const nowTs = Date.now();
+    const currentList = volontariRef.current || volontari;
+    const target = currentList.find((v) => v.id === volId);
+    const updatedVol: Volontario | undefined = target
+      ? {
+          ...target,
+          firmaBase64: cleanFirma,
+          hasFirma: true,
+          firmaUpdatedAtMs: nowTs,
+          updatedAt: nowTs,
+        }
+      : undefined;
+    const aggiornati = currentList.map((v) =>
+      v.id === volId
+        ? { ...v, firmaBase64: cleanFirma, hasFirma: true, firmaUpdatedAtMs: nowTs, updatedAt: nowTs }
+        : v
+    );
+    aggiornaVolontari(aggiornati);
+    try {
+      const savedVolRaw = localStorage.getItem('CROCE_ORO_VOLONTARIO_LOGGATO');
+      if (savedVolRaw) {
+        const parsedSaved = JSON.parse(savedVolRaw);
+        if (parsedSaved?.id === volId) {
+          localStorage.setItem(
+            'CROCE_ORO_VOLONTARIO_LOGGATO',
+            JSON.stringify({ ...parsedSaved, firmaBase64: cleanFirma, hasFirma: true })
+          );
+        }
+      }
+    } catch {}
+    setUtenteCentrale((prev) => {
+      if (!prev || prev.id !== volId) return prev;
+      const updatedOp = { ...prev, firmaBase64: cleanFirma };
+      try {
+        localStorage.setItem('CROCE_ORO_UTENTE_CENTRALE', JSON.stringify(updatedOp));
+      } catch {}
+      return updatedOp;
+    });
+    const volPinHash =
+      updatedVol?.pinHash || (updatedVol?.pin && /^\d{4}$/.test(updatedVol.pin) ? buildPinResetHash(volId, updatedVol.pin) : undefined);
+    await realtime.syncVolunteerProfileSignature({
+      volontarioId: volId,
+      firmaBase64: cleanFirma,
+      volontarioNome: target ? `${target.nome} ${target.cognome}`.trim() : undefined,
+      pinHash: volPinHash,
+      extraPinHashes: [volPinHash],
+      qualificaTurno: target?.qualifica,
+      loggato: true,
+    });
+    if (target) {
+      aggiungiNotifica(`✍️ FIRMA DIGITALE AGGIORNATA: ${target.nome} ${target.cognome} ha caricato/aggiornato la propria firma digitale.`, 'sistema');
     }
   };
 
@@ -31110,6 +31224,7 @@ KM TOTALI: ${kmTot} KM`;
             onCambiaPinPersonale={handleCambiaPinPersonale}
             onAggiornaPasskeysAccount={handleAggiornaPasskeysAccount}
             onAggiornaFotoProfilo={handleAggiornaFotoProfilo}
+            onAggiornaFirmaProfilo={handleAggiornaFirmaProfilo}
           />
         );
       })()}
@@ -33600,7 +33715,7 @@ KM TOTALI: ${kmTot} KM`;
         <ModalObbligoFirmaEPin
           volontario={obbligoAdeguamentoCentrale}
           contesto={ruolo === 'admin' ? 'centrale' : 'volontario'}
-          onCompleta={(risultato: RisultatoObbligoFirmaEPin) => {
+          onCompleta={async (risultato: RisultatoObbligoFirmaEPin) => {
             const target = obbligoAdeguamentoCentrale;
             const nowTs = Date.now();
             const previousPinHash =
@@ -33631,7 +33746,9 @@ KM TOTALI: ${kmTot} KM`;
               ultimoAccesso: formatOrarioConSecondi(new Date(nowTs)),
               ultimoLoginAt: existingLoginAt,
               appVersion: APP_VERSION,
-              ...(risultato.firmaBase64 ? { firmaBase64: risultato.firmaBase64, hasFirma: true } : {}),
+              ...(risultato.firmaBase64
+                ? { firmaBase64: risultato.firmaBase64, hasFirma: true, firmaUpdatedAtMs: nowTs }
+                : {}),
               ...(risultato.nuovoPin
                 ? {
                     pin: risultato.nuovoPin,
@@ -33668,27 +33785,28 @@ KM TOTALI: ${kmTot} KM`;
               appVersion: APP_VERSION,
             });
 
-            // Propaga subito nuovo PIN e/o Firma Digitale anche da smartphone senza login Google Operatore
+            aggiornaVolontari(nextVolontari);
+
+            // Propaga prima l'eventuale cambio PIN e poi la Firma Digitale su tutti i canali (Postgres + Firestore)
             const isCloudOp = realtime.getFirebaseSession().isAuthorized;
             if (!isCloudOp && risultato.nuovoPin) {
-              completaResetPinProfiloFirestore(
+              await completaResetPinProfiloFirestore(
                 target.id,
                 previousPinHash || buildPinResetHash(target.id, '0000'),
                 risultato.nuovoPin
               ).catch(() => {});
             }
-            if (!isCloudOp && risultato.firmaBase64) {
-              realtime.publishVolunteerSignature({
-                volunteerId: aggiornato.id,
+            if (risultato.firmaBase64) {
+              void realtime.syncVolunteerProfileSignature({
+                volontarioId: aggiornato.id,
                 firmaBase64: risultato.firmaBase64,
                 volontarioNome: nomeAgg,
+                pinHash: nextPinHash,
+                extraPinHashes: [previousPinHash, nextPinHash],
                 qualificaTurno: aggiornato.qualifica || (ruolo === 'admin' ? 'Operatore Centrale' : 'Soccorritore'),
                 loggato: true,
-                extraPinHashes: [previousPinHash, nextPinHash],
               }).catch(() => {});
             }
-
-            aggiornaVolontari(nextVolontari);
             setUtenteCentrale((prev) => {
               if (!prev || prev.id !== aggiornato.id) return prev;
               const updatedOp = {

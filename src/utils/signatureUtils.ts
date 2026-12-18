@@ -35,10 +35,10 @@ export const rimuoviSfondoBiancoETrendiTrasparente = (
             return;
           }
 
-          // Scala l'immagine a risoluzione ottimale (max 900px) per evitare payload base64 enormi
+          // Scala l'immagine a risoluzione ottimale (max 640px) per mantenere nitidezza ed evitare payload base64 enormi
           let targetW = origW;
           let targetH = origH;
-          const maxDim = 900;
+          const maxDim = 640;
           if (targetW > maxDim || targetH > maxDim) {
             if (targetW > targetH) {
               targetH = Math.round((targetH * maxDim) / targetW);
@@ -128,7 +128,7 @@ export const rimuoviSfondoBiancoETrendiTrasparente = (
 
           // Se abbiamo trovato inchiostro, eseguiamo l'auto-crop con un leggero padding
           if (foundInk && maxX >= minX && maxY >= minY) {
-            const padding = 12;
+            const padding = 10;
             const cropX = Math.max(0, minX - padding);
             const cropY = Math.max(0, minY - padding);
             const cropW = Math.min(targetW - cropX, (maxX - minX) + padding * 2);
@@ -140,13 +140,19 @@ export const rimuoviSfondoBiancoETrendiTrasparente = (
             const croppedCtx = croppedCanvas.getContext('2d');
             if (croppedCtx) {
               croppedCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
-              resolve(croppedCanvas.toDataURL('image/png'));
+              const rawPng = croppedCanvas.toDataURL('image/png');
+              compressSignatureForCloudSync(rawPng, 24000)
+                .then((compact) => resolve(compact || rawPng))
+                .catch(() => resolve(rawPng));
               return;
             }
           }
 
           // Fallback se crop non eseguibile
-          resolve(canvas.toDataURL('image/png'));
+          const fallbackPng = canvas.toDataURL('image/png');
+          compressSignatureForCloudSync(fallbackPng, 24000)
+            .then((compact) => resolve(compact || fallbackPng))
+            .catch(() => resolve(fallbackPng));
         } catch (err: any) {
           reject(new Error(err?.message || 'Errore durante la rimozione dello sfondo.'));
         }
@@ -174,4 +180,125 @@ export const rimuoviSfondoBiancoETrendiTrasparente = (
       reader.readAsDataURL(fileOrDataUrl);
     }
   });
+};
+
+const VALID_DATA_IMG_REGEX = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/**
+ * Comprime progressivamente una firma digitale (preservando il più possibile la trasparenza PNG/WebP)
+ * affinché rientri in sicurezza sia nelle code Firestore (max ~24KB per volunteer_ops) sia in Postgres,
+ * senza mai restituire stringa vuota su immagini valide (anche su iOS Safari dove WebP toDataURL ricade su PNG).
+ */
+export const compressSignatureForCloudSync = async (
+  firmaBase64?: string | null,
+  maxChars = 24000
+): Promise<string> => {
+  const raw = String(firmaBase64 || '').trim();
+  if (!raw || raw.length < 20) return '';
+  if (raw.length <= maxChars && VALID_DATA_IMG_REGEX.test(raw)) {
+    return raw;
+  }
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return VALID_DATA_IMG_REGEX.test(raw) && raw.length <= 220000 ? raw : '';
+  }
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Immagine firma non valida'));
+      el.src = raw;
+    });
+
+    const origW = Math.max(1, img.naturalWidth || img.width || 320);
+    const origH = Math.max(1, img.naturalHeight || img.height || 120);
+    const steps: Array<[number, number]> = [
+      [520, 200],
+      [420, 165],
+      [340, 135],
+      [280, 110],
+      [220, 88],
+      [170, 68],
+    ];
+
+    let bestCandidate = VALID_DATA_IMG_REGEX.test(raw) ? raw : '';
+
+    for (const [maxW, maxH] of steps) {
+      const scale = Math.min(1, maxW / origW, maxH / origH);
+      const w = Math.max(40, Math.round(origW * scale));
+      const h = Math.max(18, Math.round(origH * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+
+      // 1. PNG trasparente diretto
+      const pngOut = canvas.toDataURL('image/png');
+      if (!bestCandidate || pngOut.length < bestCandidate.length) {
+        bestCandidate = pngOut;
+      }
+      if (pngOut.length <= maxChars && VALID_DATA_IMG_REGEX.test(pngOut)) {
+        return pngOut;
+      }
+
+      // 2. WebP trasparente (solo se il browser supporta realmente image/webp in toDataURL)
+      const webpOut = canvas.toDataURL('image/webp', 0.8);
+      if (webpOut.startsWith('data:image/webp') && webpOut.length <= maxChars && VALID_DATA_IMG_REGEX.test(webpOut)) {
+        return webpOut;
+      }
+
+      // 3. Pulizia rumore alpha per ridurre drasticamente la dimensione del PNG trasparente
+      try {
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const px = imgData.data;
+        for (let i = 0; i < px.length; i += 4) {
+          const a = px[i + 3];
+          if (a < 45) {
+            px[i + 3] = 0;
+          } else {
+            px[i] = 15;
+            px[i + 1] = 23;
+            px[i + 2] = 42;
+            px[i + 3] = a > 150 ? 255 : a;
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        const quantizedPng = canvas.toDataURL('image/png');
+        if (quantizedPng.length < bestCandidate.length) {
+          bestCandidate = quantizedPng;
+        }
+        if (quantizedPng.length <= maxChars && VALID_DATA_IMG_REGEX.test(quantizedPng)) {
+          return quantizedPng;
+        }
+      } catch {
+        // Ignora eventuali canvas tainted
+      }
+    }
+
+    // 4. Ultimo fallback compatto JPEG su fondo bianco per non perdere mai la firma
+    const fallbackCanvas = document.createElement('canvas');
+    const fbScale = Math.min(1, 280 / origW, 110 / origH);
+    fallbackCanvas.width = Math.max(40, Math.round(origW * fbScale));
+    fallbackCanvas.height = Math.max(18, Math.round(origH * fbScale));
+    const fbCtx = fallbackCanvas.getContext('2d');
+    if (fbCtx) {
+      fbCtx.fillStyle = '#ffffff';
+      fbCtx.fillRect(0, 0, fallbackCanvas.width, fallbackCanvas.height);
+      fbCtx.drawImage(img, 0, 0, fallbackCanvas.width, fallbackCanvas.height);
+      for (const q of [0.78, 0.62, 0.45]) {
+        const jpgOut = fallbackCanvas.toDataURL('image/jpeg', q);
+        if (jpgOut.length <= maxChars && VALID_DATA_IMG_REGEX.test(jpgOut)) {
+          return jpgOut;
+        }
+      }
+    }
+
+    return VALID_DATA_IMG_REGEX.test(bestCandidate) && bestCandidate.length <= 220000 ? bestCandidate : '';
+  } catch {
+    return VALID_DATA_IMG_REGEX.test(raw) && raw.length <= 220000 ? raw : '';
+  }
 };

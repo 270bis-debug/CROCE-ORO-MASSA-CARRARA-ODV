@@ -11,7 +11,7 @@ export interface RisultatoObbligoFirmaEPin {
 interface ModalObbligoFirmaEPinProps {
   volontario: Volontario;
   contesto?: 'volontario' | 'centrale';
-  onCompleta: (risultato: RisultatoObbligoFirmaEPin) => void;
+  onCompleta: (risultato: RisultatoObbligoFirmaEPin) => void | Promise<void>;
   onAnnullaEdEsci: () => void;
 }
 

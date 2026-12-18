@@ -227,6 +227,7 @@ export interface Volontario {
   bloccoUpdatedAt?: number; // Timestamp ms ultimo blocco automatico
   sbloccoUpdatedAt?: number; // Timestamp ms ultimo sblocco / reset PIN da Admin o Presidente
   firmaBase64?: string; // Firma autografa digitale acquisita sullo schermo del device
+  firmaUpdatedAtMs?: number;
   fotoBase64?: string; // Foto della persona caricata dall'amministratore
   fotoUpdatedAtMs?: number;
   updatedAt?: number | string;

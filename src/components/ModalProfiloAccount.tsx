@@ -18,8 +18,11 @@ import {
   RotateCcw,
   Camera,
   Upload,
+  PenTool,
 } from 'lucide-react';
 import { Volontario } from './DatabaseVolontariModal';
+import { UploadFirmaTrasparente } from './UploadFirmaTrasparente';
+import { isFirmaMancante } from './ModalObbligoFirmaEPin';
 import {
   PasskeyRecord,
   detectDeviceHint,
@@ -46,6 +49,7 @@ interface ModalProfiloAccountProps {
   ) => { ok: boolean; error?: string };
   onAggiornaPasskeysAccount: (accountId: string, passkeys: PasskeyRecord[]) => void;
   onAggiornaFotoProfilo?: (volId: string, fotoBase64: string) => void | Promise<void>;
+  onAggiornaFirmaProfilo?: (volId: string, firmaBase64: string) => void | Promise<void>;
 }
 
 type TabProfilo = 'dati' | 'notifiche' | 'pin' | 'passkey';
@@ -109,10 +113,15 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
   onCambiaPinPersonale,
   onAggiornaPasskeysAccount,
   onAggiornaFotoProfilo,
+  onAggiornaFirmaProfilo,
 }) => {
   const [activeTab, setActiveTab] = useState<TabProfilo>('dati');
   const [caricamentoFoto, setCaricamentoFoto] = useState(false);
   const [msgFoto, setMsgFoto] = useState<{ tipo: 'ok' | 'err'; testo: string } | null>(null);
+  const [editorFirmaAperto, setEditorFirmaAperto] = useState(false);
+  const [firmaTempProfilo, setFirmaTempProfilo] = useState<string | null>(null);
+  const [salvataggioFirma, setSalvataggioFirma] = useState(false);
+  const [msgFirma, setMsgFirma] = useState<{ tipo: 'ok' | 'err'; testo: string } | null>(null);
 
   // Email notifiche
   const [emailNotificheInput, setEmailNotificheInput] = useState('');
@@ -159,6 +168,9 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
     setMsgPasskey(null);
     setMsgSalvaPwd(null);
     setMsgFoto(null);
+    setMsgFirma(null);
+    setEditorFirmaAperto(false);
+    setFirmaTempProfilo(volontario?.firmaBase64 || null);
     if (!isSimulazione && !isAdminRoot && volontario && !(volontario.fotoBase64 || '').trim()) {
       setActiveTab('dati');
     }
@@ -220,6 +232,34 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
       });
     } finally {
       setCaricamentoFoto(false);
+    }
+  };
+
+  const handleSalvaFirmaProfilo = async () => {
+    if (!volontario || isSimulazione || !onAggiornaFirmaProfilo) return;
+    if (!firmaTempProfilo || firmaTempProfilo.trim().length < 20) {
+      setMsgFirma({
+        tipo: 'err',
+        testo: 'Carica o disegna la tua firma digitale prima di salvare.',
+      });
+      return;
+    }
+    setSalvataggioFirma(true);
+    setMsgFirma(null);
+    try {
+      await onAggiornaFirmaProfilo(volontario.id, firmaTempProfilo);
+      setEditorFirmaAperto(false);
+      setMsgFirma({
+        tipo: 'ok',
+        testo: 'Firma digitale salvata e sincronizzata su tutti gli elenchi e documenti PDF!',
+      });
+    } catch (err: any) {
+      setMsgFirma({
+        tipo: 'err',
+        testo: err?.message || 'Errore durante il salvataggio della firma digitale.',
+      });
+    } finally {
+      setSalvataggioFirma(false);
     }
   };
 
@@ -659,6 +699,115 @@ export const ModalProfiloAccount: React.FC<ModalProfiloAccountProps> = ({
                         <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                       )}
                       <span>{msgFoto.testo}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Sezione Firma Digitale Personale (visibile e aggiornabile autonomamente dal volontario) */}
+              {volontario && !isAdminRoot && (
+                <div className="p-3.5 rounded-2xl border bg-slate-950/70 border-slate-800 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div
+                      className="w-36 h-16 rounded-xl border border-slate-700 flex items-center justify-center p-1.5 overflow-hidden shrink-0 mx-auto sm:mx-0"
+                      style={{
+                        backgroundColor: volontario.firmaBase64 ? '#ffffff' : 'rgba(15,23,42,0.85)',
+                      }}
+                    >
+                      {volontario.firmaBase64 ? (
+                        <img
+                          src={volontario.firmaBase64}
+                          alt={`Firma ${volontario.nome} ${volontario.cognome}`}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                          Nessuna firma
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1.5 text-center sm:text-left">
+                      <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                        <span className="text-xs sm:text-sm font-black text-white">
+                          Firma Digitale Autografa
+                        </span>
+                        {isFirmaMancante(volontario) ? (
+                          <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[9.5px] font-black uppercase">
+                            Mancante
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9.5px] font-black uppercase">
+                            Presente
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-snug">
+                        Utilizzata automaticamente nei fogli di viaggio, verbali e documenti PDF ufficiali.
+                      </p>
+                      {!isSimulazione && onAggiornaFirmaProfilo && (
+                        <div className="pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFirmaTempProfilo(volontario.firmaBase64 || null);
+                              setEditorFirmaAperto((prev) => !prev);
+                              setMsgFirma(null);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow active:scale-95"
+                          >
+                            <PenTool className="w-3.5 h-3.5" />
+                            <span>
+                              {editorFirmaAperto
+                                ? 'Chiudi Editor Firma'
+                                : volontario.firmaBase64
+                                ? 'Aggiorna Firma'
+                                : 'Carica Firma'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {editorFirmaAperto && !isSimulazione && onAggiornaFirmaProfilo && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                      <UploadFirmaTrasparente
+                        label="Carica Foto/Scansione Firma o Disegna"
+                        sottotitolo="Lo sfondo bianco viene rimosso automaticamente per ottenere una firma trasparente nitida."
+                        valoreIniziale={firmaTempProfilo}
+                        onFirmaCambiata={(dataUrl) => {
+                          setFirmaTempProfilo(dataUrl);
+                          setMsgFirma(null);
+                        }}
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={salvataggioFirma || !firmaTempProfilo}
+                          onClick={handleSalvaFirmaProfilo}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs inline-flex items-center gap-1.5 cursor-pointer shadow"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{salvataggioFirma ? 'Salvataggio e sincronizzazione...' : 'Salva e Sincronizza Firma'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {msgFirma && (
+                    <div
+                      className={`p-2.5 rounded-xl text-xs font-bold flex items-start gap-2 border ${
+                        msgFirma.tipo === 'ok'
+                          ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                          : 'bg-red-950/70 border-red-500/50 text-red-200'
+                      }`}
+                    >
+                      {msgFirma.tipo === 'ok' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                      )}
+                      <span>{msgFirma.testo}</span>
                     </div>
                   )}
                 </div>

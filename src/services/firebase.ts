@@ -48,6 +48,7 @@ import {
   isTelefonoServizioId,
   normalizzaListaTelefoniServizio,
 } from '../utils/telefoniServizioStore';
+import { compressSignatureForCloudSync } from '../utils/signatureUtils';
 
 export enum OperationType {
   CREATE = 'create',
@@ -890,7 +891,7 @@ function fitPayloadWithinFirestoreLimit(shardId: string, payload: Record<string,
         if (typeof lean.fotoBase64 === 'string' && lean.fotoBase64.length > 28000) {
           lean.fotoBase64 = undefined;
         }
-        if (typeof lean.firmaBase64 === 'string' && lean.firmaBase64.length > 10000) {
+        if (typeof lean.firmaBase64 === 'string' && lean.firmaBase64.length > 28000) {
           lean.firmaBase64 = undefined;
         }
         return sanitizeForFirestore(lean);
@@ -4217,45 +4218,11 @@ export function getCachedVolunteerPinHashes(
  * Ridimensiona automaticamente la firma solo se supera il limite del blueprint Firestore (220KB),
  * preservando la trasparenza PNG/WebP e garantendo sempre il formato data:image/... valido.
  */
-export async function normalizeSignatureForCloud(firmaBase64?: string | null): Promise<string> {
-  const raw = String(firmaBase64 || '').trim();
-  if (!raw || raw.length < 20) return '';
-  if (raw.length <= VOLUNTEER_ACTIVITY_FIRMA_MAX_LEN && VOLUNTEER_ACTIVITY_FIRMA_REGEX.test(raw)) {
-    return raw;
-  }
-  if (typeof document === 'undefined' || typeof Image === 'undefined') {
-    return '';
-  }
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Invalid signature image'));
-      el.src = raw;
-    });
-    const maxW = 560;
-    const maxH = 220;
-    const scale = Math.min(1, maxW / Math.max(1, img.width), maxH / Math.max(1, img.height));
-    const w = Math.max(1, Math.round(img.width * scale));
-    const h = Math.max(1, Math.round(img.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return '';
-    ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
-    let out = canvas.toDataURL('image/png');
-    if (out.length > VOLUNTEER_ACTIVITY_FIRMA_MAX_LEN) {
-      out = canvas.toDataURL('image/webp', 0.82);
-    }
-    if (out.length <= VOLUNTEER_ACTIVITY_FIRMA_MAX_LEN && VOLUNTEER_ACTIVITY_FIRMA_REGEX.test(out)) {
-      return out;
-    }
-    return '';
-  } catch {
-    return '';
-  }
+export async function normalizeSignatureForCloud(
+  firmaBase64?: string | null,
+  maxChars = VOLUNTEER_ACTIVITY_FIRMA_MAX_LEN
+): Promise<string> {
+  return compressSignatureForCloudSync(firmaBase64, maxChars);
 }
 
 export async function publishVolunteerActivityFirestore(input: {
