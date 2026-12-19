@@ -2,9 +2,25 @@
 // 1. Esegue realmente tutti gli invii email SMTP (/api/notifica-*, /api/invia-email-*, /api/promemoria-turni/*, etc.)
 //    con autenticazione rigorosa del chiamante e credenziali SMTP lette solo da process.env.
 // 2. Evita 404 sugli endpoint REST legacy quando la sincronizzazione usa Firebase Cloud Firestore.
+// 3. Gestisce /api/health per rientrare nel limite di 12 Serverless Functions sul piano Hobby.
 import type { IncomingMessage, ServerResponse } from 'http';
+import fs from 'fs';
+import path from 'path';
 import { applyStrictCors, readJsonBody, verifyApiCaller } from '../server-lib/apiAuth.js';
 import { handleServerlessEmailRoute, isServerlessEmailPathname } from '../server-lib/smtpMailer.js';
+
+function readBuildVersion(): string {
+  try {
+    const versionFile = path.join(process.cwd(), 'public', 'version.json');
+    if (fs.existsSync(versionFile)) {
+      const parsed = JSON.parse(fs.readFileSync(versionFile, 'utf-8'));
+      if (parsed?.version) return String(parsed.version);
+    }
+  } catch {
+    // Fallback below
+  }
+  return '4.2.1';
+}
 
 export default async function handler(
   req: IncomingMessage & { method?: string; url?: string; body?: any },
@@ -18,6 +34,33 @@ export default async function handler(
     return res.end(JSON.stringify(data));
   };
 
+  const pathname = (req.url || '').split('?')[0].toLowerCase();
+
+  // Gestione endpoint /api/health
+  if (pathname.endsWith('/health')) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('X-Sync-Mode', 'cloud-firestore');
+
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      return res.end();
+    }
+
+    return send(200, {
+      ok: true,
+      status: 'online',
+      mode: 'vercel-serverless',
+      firestoreConfigured: true,
+      uptime: Math.round(process.uptime()),
+      version: readBuildVersion(),
+      volontariCount: 0,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   if (!applyStrictCors(req, res, 'GET, POST, PUT, DELETE, OPTIONS')) {
     return send(403, { ok: false, error: 'Origine non autorizzata.' });
   }
@@ -27,8 +70,6 @@ export default async function handler(
     res.statusCode = 204;
     return res.end();
   }
-
-  const pathname = (req.url || '').split('?')[0].toLowerCase();
 
   // Gestione reale invii Email SMTP in produzione (Vercel Serverless)
   if (req.method === 'POST' && isServerlessEmailPathname(pathname)) {
