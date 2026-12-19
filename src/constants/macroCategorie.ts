@@ -219,6 +219,44 @@ export function isQualificaOperatoreCentrale(qualifica?: string): boolean {
   return q === 'operatore centrale' || q.includes('operatore di centrale') || q.includes('operatore centrale');
 }
 
+/**
+ * Verifica se un account ha un reale profilo di Centrale Operativa, Presidenza o Amministrazione.
+ * I volontari con delega limitata ad altri database (es. solo "mezzi") restituiscono FALSE.
+ */
+export function hasProfiloCentraleOperativa(
+  utente: {
+    id?: string;
+    isAdmin?: boolean;
+    pin?: string;
+    profiloCentrale?: boolean;
+    qualifica?: string;
+    caricaConsiglioDirettivo?: string;
+    macroCategorieAbilitate?: string[];
+    sottosezioniAbilitate?: Record<string, string[]>;
+  } | null | undefined
+): boolean {
+  if (!utente) return false;
+  if (utente.isAdmin || utente.pin === '4451' || utente.id === 'vol-admin' || utente.id === 'admin-centrale-root') {
+    return true;
+  }
+  const carica = String(utente.caricaConsiglioDirettivo || '').toLowerCase();
+  const qual = String(utente.qualifica || '').toLowerCase();
+  if (carica.includes('presidente') || qual.includes('presidente')) {
+    return true;
+  }
+  if (utente.profiloCentrale === true || isQualificaOperatoreCentrale(utente.qualifica)) {
+    return true;
+  }
+  if (Array.isArray(utente.macroCategorieAbilitate) && utente.macroCategorieAbilitate.includes('centrale')) {
+    return true;
+  }
+  const subCentrale = utente.sottosezioniAbilitate?.centrale;
+  if (Array.isArray(subCentrale) && subCentrale.length > 0) {
+    return true;
+  }
+  return false;
+}
+
 export function getAllowedSubtabsForDatabase(
   utente: {
     isAdmin?: boolean;

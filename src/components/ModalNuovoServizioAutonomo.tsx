@@ -54,7 +54,7 @@ interface ModalNuovoServizioAutonomoProps {
     tipo: 'partenza' | 'destinazione',
     meta?: { nome?: string; lat?: number; lng?: number; placeId?: string; googleMapsUri?: string }
   ) => void;
-  onConferma: (dati: DatiNuovoServizioAutonomo) => void;
+  onConferma: (dati: DatiNuovoServizioAutonomo) => boolean | void;
 }
 
 const PRESET_LUOGHI = [
@@ -199,9 +199,11 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
   const [numeroSegreteriaSoupRt, setNumeroSegreteriaSoupRt] = useState<string>('');
   const [allertaMeteo, setAllertaMeteo] = useState<'Rossa' | 'Arancione' | 'Giallo' | 'Verde' | 'Nessuna'>('Nessuna');
   const [bozzaRecuperata, setBozzaRecuperata] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   const wasOpenRef = useRef<boolean>(false);
   const hydratedRef = useRef<boolean>(false);
+  const submitLockRef = useRef<boolean>(false);
 
   const salvaBozzaOra = useCallback(
     (snapshot: Omit<BozzaServizioAutonomo, 'savedAt'>) => {
@@ -283,9 +285,13 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
         resetCampiDefault(false);
       }
       hydratedRef.current = true;
+      submitLockRef.current = false;
+      setIsSubmitting(false);
     } else if (!isOpen && wasOpenRef.current) {
       wasOpenRef.current = false;
       hydratedRef.current = false;
+      submitLockRef.current = false;
+      setIsSubmitting(false);
     }
   }, [isOpen, volontarioId, mezzoPredefinito, resetCampiDefault]);
 
@@ -386,10 +392,14 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     if (!mezzo || !mezzo.trim()) {
       setErroreMezzo('Seleziona il mezzo operativo prima di avviare il servizio.');
       return;
     }
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+
     const tipologiaFinale = tipologiaCustom.trim() || tipologia;
     const luogoFinale = luogo.trim() || 'Territorio Massa-Carrara';
     const isPc = ambito === 'PROTEZIONE CIVILE';
@@ -399,7 +409,7 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
     const codiceRientroObj = CODICI_RIENTRO_AUTONOMO.find((c) => c.codice === codiceRientro);
     const codiceRientroLabel = codiceRientroObj ? codiceRientroObj.label : 'B = Codice Bianco';
 
-    onConferma({
+    const ok = onConferma({
       ambito,
       tipologiaServizio: tipologiaFinale,
       luogo: luogoFinale,
@@ -412,6 +422,11 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
       numeroSegreteriaSoupRt: isPc ? (numeroSegreteriaSoupRt.trim() || undefined) : undefined,
       allertaMeteo: isPc ? allertaMeteo : undefined,
     });
+    if (ok === false) {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+      return;
+    }
     onClose();
   };
 
@@ -834,10 +849,15 @@ export const ModalNuovoServizioAutonomo: React.FC<ModalNuovoServizioAutonomoProp
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black uppercase text-xs flex items-center gap-2 shadow-lg shadow-amber-500/20 active:scale-95 transition-all cursor-pointer border border-amber-600"
+              disabled={isSubmitting}
+              className={`px-5 py-2.5 rounded-xl font-black uppercase text-xs flex items-center gap-2 shadow-lg transition-all border border-amber-600 ${
+                isSubmitting
+                  ? 'bg-amber-700/70 text-slate-950/70 cursor-not-allowed'
+                  : 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-amber-500/20 active:scale-95 cursor-pointer'
+              }`}
             >
-              <Send className="w-4 h-4 text-slate-950" />
-              <span>Avvia Servizio & Notifica Centrale</span>
+              <Send className={`w-4 h-4 text-slate-950 ${isSubmitting ? 'animate-pulse' : ''}`} />
+              <span>{isSubmitting ? 'Avvio in corso...' : 'Avvia Servizio & Notifica Centrale'}</span>
             </button>
           </div>
         </form>

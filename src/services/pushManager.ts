@@ -117,7 +117,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
 }
 
 export async function attivaServiceWorkerEPush(
-  ruolo: 'volontario' | 'admin',
+  ruolo: 'volontario' | 'admin' | 'centrale',
   volontarioId?: string,
   volontarioNome?: string,
   options?: { silentOnly?: boolean }

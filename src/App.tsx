@@ -313,6 +313,7 @@ import {
   getAllowedSubtabsForDatabase,
   getTitoloSottosezione,
   isQualificaOperatoreCentrale,
+  hasProfiloCentraleOperativa,
   isPulsanteStrumentiAbilitato,
 } from './constants/macroCategorie';
 import { useNomiSottosezioniCustom } from './hooks/useNomiDatabase';
@@ -5241,6 +5242,14 @@ export default function App() {
   const [erroreCentraleKm, setErroreCentraleKm] = useState<string | null>(null);
   const [fotoDocPreviewApp, setFotoDocPreviewApp] = useState<{ url: string; titolo: string } | null>(null);
   const [inviandoEmailTesoreria, setInviandoEmailTesoreria] = useState<boolean>(false);
+  const [isDispatchingMission, setIsDispatchingMission] = useState<boolean>(false);
+  const dispatchMissionLockRef = useRef<boolean>(false);
+  const lastCentraleDispatchRef = useRef<{ sig: string; at: number } | null>(null);
+  const autonomousSubmitLockRef = useRef<boolean>(false);
+  const lastAutonomousSubmitRef = useRef<{ sig: string; at: number } | null>(null);
+  const directArchiveLockRef = useRef<boolean>(false);
+  const lastDirectArchiveRef = useRef<{ sig: string; at: number } | null>(null);
+  const cleanup007012RanRef = useRef<boolean>(false);
   const [modalNuovoServizioAutonomoAperta, setModalNuovoServizioAutonomoAperta] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem(MODALE_SERVIZIO_AUTONOMO_APERTA_KEY);
@@ -6667,7 +6676,7 @@ export default function App() {
   }, []);
 
   const resolveActivePushIdentity = useCallback((): {
-    role: 'admin' | 'volontario';
+    role: 'admin' | 'centrale' | 'volontario';
     volId?: string;
     volNome?: string;
   } => {
@@ -6680,20 +6689,30 @@ export default function App() {
       };
     }
     const isAdminNow = ruoloRef.current === 'admin';
-    if (isAdminNow) {
+    const cenUser = utenteCentraleRef.current;
+    if (isAdminNow && hasProfiloCentraleOperativa(cenUser)) {
+      const isRootOrPresidente = Boolean(
+        cenUser?.isAdmin ||
+        cenUser?.pin === '4451' ||
+        cenUser?.id === 'vol-admin' ||
+        cenUser?.id === 'admin-centrale-root' ||
+        String(cenUser?.caricaConsiglioDirettivo || '').toLowerCase().includes('presidente') ||
+        String(cenUser?.qualifica || '').toLowerCase().includes('presidente')
+      );
       return {
-        role: 'admin',
-        volId: utenteCentraleRef.current?.id || 'vol-admin',
+        role: isRootOrPresidente ? 'admin' : 'centrale',
+        volId: cenUser?.id || 'vol-admin',
         volNome:
-          `${utenteCentraleRef.current?.nome || ''} ${utenteCentraleRef.current?.cognome || ''}`.trim() ||
+          `${cenUser?.nome || ''} ${cenUser?.cognome || ''}`.trim() ||
           'Centrale Operativa',
       };
     }
     const shiftVolId = sessioneTurnoRef.current?.volontarioId;
     const shiftVolNome = sessioneTurnoRef.current?.volontarioNome;
     const loggedVol = volontarioLoggatoCorrenteRef.current;
-    const volId = shiftVolId || loggedVol?.id || undefined;
+    const volId = cenUser?.id || shiftVolId || loggedVol?.id || undefined;
     const volNome =
+      (cenUser ? `${cenUser.nome || ''} ${cenUser.cognome || ''}`.trim() : undefined) ||
       shiftVolNome ||
       (loggedVol ? `${loggedVol.nome || ''} ${loggedVol.cognome || ''}`.trim() : undefined) ||
       undefined;
@@ -6816,7 +6835,7 @@ export default function App() {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     if (Notification.permission !== 'granted') return;
     const { role, volId, volNome } = resolveActivePushIdentity();
-    if (role !== 'admin' && !volId) return;
+    if (role === 'volontario' && !volId) return;
     attivaServiceWorkerEPush(role, volId, volNome, { silentOnly: true })
       .then(() => aggiornaStatoRadioBackground())
       .catch(() => {});
@@ -6825,6 +6844,11 @@ export default function App() {
     utenteCentrale?.id,
     utenteCentrale?.nome,
     utenteCentrale?.cognome,
+    utenteCentrale?.isAdmin,
+    utenteCentrale?.profiloCentrale,
+    utenteCentrale?.qualifica,
+    utenteCentrale?.caricaConsiglioDirettivo,
+    utenteCentrale?.macroCategorieAbilitate,
     sessioneTurno.attivo,
     sessioneTurno.volontarioId,
     sessioneTurno.volontarioNome,
@@ -6846,7 +6870,7 @@ export default function App() {
     const silentResyncPush = () => {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
       const { role, volId, volNome } = resolveActivePushIdentity();
-      if (role !== 'admin' && !volId) return;
+      if (role === 'volontario' && !volId) return;
       attivaServiceWorkerEPush(role, volId, volNome, { silentOnly: true })
         .then(() => aggiornaStatoRadioBackground())
         .catch(() => {});
@@ -9699,7 +9723,7 @@ export default function App() {
       };
       setMissione(missioneAggiornata);
       lastLocalDispatchAtRef.current = Date.now();
-      realtime.dispatchMission(missioneAggiornata, true);
+      realtime.dispatchMission(missioneAggiornata, true, undefined, { skipWebPush: true });
       if (missione.mezzoAssegnato) {
         aggiornaSessioneTurno({ ...nuovaSessione, mezzoScelto: missione.mezzoAssegnato });
         aggiornaVolontari(
@@ -9866,7 +9890,7 @@ export default function App() {
       };
       setMissione(missioneAggiornata);
       lastLocalDispatchAtRef.current = Date.now();
-      realtime.dispatchMission(missioneAggiornata, true);
+      realtime.dispatchMission(missioneAggiornata, true, undefined, { skipWebPush: true });
       if (missione.mezzoAssegnato) {
         aggiornaSessioneTurno({ ...sessioneTurnoRef.current, mezzoScelto: missione.mezzoAssegnato });
         aggiornaVolontari(
@@ -13777,7 +13801,7 @@ export default function App() {
           }
         })
         .catch(() => {});
-      attivaServiceWorkerEPush('admin');
+      attivaServiceWorkerEPush('admin', 'vol-admin', 'Amministratore Centrale');
       void realtime.activatePinCloudSync(true);
       return true;
     }
@@ -13863,7 +13887,10 @@ export default function App() {
         if (richiedeAdeguamentoLogin(op)) {
           setObbligoAdeguamentoCentrale(op);
         }
-        attivaServiceWorkerEPush('admin');
+        const pushRoleOp: 'admin' | 'centrale' | 'volontario' = hasProfiloCentraleOperativa(opData)
+          ? (isPres ? 'admin' : 'centrale')
+          : 'volontario';
+        attivaServiceWorkerEPush(pushRoleOp, op.id, `${op.nome} ${op.cognome}`.trim());
         void realtime.activatePinCloudSync(true);
         return true;
       } else {
@@ -13946,7 +13973,10 @@ export default function App() {
       } else if (vol.pinHash) {
         cacheActiveVolunteerPinHash(vol.id, vol.pinHash);
       }
-      attivaServiceWorkerEPush('admin');
+      const pushRolePk: 'admin' | 'centrale' | 'volontario' = hasProfiloCentraleOperativa(opData)
+        ? (isPres ? 'admin' : 'centrale')
+        : 'volontario';
+      attivaServiceWorkerEPush(pushRolePk, vol.id, `${vol.nome} ${vol.cognome}`.trim());
       void realtime.activatePinCloudSync(true);
       return { ok: true };
     }
@@ -14507,6 +14537,7 @@ export default function App() {
 
   // Invio scheda da Centrale al Mezzo
   const inviaDatiAMezzo = () => {
+    if (dispatchMissionLockRef.current) return;
     try {
       const isVet = formAmbito === 'SERVIZIO VETERINARIO';
 
@@ -14566,6 +14597,52 @@ export default function App() {
       const targetEnte = formEnteIstituzionale ? ENTI_ISTITUZIONALI_CONFIG.find(e => e.id === formEnteIstituzionale) : null;
       const chiamanteEffettivo = formChiamante.trim() || (formEnteIstituzionale ? formEnteIstituzionale : 'Segnalante non specificato');
       const telefonoEffettivo = formTelefono.trim() || (targetEnte ? targetEnte.defaultTel : '-');
+
+      const normDup = (v?: string | null) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const sigCentrale = [
+        normDup(formAmbito),
+        normDup(isVet ? formSottoAmbitoVet : formTipologiaServizio),
+        normDup(formUrgenza),
+        normDup(mezzoEffettivo),
+        normDup(chiamanteEffettivo),
+        normDup(telefonoEffettivo),
+        normDup(formIndirizzo),
+        normDup(formDestinazione),
+        [...formDestinatariVolontari].sort().join(','),
+      ].join('|');
+      const nowMsDispatch = Date.now();
+      if (
+        lastCentraleDispatchRef.current &&
+        lastCentraleDispatchRef.current.sig === sigCentrale &&
+        nowMsDispatch - lastCentraleDispatchRef.current.at < 15_000
+      ) {
+        aggiungiNotifica('⚠️ Invio duplicato bloccato: questa scheda è appena stata trasmessa.', 'sistema');
+        return;
+      }
+      const dupCentraleInArch = archivioPDFRef.current.find(
+        (s) =>
+          s &&
+          s.inAttesaInizio === true &&
+          !s.annullata &&
+          !isServizioArchiviatoDefinitivo(s) &&
+          normDup(s.mezzo) === normDup(mezzoEffettivo) &&
+          normDup(s.chiamante) === normDup(chiamanteEffettivo) &&
+          normDup(s.telefono) === normDup(telefonoEffettivo) &&
+          normDup(s.indirizzoIntervento) === normDup(formIndirizzo) &&
+          normDup(s.destinazione) === normDup(formDestinazione) &&
+          (s.ambito || '').toLowerCase().includes(normDup(formAmbito))
+      );
+      if (dupCentraleInArch) {
+        aggiungiNotifica(
+          `⚠️ Scheda identica già trasmessa e in attesa di avvio (${dupCentraleInArch.codice}): doppio invio bloccato.`,
+          'sistema'
+        );
+        return;
+      }
+
+      dispatchMissionLockRef.current = true;
+      setIsDispatchingMission(true);
+      lastCentraleDispatchRef.current = { sig: sigCentrale, at: nowMsDispatch };
 
       const itNow = getItalianDateParts();
       const currentYear = itNow.year;
@@ -14788,41 +14865,7 @@ export default function App() {
       ]);
       realtime.archiveService(schedaProgrammataArchivio);
 
-      // Se il servizio è indirizzato a uno o più volontari specifici (anche non di turno),
-      // crea e sincronizza subito la notifica cloud con TUTTI i dati + regola promemoria -10 minuti
-      if (destinatariIds && destinatariIds.length > 0) {
-        const nuovaNotif = creaNotificaServizioProgrammato({
-          missione: nuovaMissione as unknown as Record<string, any>,
-          inviataDa: nuovaMissione.operatoreMittenteNome || 'Centrale Operativa',
-          destinatariVolontariIds: destinatariIds,
-          destinatariVolontariNomi: destinatariNomi || [],
-        });
-        const nextNotifiche = [
-          nuovaNotif,
-          ...loadNotificheServiziProgrammati().filter((n) => n.codice !== nuovaNotif.codice),
-        ];
-        const savedNotif = saveNotificheServiziProgrammati(nextNotifiche, true);
-        realtime.syncNotificheServiziProgrammati(savedNotif.lista, savedNotif.updatedAt);
-
-        aggiungiNotifica(
-          `DISPATCH: Nuova Scheda ${codiceGen} (${formUrgenza}) indirizzata specificamente a: ${(destinatariNomi || []).join(', ')}! Notifica in-app inviata subito${nuovaNotif.richiedePromemoria10Min ? ' + promemoria automatico programmato 10 min prima' : ''}.${kmPrecomp ? ` KM Iniziali precompilati: ${kmPrecomp} KM.` : ''}`,
-          'centrale'
-        );
-      } else {
-        aggiungiNotifica(`DISPATCH: Nuova Scheda ${codiceGen} (${formUrgenza}) inviata a bordo mezzo ${mezzoEffettivo}!${kmPrecomp ? ` KM Iniziali precompilati: ${kmPrecomp} KM.` : ''}`, 'centrale');
-      }
-
-      // Invia la scheda a tutti i dispositivi connessi (incluso il telefono del volontario)
-      lastLocalDispatchAtRef.current = Date.now();
-      realtime.dispatchMission(nuovaMissione, true);
-      if (telefoniServizio.length > 0) {
-        realtime.syncServicePhoneMissionCopy(telefoniServizio, nuovaMissione, {});
-      }
-
-      // In Centrale emetti il segnale acustico radio di conferma invio
-      playRadioChime();
-
-      // Riparte da zero per il servizio successivo: azzera selezione manuale e campi
+      // Svuota subito il modulo prima degli effetti secondari (evita doppi invii in caso di ritardi o errori di notifica)
       setMezzoManuale(null);
       setFormDestinatariVolontari([]);
       setFormDestinatariTelefoniServizio([]);
@@ -14866,9 +14909,56 @@ export default function App() {
       setPropMicrochipNote('');
       setPropMicrochipEmail('');
       setPropMicrochipNonHaEmail(false);
+
+      // Se il servizio è indirizzato a uno o più volontari specifici (anche non di turno),
+      // crea e sincronizza subito la notifica cloud con TUTTI i dati + regola promemoria -10 minuti
+      try {
+        if (destinatariIds && destinatariIds.length > 0) {
+          const nuovaNotif = creaNotificaServizioProgrammato({
+            missione: nuovaMissione as unknown as Record<string, any>,
+            inviataDa: nuovaMissione.operatoreMittenteNome || 'Centrale Operativa',
+            destinatariVolontariIds: destinatariIds,
+            destinatariVolontariNomi: destinatariNomi || [],
+          });
+          const nextNotifiche = [
+            nuovaNotif,
+            ...loadNotificheServiziProgrammati().filter((n) => n.codice !== nuovaNotif.codice),
+          ];
+          const savedNotif = saveNotificheServiziProgrammati(nextNotifiche, true);
+          realtime.syncNotificheServiziProgrammati(savedNotif.lista, savedNotif.updatedAt);
+
+          aggiungiNotifica(
+            `DISPATCH: Nuova Scheda ${codiceGen} (${formUrgenza}) indirizzata specificamente a: ${(destinatariNomi || []).join(', ')}! Notifica in-app inviata subito${nuovaNotif.richiedePromemoria10Min ? ' + promemoria automatico programmato 10 min prima' : ''}.${kmPrecomp ? ` KM Iniziali precompilati: ${kmPrecomp} KM.` : ''}`,
+            'centrale'
+          );
+        } else {
+          aggiungiNotifica(`DISPATCH: Nuova Scheda ${codiceGen} (${formUrgenza}) inviata a bordo mezzo ${mezzoEffettivo}!${kmPrecomp ? ` KM Iniziali precompilati: ${kmPrecomp} KM.` : ''}`, 'centrale');
+        }
+      } catch (notifErr) {
+        console.warn('Avviso notifica servizio programmato:', notifErr);
+      }
+
+      // Invia la scheda a tutti i dispositivi connessi (incluso il telefono del volontario)
+      try {
+        lastLocalDispatchAtRef.current = Date.now();
+        realtime.dispatchMission(nuovaMissione, true);
+        if (telefoniServizio.length > 0) {
+          realtime.syncServicePhoneMissionCopy(telefoniServizio, nuovaMissione, {});
+        }
+      } catch (dispErr) {
+        console.warn('Avviso trasmissione missione:', dispErr);
+      }
+
+      // In Centrale emetti il segnale acustico radio di conferma invio
+      playRadioChime();
     } catch (err: any) {
       console.error('Errore invio scheda a mezzo:', err);
       aggiungiNotifica(`❌ Errore imprevisto invio scheda: ${err?.message || 'Verifica i campi compilati'}`, 'allarme');
+    } finally {
+      window.setTimeout(() => {
+        dispatchMissionLockRef.current = false;
+        setIsDispatchingMission(false);
+      }, 1500);
     }
   };
 
@@ -14958,12 +15048,53 @@ export default function App() {
   };
 
   // Salvataggio scheda di missione direttamente in Archivio Fogli di Viaggio & Database Servizi (SENZA invio a volontari)
-  const handleSalvaSchedaDirettaArchivio = (payload: PayloadSalvataggioSchedaDiretta) => {
-    const operatoreNome = utenteCentrale
-      ? `${utenteCentrale.nome} ${utenteCentrale.cognome}`.trim()
-      : 'Centrale Operativa';
-    const isVetMission = payload.ambitoBase === 'SERVIZIO VETERINARIO';
-    const isPcArchive = payload.ambitoBase === 'PROTEZIONE CIVILE';
+  const handleSalvaSchedaDirettaArchivio = (payload: PayloadSalvataggioSchedaDiretta): boolean => {
+    if (directArchiveLockRef.current) return false;
+    const normDup = (v?: string | null) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const sigDirect = [
+      normDup(payload.ambitoBase),
+      normDup(payload.urgenza),
+      normDup(payload.mezzo),
+      normDup(payload.chiamante),
+      normDup(payload.telefono),
+      normDup(payload.indirizzoIntervento),
+      normDup(payload.destinazione),
+      normDup(payload.data),
+      String(payload.kmInizio || 0),
+      String(payload.kmFine || 0),
+    ].join('|');
+    const nowMsDirect = Date.now();
+    if (
+      lastDirectArchiveRef.current &&
+      lastDirectArchiveRef.current.sig === sigDirect &&
+      nowMsDirect - lastDirectArchiveRef.current.at < 15_000
+    ) {
+      aggiungiNotifica('⚠️ Salvataggio duplicato bloccato: questa scheda è appena stata archiviata.', 'sistema');
+      return false;
+    }
+    const existingDupDirect = archivioPDFRef.current.find(
+      (s) =>
+        s &&
+        (s.codice === payload.codice ||
+          (normDup(s.mezzo) === normDup(payload.mezzo) &&
+            normDup(s.chiamante) === normDup(payload.chiamante) &&
+            normDup(s.indirizzoIntervento) === normDup(payload.indirizzoIntervento) &&
+            normDup(s.data) === normDup(payload.data) &&
+            Number(s.kmInizio || 0) === Number(payload.kmInizio || 0) &&
+            Number(s.kmFine || 0) === Number(payload.kmFine || 0)))
+    );
+    if (existingDupDirect) {
+      aggiungiNotifica(`⚠️ Scheda identica già presente in archivio (${existingDupDirect.codice}): duplicato bloccato.`, 'sistema');
+      return false;
+    }
+    directArchiveLockRef.current = true;
+    lastDirectArchiveRef.current = { sig: sigDirect, at: nowMsDirect };
+    try {
+      const operatoreNome = utenteCentrale
+        ? `${utenteCentrale.nome} ${utenteCentrale.cognome}`.trim()
+        : 'Centrale Operativa';
+      const isVetMission = payload.ambitoBase === 'SERVIZIO VETERINARIO';
+      const isPcArchive = payload.ambitoBase === 'PROTEZIONE CIVILE';
 
     let docPDF = `CROCE ORO MASSA CARRARA ODV\n`;
     docPDF += `FOGLIO DI VIAGGIO / SCHEDA MISSIONE (INSERIMENTO DIRETTO IN ARCHIVIO CENTRALE)\n`;
@@ -15129,28 +15260,79 @@ export default function App() {
       setPropMicrochipCF('');
       setPropMicrochipDataNascita('');
       setPropMicrochipNote('');
-      setPropMicrochipEmail('');
-      setPropMicrochipNonHaEmail(false);
+        setPropMicrochipEmail('');
+        setPropMicrochipNonHaEmail(false);
+      }
+      return true;
+    } finally {
+      window.setTimeout(() => {
+        directArchiveLockRef.current = false;
+      }, 1500);
     }
   };
 
   // Avvio autonomo di un Servizio d'Istituto o di Protezione Civile da parte del Volontario
-  const handleAvviaServizioAutonomo = (dati: DatiNuovoServizioAutonomo) => {
+  const handleAvviaServizioAutonomo = (dati: DatiNuovoServizioAutonomo): boolean => {
+    if (autonomousSubmitLockRef.current) return false;
     if (isAdminVistaVolontario) {
       setModalNuovoServizioAutonomoAperta(false);
       aggiungiNotifica(
         "👁️ Modalità Visualizzazione Amministratore: consultazione modulo Servizio Autonomo (l'Amministratore non avvia servizi reali a bordo mezzo).",
         'sistema'
       );
-      return;
+      return true;
     }
     try {
       const sessCorr = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current : sessioneTurno;
       const mezzoEffettivo = (dati.mezzo || sessCorr.mezzoScelto || '').trim();
       if (!mezzoEffettivo) {
         aggiungiNotifica('⚠️ Seleziona un mezzo prima di avviare il servizio autonomo!', 'allarme');
-        return;
+        return false;
       }
+
+      const normDup = (v?: string | null) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const volIdCheck = sessCorr.volontarioId || '';
+      const sigAuto = [
+        normDup(dati.ambito),
+        normDup(dati.tipologiaServizio),
+        normDup(dati.luogo),
+        normDup(dati.destinazione),
+        normDup(mezzoEffettivo),
+        normDup(dati.urgenza),
+        normDup(dati.note),
+        normDup(volIdCheck),
+      ].join('|');
+      const nowMsAuto = Date.now();
+      if (
+        lastAutonomousSubmitRef.current &&
+        lastAutonomousSubmitRef.current.sig === sigAuto &&
+        nowMsAuto - lastAutonomousSubmitRef.current.at < 15_000
+      ) {
+        aggiungiNotifica('⚠️ Servizio autonomo già avviato: doppio invio bloccato.', 'sistema');
+        return true;
+      }
+      const openDupAuto = archivioPDFRef.current.find(
+        (s) =>
+          s &&
+          s.autonomoVolontario === true &&
+          s.inAttesaInizio === true &&
+          !s.annullata &&
+          !isServizioArchiviatoDefinitivo(s) &&
+          normDup(s.mezzo) === normDup(mezzoEffettivo) &&
+          normDup(s.ambito) === normDup(dati.ambito) &&
+          normDup(s.indirizzoIntervento) === normDup(dati.luogo) &&
+          (!volIdCheck || !s.creatoDaVolontarioId || s.creatoDaVolontarioId === volIdCheck)
+      );
+      if (openDupAuto) {
+        aggiungiNotifica(
+          `⚠️ Hai già un servizio autonomo identico aperto (${openDupAuto.codice}): doppio invio bloccato.`,
+          'sistema'
+        );
+        return true;
+      }
+
+      autonomousSubmitLockRef.current = true;
+      lastAutonomousSubmitRef.current = { sig: sigAuto, at: nowMsAuto };
 
       const itNow = getItalianDateParts();
       const currentYear = itNow.year;
@@ -15347,9 +15529,15 @@ export default function App() {
       );
 
       setModalNuovoServizioAutonomoAperta(false);
+      return true;
     } catch (err: any) {
       console.error('Errore avvio servizio autonomo:', err);
       aggiungiNotifica(`❌ Errore avvio servizio autonomo: ${err?.message || 'Verifica i campi'}`, 'allarme');
+      return false;
+    } finally {
+      window.setTimeout(() => {
+        autonomousSubmitLockRef.current = false;
+      }, 1500);
     }
   };
 
@@ -17224,10 +17412,11 @@ KM TOTALI: ${kmTot} KM`;
           );
         }
 
+        const isRealCentraleNow = hasProfiloCentraleOperativa(utenteCentraleRef.current);
         if (
           isAutonomoIncoming &&
           codMissione &&
-          (ruoloRef.current === 'admin' || layoutViewRef.current === 'both' || layoutViewRef.current === 'centrale') &&
+          isRealCentraleNow &&
           !realtime.getCodiciEliminatiCached().includes(codMissione) &&
           !archivioPDFRef.current.some((s) => s.codice === codMissione)
         ) {
@@ -17290,7 +17479,7 @@ KM TOTALI: ${kmTot} KM`;
           Boolean(myIdForAlert && destIdsForAlert.includes(myIdForAlert)) ||
           sameMezzoAlert;
 
-        const isCentraleOrAdminAlert = ruoloRef.current === 'admin' || layoutViewRef.current === 'both' || layoutViewRef.current === 'centrale';
+        const isCentraleOrAdminAlert = isRealCentraleNow;
         if (!isVolRecipientAlert && !isCentraleOrAdminAlert) {
           return;
         }
@@ -17352,7 +17541,7 @@ KM TOTALI: ${kmTot} KM`;
           tipo: 'lettura'
         });
 
-        const isCentrale = ruoloRef.current === 'admin' || layoutViewRef.current === 'both' || layoutViewRef.current === 'centrale';
+        const isCentrale = hasProfiloCentraleOperativa(utenteCentraleRef.current);
         if (isCentrale) {
           const cod = payload.codice || missioneRef.current?.codice || '';
           setNotificaCentraleEventoAttiva({
@@ -20310,6 +20499,106 @@ KM TOTALI: ${kmTot} KM`;
       setContatoreMissioni(calcolaProssimoNumeroMissione(archivioPDF, missioneRef.current, getCurrentYearItaly()));
     }
   }, [archivioPDF]);
+
+  // Bonifica automatica una-tantum (solo Admin Centrale): rimuove eventuali duplicati incompleti 007-011
+  // lasciando solo il foglio completo 012 rinominato in 007 e riallineando il progressivo a 008.
+  useEffect(() => {
+    if (cleanup007012RanRef.current) return;
+    if (ruolo !== 'admin' || !isCentraleAdmin) return;
+    if (!Array.isArray(archivioPDF) || archivioPDF.length === 0) return;
+    const FLAG_KEY = 'CROCE_ORO_CLEANUP_2026_12_19_007_012_DONE';
+    try {
+      if (localStorage.getItem(FLAG_KEY) === '1') {
+        cleanup007012RanRef.current = true;
+        return;
+      }
+    } catch {}
+
+    const targetYear = 2026;
+    const sheet012 = archivioPDF.find((s) => s && estraiProgressivoDaCodice(s.codice, targetYear) === 12);
+    if (!sheet012) return;
+
+    const isSheetIncomplete = (s: PdfArchiveItem): boolean =>
+      Boolean(s.inAttesaInizio) || (Number(s.kmTotali || 0) === 0 && Number(s.kmFine || 0) === 0);
+    if (isSheetIncomplete(sheet012)) return;
+
+    const normField = (v?: string | null) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const mezzo12 = normField(sheet012.mezzo);
+    const ind12 = normField(sheet012.indirizzoIntervento);
+
+    const dupRange = archivioPDF.filter((s) => {
+      if (!s) return false;
+      const p = estraiProgressivoDaCodice(s.codice, targetYear);
+      return p !== null && p >= 7 && p <= 11;
+    });
+    if (dupRange.length === 0) return;
+
+    const allAreMatchingIncompleteDups = dupRange.every((s) => {
+      if (!isSheetIncomplete(s)) return false;
+      const sameMezzo = Boolean(mezzo12 && normField(s.mezzo) === mezzo12);
+      const sameInd = Boolean(ind12 && normField(s.indirizzoIntervento) === ind12);
+      return sameMezzo || sameInd;
+    });
+    if (!allAreMatchingIncompleteDups) return;
+
+    const newCode007 = sheet012.codice.replace(/-0*12$/, '-007');
+    if (newCode007 === sheet012.codice) return;
+
+    cleanup007012RanRef.current = true;
+    try {
+      localStorage.setItem(FLAG_KEY, '1');
+    } catch {}
+
+    const renamed012: PdfArchiveItem = {
+      ...sheet012,
+      id: `DOC-${newCode007}`,
+      codice: newCode007,
+      testoCompleto: typeof sheet012.testoCompleto === 'string'
+        ? sheet012.testoCompleto.split(sheet012.codice).join(newCode007)
+        : sheet012.testoCompleto,
+    };
+
+    const removeSet = new Set<string>([
+      ...dupRange.map((s) => s.codice),
+      sheet012.codice,
+    ]);
+    const deletedCodes = Array.from(removeSet).filter((c) => c !== newCode007);
+
+    const nextArchivio: PdfArchiveItem[] = [];
+    let inserted = false;
+    for (const s of archivioPDF) {
+      if (s.codice === sheet012.codice) {
+        if (!inserted) {
+          nextArchivio.push(renamed012);
+          inserted = true;
+        }
+        continue;
+      }
+      if (removeSet.has(s.codice)) continue;
+      nextArchivio.push(s);
+    }
+    if (!inserted) nextArchivio.unshift(renamed012);
+
+    setArchivioPDF(nextArchivio);
+    const nextProg = calcolaProssimoNumeroMissione(nextArchivio, missioneRef.current, getCurrentYearItaly());
+    setContatoreMissioni(nextProg);
+    realtime.replaceServiziArchivioForCleanup({
+      nextArchivio,
+      deletedCodes,
+      renamedOldCode: sheet012.codice,
+      renamedNewCode: newCode007,
+    });
+    if (missioneRef.current?.codice === sheet012.codice) {
+      const mUpdated = { ...missioneRef.current, codice: newCode007 };
+      missioneRef.current = mUpdated;
+      setMissione(mUpdated);
+      try { localStorage.setItem('CROCE_ORO_MISSIONE_ATTIVA', JSON.stringify(mUpdated)); } catch {}
+    }
+    aggiungiNotifica(
+      `🧹 BONIFICA ARCHIVIO: Rimossi ${dupRange.length} duplicati incompleti (007–011) e rinominato ${sheet012.codice} → ${newCode007}. Prossimo numero riallineato a ${String(nextProg).padStart(3, '0')}.`,
+      'centrale'
+    );
+  }, [archivioPDF, ruolo, isCentraleAdmin]);
 
   // Memoizzazioni leggere per evitare ordinamenti/filtri pesanti ad ogni singolo click su PC
   const listaAccountSimulabiliMemo = useMemo(() => {
@@ -28620,11 +28909,16 @@ KM TOTALI: ${kmTot} KM`;
                 <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-1">
                   <button
                     type="button"
+                    disabled={isDispatchingMission}
                     onClick={inviaDatiAMezzo}
-                    className="sm:col-span-3 py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 hover:from-amber-400 hover:to-amber-600 text-slate-950 font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 active:scale-[0.99] transition-all cursor-pointer"
+                    className={`sm:col-span-3 py-3 px-4 rounded-xl font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all ${
+                      isDispatchingMission
+                        ? 'bg-amber-700/70 text-slate-950/70 cursor-not-allowed'
+                        : 'bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 hover:from-amber-400 hover:to-amber-600 text-slate-950 shadow-amber-500/20 active:scale-[0.99] cursor-pointer'
+                    }`}
                   >
-                    <Send className="w-4 h-4 text-slate-950" />
-                    Trasmetti e Fa Squillare
+                    <Send className={`w-4 h-4 text-slate-950 ${isDispatchingMission ? 'animate-pulse' : ''}`} />
+                    {isDispatchingMission ? 'Trasmissione in corso...' : 'Trasmetti e Fa Squillare'}
                   </button>
 
                   <button

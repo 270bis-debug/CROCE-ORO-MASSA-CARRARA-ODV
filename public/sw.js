@@ -4,7 +4,7 @@
 // 2. Strategia Network-First su navigazione per caricare SEMPRE l'ultima release pubblicata
 // 3. Notifiche Push in Background ad Alta Priorità e Risveglio Schermo Bloccato
 
-const CACHE_NAME = 'croce-oro-cache-v5.9.0';
+const CACHE_NAME = 'croce-oro-cache-v5.9.01';
 const MANDATORY_PERMS_REVISION = 'radio-bg-audio-push-v1';
 const MANDATORY_PERMS_META_CACHE = 'croce-oro-perm-revisions-v1';
 
@@ -244,19 +244,22 @@ self.addEventListener('push', (event) => {
     data.tipo === 'sondaggio' ||
     data.tipo === 'convocazione';
   const isTurno = data.tipo === 'turno_update';
+  const isMissionAutonomous = data.tipo === 'mission_autonomous';
   const isMissionDispatch = data.tipo === 'mission_dispatch';
   const isMissionRing = data.tipo === 'mission_ring';
   const isRadioEmergency =
     data.tipo === 'radio_emergency' ||
-    (!isMissionDispatch && !isMissionRing && !isBacheca && !isSondaggio && !isTurno && Boolean(data.isEmergency));
+    (!isMissionAutonomous && !isMissionDispatch && !isMissionRing && !isBacheca && !isSondaggio && !isTurno && Boolean(data.isEmergency));
   const isRadioChannelOn = data.tipo === 'radio_channel_on';
   const isRadioPtt = data.tipo === 'radio_ptt' || data.tipo === 'radio_message' || isRadioChannelOn;
 
-  // Schema di vibrazione distinto per Bacheca, Sondaggi/Assemblee, Turni, Emergenza Radio, Attivazione Canale, PTT, Aggiornamento Permessi o Missione
+  // Schema di vibrazione distinto per Bacheca, Sondaggi/Assemblee, Turni, Emergenza Radio, Attivazione Canale, PTT, Aggiornamento Permessi, Servizio Autonomo o Missione
   const vibrationPattern = isRadioEmergency
     ? [900, 180, 900, 180, 1200, 250, 1200, 250, 1600]
     : isBacheca || isSondaggio || isTurno
     ? [250, 100, 250]
+    : isMissionAutonomous
+    ? [300, 120, 300]
     : isMandatoryPermsUpdate
     ? [400, 150, 400, 150, 600]
     : isRadioChannelOn
@@ -275,9 +278,11 @@ self.addEventListener('push', (event) => {
         ? '/?apriSondaggi=1'
         : isTurno
           ? '/?apriTurni=1'
-          : isRadioEmergency || isRadioPtt
-            ? `/?radioWake=1&radioTipo=${encodeURIComponent(data.tipo || (isRadioEmergency ? 'radio_emergency' : 'radio_ptt'))}&channelId=${encodeURIComponent(data.channelId || 'general')}&transmissionId=${encodeURIComponent(data.transmissionId || '')}&source=${encodeURIComponent(data.speakerName || data.source || 'Radio')}`
-            : `/?ring=1&soundType=${data.soundType || 'telefono'}&source=${encodeURIComponent(data.source || 'Centrale')}&codice=${data.codice || ''}`;
+          : isMissionAutonomous
+            ? `/?codice=${encodeURIComponent(data.codice || '')}`
+            : isRadioEmergency || isRadioPtt
+              ? `/?radioWake=1&radioTipo=${encodeURIComponent(data.tipo || (isRadioEmergency ? 'radio_emergency' : 'radio_ptt'))}&channelId=${encodeURIComponent(data.channelId || 'general')}&transmissionId=${encodeURIComponent(data.transmissionId || '')}&source=${encodeURIComponent(data.speakerName || data.source || 'Radio')}`
+              : `/?ring=1&soundType=${data.soundType || 'telefono'}&source=${encodeURIComponent(data.source || 'Centrale')}&codice=${data.codice || ''}`;
 
   const actions = isMandatoryPermsUpdate
     ? [
@@ -294,6 +299,11 @@ self.addEventListener('push', (event) => {
     : isTurno
     ? [
         { action: 'open_turni', title: '📅 APRI TABELLONE TURNI' }
+      ]
+    : isMissionAutonomous
+    ? [
+        { action: 'open_mission', title: '🚑 APRI SERVIZIO AUTONOMO' },
+        { action: 'silence_alarm', title: '🔕 Chiudi' }
       ]
     : isRadioEmergency
     ? [
@@ -322,6 +332,8 @@ self.addEventListener('push', (event) => {
       ? (data.tag || `sondaggio-${data.postId || Date.now()}`)
       : isTurno
       ? (data.tag || `turno-${data.turnoId || Date.now()}`)
+      : isMissionAutonomous
+      ? (data.tag || `auto-${data.codice || 'mission'}`)
       : isRadioPtt && data.channelId
       ? `radio-ch-${data.channelId}`
       : isMissionDispatch
@@ -330,7 +342,7 @@ self.addEventListener('push', (event) => {
     renotify: true,
     requireInteraction: isBacheca
       ? data.urgenza === 'ROSSO'
-      : isSondaggio || isTurno
+      : isSondaggio || isTurno || isMissionAutonomous
       ? false
       : (isRadioEmergency || isRadioChannelOn || isMissionRing || isMissionDispatch || !isRadioPtt),
     silent: false,

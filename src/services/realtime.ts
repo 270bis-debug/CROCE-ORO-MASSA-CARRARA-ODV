@@ -4,6 +4,7 @@
 
 import { authFetch, setApiAuthPinSyncToken } from '../utils/apiAuthFetch';
 import { isVolontarioInSezione } from '../utils/turniSezioniHelper';
+import { hasProfiloCentraleOperativa } from '../constants/macroCategorie';
 import {
   subscribeToFirebaseAuth,
   signInWithGoogleCloudSync,
@@ -4364,7 +4365,7 @@ class RealtimeService {
   }
 
   public async sendOperationalWebPush(params: {
-    tipo: 'mission_dispatch' | 'mission_ring' | 'turno_update';
+    tipo: 'mission_dispatch' | 'mission_ring' | 'mission_autonomous' | 'turno_update';
     title: string;
     body: string;
     urgenza?: 'ROSSO' | 'GIALLO' | 'VERDE';
@@ -4373,9 +4374,14 @@ class RealtimeService {
     source?: string;
     turnoId?: string;
     targetVolontariIds?: string[];
+    excludeVolontariIds?: string[];
     targetRoles?: Array<'admin' | 'centrale' | 'volontario'>;
+    includeAdminRoles?: boolean;
+    useServerSubscriptions?: boolean;
   }): Promise<void> {
-    if (typeof window === 'undefined' || !this.firebaseSession.isAuthorized) return;
+    if (typeof window === 'undefined') return;
+    const useServerSubs = Boolean(params.useServerSubscriptions);
+    if (!this.firebaseSession.isAuthorized && !useServerSubs) return;
     const rateKey = `${params.tipo}:${params.codice || params.turnoId || params.title.slice(0, 32)}`;
     const lastSent = this.lastOperationalPushByKey.get(rateKey) || 0;
     const minInterval = params.tipo === 'mission_ring' ? 2000 : 3500;
@@ -4383,13 +4389,19 @@ class RealtimeService {
     this.lastOperationalPushByKey.set(rateKey, Date.now());
 
     try {
-      const allSubs = await fetchPushSubscriptionsFirestore();
-      if (allSubs.length === 0) return;
+      const allSubs = this.firebaseSession.isAuthorized
+        ? await fetchPushSubscriptionsFirestore().catch(() => [])
+        : [];
+      if (allSubs.length === 0 && !useServerSubs) return;
 
       const myEndpoint = this.getSavedPushEndpoint();
       const targetVolSet =
         Array.isArray(params.targetVolontariIds) && params.targetVolontariIds.length > 0
           ? new Set(params.targetVolontariIds.map((x) => String(x || '').trim()).filter(Boolean))
+          : null;
+      const excludeVolSet =
+        Array.isArray(params.excludeVolontariIds) && params.excludeVolontariIds.length > 0
+          ? new Set(params.excludeVolontariIds.map((x) => String(x || '').trim()).filter(Boolean))
           : null;
       const roleSet =
         Array.isArray(params.targetRoles) && params.targetRoles.length > 0
@@ -4399,20 +4411,24 @@ class RealtimeService {
       const targetSubs = allSubs.filter((sub) => {
         if (!sub || !sub.endpoint) return false;
         if (myEndpoint && sub.endpoint === myEndpoint) return false;
-        if (targetVolSet) {
-          return Boolean(sub.volontarioId && targetVolSet.has(String(sub.volontarioId)));
+        if (excludeVolSet && sub.volontarioId && excludeVolSet.has(String(sub.volontarioId))) return false;
+        if (targetVolSet || roleSet) {
+          const matchesVol = Boolean(targetVolSet && sub.volontarioId && targetVolSet.has(String(sub.volontarioId)));
+          const matchesRole = Boolean(roleSet && roleSet.has(sub.role as any));
+          return matchesVol || matchesRole;
         }
-        if (roleSet) {
-          return roleSet.has(sub.role as any);
-        }
-        // Per missioni e squilli da Centrale: notifica tutti i terminali volontari registrati
+        // Per missioni senza destinatari espliciti e squilli da Centrale: notifica i terminali volontari registrati
         if (params.tipo === 'mission_dispatch' || params.tipo === 'mission_ring') {
           return sub.role === 'volontario' || sub.role === 'all';
+        }
+        // Per servizi autonomi senza filtri espliciti: solo Centrale Operativa / Admin
+        if (params.tipo === 'mission_autonomous') {
+          return sub.role === 'admin' || sub.role === 'centrale';
         }
         return true;
       });
 
-      if (targetSubs.length === 0) return;
+      if (targetSubs.length === 0 && !useServerSubs) return;
 
       const pushApiBase = window.location.origin.replace(/\/$/, '');
       await authFetch(`${pushApiBase}/api/push-send`, {
@@ -4423,19 +4439,30 @@ class RealtimeService {
             endpoint: s.endpoint,
             p256dh: s.p256dh,
             auth: s.auth,
+            volontarioId: s.volontarioId || '',
           })),
+          ...(useServerSubs ? { useServerSubscriptions: true } : {}),
+          ...(myEndpoint ? { excludeEndpoint: myEndpoint } : {}),
+          ...(params.includeAdminRoles ? { includeAdminRoles: true } : {}),
+          ...(targetVolSet ? { targetVolontariIds: Array.from(targetVolSet) } : {}),
+          ...(excludeVolSet ? { excludeVolontariIds: Array.from(excludeVolSet) } : {}),
+          targetAll: false,
           payload: {
             title: params.title,
             body: params.body,
             tag: `croce-oro-${params.tipo}-${params.codice || params.turnoId || Date.now()}`,
-            urgenza: params.urgenza || (params.tipo === 'turno_update' ? 'GIALLO' : 'ROSSO'),
-            soundType: params.soundType || (params.tipo === 'mission_ring' ? 'sirena' : 'telefono'),
+            urgenza:
+              params.urgenza ||
+              (params.tipo === 'turno_update' || params.tipo === 'mission_autonomous' ? 'GIALLO' : 'ROSSO'),
+            soundType:
+              params.soundType ||
+              (params.tipo === 'mission_ring' ? 'sirena' : params.tipo === 'mission_autonomous' ? 'cicalino' : 'telefono'),
             tipo: params.tipo,
             codice: params.codice || '',
             source: params.source || 'Centrale Operativa',
             turnoId: params.turnoId || '',
             isEmergency: params.tipo === 'mission_ring',
-            requireInteraction: params.tipo !== 'turno_update',
+            requireInteraction: params.tipo !== 'turno_update' && params.tipo !== 'mission_autonomous',
           },
         }),
         cache: 'no-store',
@@ -12052,25 +12079,105 @@ class RealtimeService {
   }
 
   // Metodi operativi missioni e radio
-  public dispatchMission(mission: any, isManual: boolean = false, archiveItem?: any) {
+  public dispatchMission(
+    mission: any,
+    isManual: boolean = false,
+    archiveItem?: any,
+    options?: { skipWebPush?: boolean }
+  ) {
     const payload = isManual && mission ? { ...mission, _manualDispatch: true } : mission;
-    if (mission?.autonomoVolontario) {
+    const isAutonomous = Boolean(mission?.autonomoVolontario);
+    if (isAutonomous) {
       this.savePendingAutonomousMission(mission, archiveItem);
     }
-    if (this.firebaseSession.isAuthorized && mission) {
+
+    if (!options?.skipWebPush && mission) {
       const codice = String(mission.codice || '').trim();
       const indirizzo = String(mission.luogo || mission.indirizzo || 'Destinazione da scheda').trim();
       const mezzo = String(mission.mezzo || mission.mezzoAssegnato || '').trim();
-      this.sendOperationalWebPush({
-        tipo: 'mission_dispatch',
-        title: `🚨 NUOVA MISSIONE ${codice || ''}`.trim(),
-        body: `${mezzo ? `[${mezzo}] ` : ''}${indirizzo}`.slice(0, 220),
-        urgenza: String(mission.codiceGravita || mission.urgenza || 'ROSSO').toUpperCase().includes('VERD') ? 'VERDE' : 'ROSSO',
-        soundType: 'telefono',
-        codice,
-        source: 'Centrale Operativa',
-      }).catch(() => {});
-    } else if (!this.firebaseSession.isAuthorized && mission) {
+
+      if (isAutonomous) {
+        // Servizio autonomo: notifica Push ESCLUSIVAMENTE ai profili reali di Centrale Operativa / Admin / Presidente
+        // (escludendo i volontari estranei e chi ha solo deleghe ad altri database come "Mezzi").
+        const vols = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
+        const centraleVolIds = new Set<string>(['vol-admin', 'admin-centrale-root']);
+        const excludeVolIds = new Set<string>();
+        for (const v of vols) {
+          if (!v?.id) continue;
+          const vid = String(v.id).trim();
+          if (hasProfiloCentraleOperativa(v) && v.approvato !== false && !v.bloccatoPerTentativi) {
+            centraleVolIds.add(vid);
+          } else {
+            excludeVolIds.add(vid);
+          }
+        }
+        const creatorId = String(mission.creatoDaVolontarioId || '').trim();
+        if (creatorId) {
+          centraleVolIds.delete(creatorId);
+          excludeVolIds.add(creatorId);
+        }
+        const creatorNome = String(mission.creatoDaVolontarioNome || 'Volontario').trim();
+        this.sendOperationalWebPush({
+          tipo: 'mission_autonomous',
+          title: `🚑 SERVIZIO AUTONOMO ${codice || ''}`.trim(),
+          body: `${creatorNome}${mezzo ? ` [${mezzo}]` : ''} — ${indirizzo}`.slice(0, 220),
+          urgenza: String(mission.codiceGravita || mission.urgenza || 'VERDE').toUpperCase().includes('ROSS') ? 'ROSSO' : 'GIALLO',
+          soundType: 'cicalino',
+          codice,
+          source: `Servizio Autonomo (${creatorNome})`,
+          targetRoles: ['admin', 'centrale'],
+          targetVolontariIds: Array.from(centraleVolIds),
+          excludeVolontariIds: Array.from(excludeVolIds),
+          includeAdminRoles: true,
+          useServerSubscriptions: true,
+        }).catch(() => {});
+      } else if (this.firebaseSession.isAuthorized) {
+        // Missione normale inviata dalla Centrale: indirizza solo ai destinatari selezionati (o all'equipaggio del mezzo).
+        const targetIdsSet = new Set<string>();
+        const exclVolId = String(mission.volontarioAssegnatoEsclusivoId || '').trim();
+        if (exclVolId) {
+          targetIdsSet.add(exclVolId);
+        } else {
+          if (Array.isArray(mission.destinatariVolontariIds)) {
+            mission.destinatariVolontariIds.forEach((id: any) => {
+              const s = String(id || '').trim();
+              if (s) targetIdsSet.add(s);
+            });
+          }
+          if (Array.isArray(mission.telefoniServizioDestinatariIds)) {
+            mission.telefoniServizioDestinatariIds.forEach((id: any) => {
+              const s = String(id || '').trim();
+              if (s) targetIdsSet.add(s);
+            });
+          }
+          if (targetIdsSet.size === 0 && mezzo) {
+            const normMezzo = (raw?: string) => String(raw || '').split(/\s*[-–(]/)[0].trim().toLowerCase();
+            const targetMezzoNorm = normMezzo(mezzo);
+            const vols = Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [];
+            if (targetMezzoNorm) {
+              for (const v of vols) {
+                if (v?.id && v.inTurno && normMezzo(v.mezzoAttivo) === targetMezzoNorm) {
+                  targetIdsSet.add(String(v.id).trim());
+                }
+              }
+            }
+          }
+        }
+        const targetIds = Array.from(targetIdsSet);
+        this.sendOperationalWebPush({
+          tipo: 'mission_dispatch',
+          title: `🚨 NUOVA MISSIONE ${codice || ''}`.trim(),
+          body: `${mezzo ? `[${mezzo}] ` : ''}${indirizzo}`.slice(0, 220),
+          urgenza: String(mission.codiceGravita || mission.urgenza || 'ROSSO').toUpperCase().includes('VERD') ? 'VERDE' : 'ROSSO',
+          soundType: 'telefono',
+          codice,
+          source: 'Centrale Operativa',
+          ...(targetIds.length > 0 ? { targetVolontariIds: targetIds, useServerSubscriptions: true } : {}),
+        }).catch(() => {});
+      }
+    }
+
+    if (!this.firebaseSession.isAuthorized && mission) {
       this.submitVolunteerOp('mission_autonomous', {
         mission: payload,
         ...(archiveItem ? { archiveItem } : {}),
@@ -12737,6 +12844,68 @@ class RealtimeService {
         }).catch(() => {});
       } catch {}
     }
+  }
+
+  public replaceServiziArchivioForCleanup(params: {
+    nextArchivio: any[];
+    deletedCodes: string[];
+    renamedOldCode?: string;
+    renamedNewCode?: string;
+  }) {
+    const { nextArchivio, deletedCodes, renamedOldCode, renamedNewCode } = params;
+    const prevElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
+    const nextElimSet = new Set<string>(
+      [...prevElim, ...deletedCodes]
+        .map((c) => String(c || '').trim())
+        .filter(Boolean)
+    );
+    if (renamedNewCode) {
+      nextElimSet.delete(String(renamedNewCode).trim());
+    }
+    const nextElim = Array.from(nextElimSet);
+    this.cloudState.serviziArchivio = nextArchivio;
+    this.cloudState.codiciEliminati = nextElim;
+    saveServiziArchivioToLocalStorage(nextArchivio);
+
+    this.scheduleShardWrite('servizi', {
+      serviziArchivio: nextArchivio,
+      codiciEliminati: nextElim,
+    });
+
+    const delSet = new Set(deletedCodes.map((c) => String(c || '').trim()).filter(Boolean));
+    const closedList = this.getCodiciServiziChiusiCached().filter((c) => c !== renamedNewCode);
+    const nextClosedSet = new Set<string>([...closedList, ...deletedCodes.filter((c) => c !== renamedNewCode)]);
+    if (renamedNewCode && renamedOldCode && this.getCodiciServiziChiusiCached().includes(renamedOldCode)) {
+      nextClosedSet.add(renamedNewCode);
+    }
+    const nextClosed = Array.from(nextClosedSet).slice(-180);
+    this.saveCodiciServiziChiusiLocal(nextClosed);
+
+    const activeM = this.cloudState.activeMission;
+    if (activeM?.codice) {
+      if (renamedOldCode && renamedNewCode && activeM.codice === renamedOldCode) {
+        const renamedMission = { ...activeM, codice: renamedNewCode };
+        this.cloudState.activeMission = renamedMission;
+        this.scheduleShardWrite('mission', { activeMission: renamedMission, codiciServiziChiusi: nextClosed });
+      } else if (delSet.has(activeM.codice)) {
+        this.cloudState.activeMission = null;
+        this.scheduleShardWrite('mission', { activeMission: null, codiciServiziChiusi: nextClosed });
+      } else {
+        this.scheduleShardWrite('mission', { codiciServiziChiusi: nextClosed });
+      }
+    } else {
+      this.scheduleShardWrite('mission', { codiciServiziChiusi: nextClosed });
+    }
+
+    if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+      void this.flushShardToPinSync('servizi', false, true);
+      void this.flushShardToPinSync('mission', false, true);
+    }
+
+    this.emit('SERVIZI_ARCHIVIO_UPDATED', {
+      serviziArchivio: nextArchivio,
+      codiciEliminati: nextElim,
+    });
   }
 
   public centraleUpdateKm(id: string, kmInizio: number, kmFine: number, codice?: string) {

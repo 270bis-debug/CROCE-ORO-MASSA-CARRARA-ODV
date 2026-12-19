@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   FolderArchive,
@@ -207,7 +207,7 @@ interface ModalSchedaDirettaArchivioProps {
     extra?: { nome?: string; lat?: number; lng?: number; placeId?: string; googleMapsUri?: string }
   ) => void;
   onClose: () => void;
-  onSave: (payload: PayloadSalvataggioSchedaDiretta) => void;
+  onSave: (payload: PayloadSalvataggioSchedaDiretta) => boolean | void;
 }
 
 export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProps> = ({
@@ -228,6 +228,18 @@ export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProp
 }) => {
   const oggiIso = formatISODateItaly();
   const oraAttuale = formatTimeItaly(undefined, false);
+  const submitLockRef = useRef<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    } else {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  }, [isOpen]);
 
   const [urgenza, setUrgenza] = useState<'ROSSO' | 'GIALLO' | 'VERDE' | 'BIANCO'>('VERDE');
   const [dataIso, setDataIso] = useState<string>(oggiIso);
@@ -456,6 +468,7 @@ export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProp
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     setErrore(null);
 
     if (!chiamante.trim() && !indirizzo.trim()) {
@@ -530,7 +543,7 @@ export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProp
           }
         : undefined;
 
-    onSave({
+    const payloadToSave: PayloadSalvataggioSchedaDiretta = {
       codice: codiceFinale,
       anno: annoScelto,
       data: dataCompleta,
@@ -581,7 +594,14 @@ export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProp
       kmTotali,
       inAttesaKm,
       svuotaFormCentrale: Boolean(initialData?.resetFormCentrale) && svuotaFormCentrale
-    });
+    };
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    const ok = onSave(payloadToSave);
+    if (ok === false) {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -1243,10 +1263,15 @@ export const ModalSchedaDirettaArchivio: React.FC<ModalSchedaDirettaArchivioProp
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-lg cursor-pointer active:scale-95 transition-all"
+              disabled={isSubmitting}
+              className={`px-5 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-lg transition-all ${
+                isSubmitting
+                  ? 'bg-cyan-800/70 text-white/70 cursor-not-allowed'
+                  : 'bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 text-white cursor-pointer active:scale-95'
+              }`}
             >
-              <Save className="w-4 h-4" />
-              <span>Salva Direttamente in Archivio ({codiceFinale})</span>
+              <Save className={`w-4 h-4 ${isSubmitting ? 'animate-pulse' : ''}`} />
+              <span>{isSubmitting ? 'Salvataggio in corso...' : `Salva Direttamente in Archivio (${codiceFinale})`}</span>
             </button>
           </div>
         </form>

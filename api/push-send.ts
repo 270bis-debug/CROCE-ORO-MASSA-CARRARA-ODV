@@ -76,6 +76,10 @@ export default async function handler(
     const excludeEndpoint = typeof body?.excludeEndpoint === 'string' ? body.excludeEndpoint.trim() : '';
     const targetAll = Boolean(body?.targetAll);
     const includeAdminRoles = Boolean(body?.includeAdminRoles);
+    const excludeVolSet =
+      Array.isArray(body?.excludeVolontariIds) && body.excludeVolontariIds.length > 0
+        ? new Set<string>(body.excludeVolontariIds.map((x: any) => String(x || '').trim()).filter(Boolean))
+        : null;
     const targetVolSet =
       Array.isArray(body?.targetVolontariIds) && body.targetVolontariIds.length > 0
         ? new Set<string>(body.targetVolontariIds.map((x: any) => String(x || '').trim()).filter(Boolean))
@@ -88,6 +92,8 @@ export default async function handler(
       const auth = typeof entry?.auth === 'string' ? entry.auth.trim() : '';
       if (!endpoint.startsWith('https://') || !p256dh || !auth) continue;
       if (excludeEndpoint && endpoint === excludeEndpoint) continue;
+      const entryVolId = typeof entry?.volontarioId === 'string' ? entry.volontarioId.trim() : '';
+      if (excludeVolSet && entryVolId && excludeVolSet.has(entryVolId)) continue;
       mergedByEndpoint.set(endpoint, { endpoint, p256dh, auth });
     }
 
@@ -96,6 +102,7 @@ export default async function handler(
       for (const s of serverSubs) {
         if (!s.endpoint.startsWith('https://') || !s.p256dh || !s.auth) continue;
         if (excludeEndpoint && s.endpoint === excludeEndpoint) continue;
+        if (excludeVolSet && s.volontarioId && excludeVolSet.has(s.volontarioId)) continue;
         if (!targetAll) {
           const isRoleAdmin = s.role === 'admin' || s.role === 'centrale';
           const matchesAdmin = includeAdminRoles && isRoleAdmin;
@@ -125,6 +132,7 @@ export default async function handler(
     notifPayload.tipo === 'sondaggio' ||
     notifPayload.tipo === 'convocazione' ||
     notifPayload.tipo === 'modifica_movimento_magazzino';
+  const isMissionAutonomousNotif = notifPayload.tipo === 'mission_autonomous';
   const isMissionNotif =
     notifPayload.tipo === 'mission_dispatch' ||
     notifPayload.tipo === 'mission_ring';
@@ -184,7 +192,7 @@ export default async function handler(
           serializedPayload,
           {
             urgency: 'high',
-            TTL: isBachecaNotif || isAssembleaSondaggioNotif || isTurnoNotif ? 86400 : isMissionNotif ? 600 : notifPayload.isEmergency ? 120 : 60,
+            TTL: isBachecaNotif || isAssembleaSondaggioNotif || isTurnoNotif ? 86400 : isMissionNotif || isMissionAutonomousNotif ? 600 : notifPayload.isEmergency ? 120 : 60,
             headers: { Urgency: 'high' },
           }
         );
