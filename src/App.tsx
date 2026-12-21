@@ -3559,12 +3559,20 @@ export default function App() {
   };
 
   const isMissioneGiaChiusaONelPassato = (m: any, codiciServiziChiusi?: string[]): boolean => {
+    if (m && typeof m === 'object' && (m.archiviata || m.annullata || m.completata)) return true;
     const cod = typeof m === 'string' ? m : m?.codice;
     if (!cod || typeof cod !== 'string') return false;
     const clean = cod.trim();
     if (!clean) return false;
     if (Array.isArray(codiciServiziChiusi) && codiciServiziChiusi.includes(clean)) return true;
-    return realtime.isServiceClosedCode(clean);
+    if (realtime.isServiceClosedCode(clean)) return true;
+    if (
+      Array.isArray(archivioPDFRef.current) &&
+      archivioPDFRef.current.some((x: any) => x && x.codice === clean && isServizioArchiviatoDefinitivo(x))
+    ) {
+      return true;
+    }
+    return false;
   };
 
   // Protegge un Servizio Autonomo avviato dal volontario da cancellazioni accidentali al rientro dallo standby
@@ -4157,10 +4165,15 @@ export default function App() {
 
   const isAutonomoMissioneBase = Boolean(missioneBase?.autonomoVolontario);
 
-  const isMissioneRiservataVolontari = Boolean(
-    isAutonomoMissioneBase ||
+  const hasExplicitDestinatariMissioneBase = Boolean(
     (missioneBase?.destinatariVolontariIds && missioneBase.destinatariVolontariIds.length > 0) ||
     (missioneBase?.destinatariVolontariNomi && missioneBase.destinatariVolontariNomi.length > 0) ||
+    Boolean(missioneBase?.volontarioAssegnatoEsclusivoId)
+  );
+
+  const isMissioneRiservataVolontari = Boolean(
+    isAutonomoMissioneBase ||
+    hasExplicitDestinatariMissioneBase ||
     Boolean(missioneBase?.creatoDaVolontarioId) ||
     Boolean(missioneBase?.creatoDaVolontarioNome)
   );
@@ -4207,7 +4220,13 @@ export default function App() {
       return true;
     }
 
-    // 3. Stesso equipaggio / stesso mezzo del servizio
+    // Se la Centrale ha indicato destinatari specifici espliciti (es. un solo volontario),
+    // non mostrare la scheda ad altri volontari solo perché hanno lo stesso mezzo o turno.
+    if (hasExplicitDestinatariMissioneBase && !isAutonomoMissioneBase) {
+      return false;
+    }
+
+    // 3. Stesso equipaggio / stesso mezzo del servizio (solo per servizi senza destinatari espliciti o autonomi)
     if (mezzoMissioneNorm && mezzoTurnoVolNorm && mezzoMissioneNorm === mezzoTurnoVolNorm) {
       return true;
     }
@@ -14710,8 +14729,13 @@ export default function App() {
             .filter(Boolean)
         : undefined;
 
-      // Telefoni di Servizio destinatari della copia in sola lettura (manuali + auto abbinati al mezzo)
-      const telefoniAutoPerMezzo = risolviTelefoniServizioPerMezzo(telefoniServizio, mezzoEffettivo);
+      // Telefoni di Servizio destinatari della copia in sola lettura:
+      // se la Centrale ha selezionato destinatari volontari specifici e non ha toccato manualmente i telefoni di servizio,
+      // non includere automaticamente anche i telefoni condivisi del mezzo.
+      const hasVolontariSpecifici = Boolean(destinatariIds && destinatariIds.length > 0);
+      const telefoniAutoPerMezzo = hasVolontariSpecifici
+        ? []
+        : risolviTelefoniServizioPerMezzo(telefoniServizio, mezzoEffettivo);
       const telefoniIdsMerged = Array.from(
         new Set(
           formTelefoniServizioModificatiManualmente
@@ -16716,7 +16740,23 @@ KM TOTALI: ${kmTot} KM`;
           );
           if (!isStale && !wasAlreadySilenced && !sameSourceSilenced && !missionAlreadySilenced) {
             if (ruoloRef.current === 'volontario') {
-              faiSuonareTelefono(s.ringing.source, s.ringing.soundType, false);
+              const mSync = s.activeMission;
+              const destIdsSync = Array.isArray(mSync?.destinatariVolontariIds) ? mSync.destinatariVolontariIds : [];
+              const destNomiSync = Array.isArray(mSync?.destinatariVolontariNomi)
+                ? mSync.destinatariVolontariNomi.map((n: any) => String(n || '').trim().toLowerCase()).filter(Boolean)
+                : [];
+              const exclIdSync = String(mSync?.volontarioAssegnatoEsclusivoId || '').trim();
+              const hasExplicitSyncDest = Boolean(mSync?.codice && (!codRinging || mSync.codice === codRinging)) && (destIdsSync.length > 0 || destNomiSync.length > 0 || Boolean(exclIdSync));
+              const myIdSync = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current.volontarioId : undefined;
+              const myNomeSync = (sessioneTurnoRef.current.volontarioNome || '').trim().toLowerCase();
+              const isTargetSync = !hasExplicitSyncDest || (
+                Boolean(myIdSync && exclIdSync && exclIdSync === myIdSync) ||
+                Boolean(myIdSync && destIdsSync.includes(myIdSync)) ||
+                Boolean(myNomeSync && destNomiSync.includes(myNomeSync))
+              );
+              if (isTargetSync) {
+                faiSuonareTelefono(s.ringing.source, s.ringing.soundType, false);
+              }
             }
           }
         }
@@ -17039,8 +17079,22 @@ KM TOTALI: ${kmTot} KM`;
                 const isRingingStale = rTs > 0 && (Date.now() - rTs > 25000);
                 const wasAlreadySilenced = rTs > 0 && rTs <= lastSilencedRingingTimestampRef.current;
                 const isAutonomoServer = Boolean(s.activeMission.autonomoVolontario);
+                const destIdsPoll = Array.isArray(s.activeMission.destinatariVolontariIds) ? s.activeMission.destinatariVolontariIds : [];
+                const destNomiPoll = Array.isArray(s.activeMission.destinatariVolontariNomi)
+                  ? s.activeMission.destinatariVolontariNomi.map((n: any) => String(n || '').trim().toLowerCase()).filter(Boolean)
+                  : [];
+                const exclIdPoll = String(s.activeMission.volontarioAssegnatoEsclusivoId || '').trim();
+                const hasExplicitPollDest = destIdsPoll.length > 0 || destNomiPoll.length > 0 || Boolean(exclIdPoll);
+                const myIdPoll = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current.volontarioId : undefined;
+                const myNomePoll = (sessioneTurnoRef.current.volontarioNome || '').trim().toLowerCase();
+                const isTargetPoll = !hasExplicitPollDest || (
+                  Boolean(myIdPoll && exclIdPoll && exclIdPoll === myIdPoll) ||
+                  Boolean(myIdPoll && destIdsPoll.includes(myIdPoll)) ||
+                  Boolean(myNomePoll && destNomiPoll.includes(myNomePoll))
+                );
                 if (
                   !isAutonomoServer &&
+                  isTargetPoll &&
                   ruoloRef.current === 'volontario' &&
                   isRingingActive &&
                   !isRingingStale &&
@@ -17215,7 +17269,23 @@ KM TOTALI: ${kmTot} KM`;
             const perVolontario = srcUpper.includes('CENTRALE') || srcUpper.includes('DISPATCH') || srcUpper.includes('DESTINAZIONE') || srcUpper.includes('ANNULLAMENTO');
 
             if (ruoloRef.current === 'volontario' && perVolontario) {
-              faiSuonareTelefono(s.ringing.source, s.ringing.soundType, false);
+              const mPoll = s.activeMission;
+              const destIdsPR = Array.isArray(mPoll?.destinatariVolontariIds) ? mPoll.destinatariVolontariIds : [];
+              const destNomiPR = Array.isArray(mPoll?.destinatariVolontariNomi)
+                ? mPoll.destinatariVolontariNomi.map((n: any) => String(n || '').trim().toLowerCase()).filter(Boolean)
+                : [];
+              const exclIdPR = String(mPoll?.volontarioAssegnatoEsclusivoId || '').trim();
+              const hasExplicitPR = Boolean(mPoll?.codice && (!codRinging || mPoll.codice === codRinging)) && (destIdsPR.length > 0 || destNomiPR.length > 0 || Boolean(exclIdPR));
+              const myIdPR = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current.volontarioId : undefined;
+              const myNomePR = (sessioneTurnoRef.current.volontarioNome || '').trim().toLowerCase();
+              const isTargetPR = !hasExplicitPR || (
+                Boolean(myIdPR && exclIdPR && exclIdPR === myIdPR) ||
+                Boolean(myIdPR && destIdsPR.includes(myIdPR)) ||
+                Boolean(myNomePR && destNomiPR.includes(myNomePR))
+              );
+              if (isTargetPR) {
+                faiSuonareTelefono(s.ringing.source, s.ringing.soundType, false);
+              }
             } else if ((ruoloRef.current === 'admin' || layoutViewRef.current === 'both') && perCentrale) {
               faiSuonareTelefono(s.ringing.source, s.ringing.soundType, false);
             }
@@ -17381,21 +17451,25 @@ KM TOTALI: ${kmTot} KM`;
             ? String(payload.mission.kmInizio)
             : (prevKmFine !== null ? String(prevKmFine) : '');
 
-        // Associa il mezzo SOLO se questo terminale appartiene all'equipaggio/destinatario del servizio (mai su un servizio autonomo altrui!)
+        // Associa il mezzo SOLO se questo terminale appartiene all'equipaggio/destinatario del servizio
         if (mezzoMissione && sessioneTurnoRef.current.attivo && sessioneTurnoRef.current.volontarioId) {
           const destIds: string[] = Array.isArray(payload.mission.destinatariVolontariIds) ? payload.mission.destinatariVolontariIds : [];
+          const destNomi: string[] = Array.isArray(payload.mission.destinatariVolontariNomi)
+            ? payload.mission.destinatariVolontariNomi.map((n: any) => String(n || '').trim().toLowerCase()).filter(Boolean)
+            : [];
+          const exclId = String(payload.mission.volontarioAssegnatoEsclusivoId || '').trim();
+          const hasExplicitDest = destIds.length > 0 || destNomi.length > 0 || Boolean(exclId);
           const myId = sessioneTurnoRef.current.volontarioId;
+          const myNome = (sessioneTurnoRef.current.volontarioNome || '').trim().toLowerCase();
+          const matchesExplicit =
+            Boolean(exclId && exclId === myId) ||
+            destIds.includes(myId) ||
+            Boolean(myNome && destNomi.includes(myNome));
           const matchesTarget = isAutonomoIncoming
-            ? Boolean(
-                payload.mission.creatoDaVolontarioId === myId ||
-                destIds.includes(myId) ||
-                payload.mission.volontarioAssegnatoEsclusivoId === myId
-              )
-            : Boolean(
-                payload.mission.volontarioAssegnatoEsclusivoId === myId ||
-                destIds.length === 0 ||
-                destIds.includes(myId)
-              );
+            ? Boolean(payload.mission.creatoDaVolontarioId === myId || matchesExplicit)
+            : hasExplicitDest
+            ? matchesExplicit
+            : true;
           if (matchesTarget && sessioneTurnoRef.current.mezzoScelto !== mezzoMissione) {
             aggiornaSessioneTurno({ ...sessioneTurnoRef.current, mezzoScelto: mezzoMissione });
           }
@@ -17462,22 +17536,35 @@ KM TOTALI: ${kmTot} KM`;
           return;
         }
 
-        // Per un Servizio Autonomo, non inviare notifiche/suonerie ai volontari estranei all'equipaggio/mezzo!
+        // Filtra notifiche/suonerie per destinatari espliciti (sia per Servizi Autonomi sia per schede inviate dalla Centrale a volontari specifici!)
         const myIdForAlert = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current.volontarioId : undefined;
         const myNomeForAlert = (sessioneTurnoRef.current.volontarioNome || '').trim().toLowerCase();
         const destIdsForAlert: string[] = Array.isArray(payload.mission.destinatariVolontariIds) ? payload.mission.destinatariVolontariIds : [];
+        const destNomiForAlert: string[] = Array.isArray(payload.mission.destinatariVolontariNomi)
+          ? payload.mission.destinatariVolontariNomi.map((n: any) => String(n || '').trim().toLowerCase()).filter(Boolean)
+          : [];
+        const exclIdForAlert = String(payload.mission.volontarioAssegnatoEsclusivoId || '').trim();
+        const hasExplicitDestForAlert = destIdsForAlert.length > 0 || destNomiForAlert.length > 0 || Boolean(exclIdForAlert);
+        const matchesExplicitAlert =
+          Boolean(myIdForAlert && exclIdForAlert && exclIdForAlert === myIdForAlert) ||
+          Boolean(myIdForAlert && destIdsForAlert.includes(myIdForAlert)) ||
+          Boolean(myNomeForAlert && destNomiForAlert.includes(myNomeForAlert));
         const normMezzoAlert = (raw?: string) => String(raw || '').split(/\s*[-–(]/)[0].trim().toLowerCase();
         const sameMezzoAlert = Boolean(
           payload.mission.mezzoAssegnato &&
           sessioneTurnoRef.current.mezzoScelto &&
           normMezzoAlert(payload.mission.mezzoAssegnato) === normMezzoAlert(sessioneTurnoRef.current.mezzoScelto)
         );
-        const isVolRecipientAlert =
-          !isAutonomoIncoming ||
-          Boolean(myIdForAlert && payload.mission.creatoDaVolontarioId === myIdForAlert) ||
-          Boolean(myNomeForAlert && payload.mission.creatoDaVolontarioNome?.trim().toLowerCase() === myNomeForAlert) ||
-          Boolean(myIdForAlert && destIdsForAlert.includes(myIdForAlert)) ||
-          sameMezzoAlert;
+        const isVolRecipientAlert = isAutonomoIncoming
+          ? Boolean(
+              Boolean(myIdForAlert && payload.mission.creatoDaVolontarioId === myIdForAlert) ||
+              Boolean(myNomeForAlert && payload.mission.creatoDaVolontarioNome?.trim().toLowerCase() === myNomeForAlert) ||
+              matchesExplicitAlert ||
+              sameMezzoAlert
+            )
+          : hasExplicitDestForAlert
+          ? matchesExplicitAlert
+          : true;
 
         const isCentraleOrAdminAlert = isRealCentraleNow;
         if (!isVolRecipientAlert && !isCentraleOrAdminAlert) {
@@ -17490,6 +17577,23 @@ KM TOTALI: ${kmTot} KM`;
           (rTs > 0 && Date.now() - rTs > 25000) ||
           (rTs > 0 && rTs <= lastSilencedRingingTimestampRef.current)
         );
+        const oggiIsoAlert = formatISODateItaly();
+        const rawDataMissioneIso = String(
+          payload.mission.dataInizioServizioSpecifico ||
+          payload.mission.dataArrivoRichiestaServizio ||
+          ''
+        ).trim();
+        const isMissioneDiGiornoPrecedente = Boolean(
+          /^\d{4}-\d{2}-\d{2}$/.test(rawDataMissioneIso) &&
+          rawDataMissioneIso < oggiIsoAlert
+        );
+        const isAlertStale = Boolean(
+          ringIsStaleOrSilenced ||
+          (isMissioneDiGiornoPrecedente && (rTs === 0 || Date.now() - rTs > 25000))
+        );
+        if (isMissioneDiGiornoPrecedente && isAlertStale) {
+          return;
+        }
 
         riceviERegistraNotifica({
           categoria: 'servizio',
@@ -17501,8 +17605,8 @@ KM TOTALI: ${kmTot} KM`;
           ignoraSuono: true
         });
 
-        // Notifica nativa a schermo bloccato con vibrazione d'emergenza
-        if (!isAutonomoIncoming || isCentraleOrAdminAlert) {
+        // Notifica nativa a schermo bloccato con vibrazione d'emergenza (solo per invii reali/freschi, mai per missioni o squilli vecchi!)
+        if (!isAlertStale && (!isAutonomoIncoming || isCentraleOrAdminAlert)) {
           mostraNotificaNativa(`🚨 ALLERTA ${payload.mission.urgenza || 'VERDE'}: Missione ${codMissione}`, {
             body: `📍 ${payload.mission.indirizzo || 'Massa Carrara'} - Mezzo: ${payload.mission.mezzoAssegnato || 'Mezzo'}\nTocca per aprire subito la scheda d'intervento!`,
             tag: `mission-${codMissione || Date.now()}`,
@@ -17512,13 +17616,13 @@ KM TOTALI: ${kmTot} KM`;
         }
 
         // FA SUONARE IL TELEFONO IMMEDIATAMENTE A BORDO MEZZO SOLO PER IL VOLONTARIO DESTINATARIO (mai per servizio autonomo altrui)!
-        if (!ringIsStaleOrSilenced && !isAutonomoIncoming && (ruoloRef.current === 'volontario' || layoutViewRef.current === 'both')) {
+        if (!isAlertStale && !isAutonomoIncoming && (ruoloRef.current === 'volontario' || layoutViewRef.current === 'both')) {
           faiSuonareTelefono(
             payload.ringing?.source || `Centrale Operativa (${codMissione || 'Servizio'})`,
             payload.ringing?.soundType || (payload.mission.urgenza === 'ROSSO' ? 'sirena' : 'telefono'),
             false
           );
-        } else if (!ringIsStaleOrSilenced) {
+        } else if (!isAlertStale) {
           playRadioChime();
         }
       }),
@@ -17574,6 +17678,33 @@ KM TOTALI: ${kmTot} KM`;
         const codSorg = extractMissionCodeFromText(payload.ringing?.source);
         if (isStale || wasAlreadySilenced || (codSorg && isMissioneSilenziosaONotificaLetta(codSorg))) {
           return;
+        }
+        // Se lo squillo è legato a una missione con destinatari espliciti, non far squillare i volontari estranei
+        const isCentraleNowForRing = hasProfiloCentraleOperativa(utenteCentraleRef.current);
+        const currMission = missioneRef.current;
+        if (
+          !isCentraleNowForRing &&
+          codSorg &&
+          currMission &&
+          currMission.codice === codSorg
+        ) {
+          const destIdsRing = Array.isArray(currMission.destinatariVolontariIds) ? currMission.destinatariVolontariIds : [];
+          const destNomiRing = Array.isArray(currMission.destinatariVolontariNomi)
+            ? currMission.destinatariVolontariNomi.map((n: any) => String(n || '').trim().toLowerCase()).filter(Boolean)
+            : [];
+          const exclIdRing = String(currMission.volontarioAssegnatoEsclusivoId || '').trim();
+          const hasExplicitRingDest = destIdsRing.length > 0 || destNomiRing.length > 0 || Boolean(exclIdRing);
+          if (hasExplicitRingDest) {
+            const myIdRing = sessioneTurnoRef.current.attivo ? sessioneTurnoRef.current.volontarioId : undefined;
+            const myNomeRing = (sessioneTurnoRef.current.volontarioNome || '').trim().toLowerCase();
+            const isTargetRing =
+              Boolean(myIdRing && exclIdRing && exclIdRing === myIdRing) ||
+              Boolean(myIdRing && destIdsRing.includes(myIdRing)) ||
+              Boolean(myNomeRing && destNomiRing.includes(myNomeRing));
+            if (!isTargetRing) {
+              return;
+            }
+          }
         }
         mostraNotificaNativa(`🔔 SQUILLO TELEFONO DA ${payload.ringing.source}`, {
           body: `Chiamata / allarme acustico in arrivo da ${payload.ringing.source}!`,

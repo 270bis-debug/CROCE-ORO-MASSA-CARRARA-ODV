@@ -140,7 +140,7 @@
         "contatti"
       ],
       "sezioneAppartenenzaNome": "Sezione Territoriale Carrara (Fossone / Monteverde)",
-      "mezzoAttivo": "",
+      "mezzoAttivo": "T4613",
       "vestiario": {
         "felpa": {
           "isUltimaConsegna": false,
@@ -199,7 +199,7 @@
       "sezioneAppartenenzaId": "sede-carrara-fossone",
       "mansione": "Autista",
       "esenteQuotaAssociativa": false,
-      "loggatoUpdatedAt": 1797462450664,
+      "loggatoUpdatedAt": 1797840356092,
       "isPublicRosterOnly": false,
       "pinIsEmergency": false,
       "hasFirma": true,
@@ -208,7 +208,9 @@
       "bloccatoPerTentativi": false,
       "tentativiErrati": 0,
       "richiedeResetPassword": false,
-      "pinProvvisorio": false
+      "pinProvvisorio": false,
+      "ultimoLoginAt": 1797584432269,
+      "appVersion": "5.9.1"
     },
     {
       "id": "vol-1792318394496",
@@ -6997,6 +6999,9 @@
   "codiciEliminati": [
     "CO-VET-ROSSO-2026-001"
   ],
+  "codiciServiziChiusi": [
+    "CO-VET-ROSSO-2026-001"
+  ],
   "magazzinoParti": [
     {
       "codice": "RIC-267",
@@ -7278,10 +7283,12 @@
     },
     "vol-1790806001919": {
       "loggato": true,
-      "updatedAt": 1797462450664,
+      "updatedAt": 1797840356092,
+      "loginAt": 1797584432269,
+      "appVersion": "5.9.1",
       "volontarioNome": "Claudio Simonini",
-      "mezzoScelto": "",
-      "orarioInizio": "09:39:59"
+      "mezzoScelto": "T4613",
+      "orarioInizio": "15:58:27"
     },
     "vol-ricci": {
       "loggato": false,
@@ -7339,25 +7346,11 @@
     "toggledBy": "Sim Centrale",
     "toggledAt": 1795251686408,
     "activeSpeaker": null,
-    "codecMode": "adpcm-24k"
+    "codecMode": "opus-48k"
   },
   "radioGroups": [],
   "radioEmergency": {
     "active": false
   },
-  "publicAppUrl": "https://croce-oro-massa-carrarra.vercel.app",
-  "posizioniVolontariLive": {
-    "vol-1790806001919": {
-      "volontarioId": "vol-1790806001919",
-      "volontarioNome": "Claudio Simonini",
-      "lat": 44.06379441055588,
-      "lng": 10.049515129509166,
-      "accuracy": 202,
-      "speed": 0,
-      "orario": "00:07:30",
-      "mezzo": "",
-      "inServizio": false,
-      "timestampMs": 1797462453928
-    }
-  }
+  "publicAppUrl": "https://croce-oro-massa-carrarra.vercel.app"
 }
