@@ -444,6 +444,12 @@ function mergeShardPayloadNonDestructive(
           .map((c) => String(c || '').trim())
           .filter(Boolean)
       );
+      if (Array.isArray(next.serviziArchivio)) {
+        for (const s of next.serviziArchivio) {
+          const c = String(s?.codice || '').trim();
+          if (c) codiciElim.delete(c);
+        }
+      }
       merged.codiciEliminati = Array.from(codiciElim);
       if (Array.isArray(prev.serviziArchivio) && prev.serviziArchivio.length > 0) {
         if (!Array.isArray(next.serviziArchivio) || (next.serviziArchivio.length === 0 && codiciElim.size === 0)) {

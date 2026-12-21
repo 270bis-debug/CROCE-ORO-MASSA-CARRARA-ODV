@@ -1255,6 +1255,7 @@ class RealtimeService {
         const srv = readServiziArchivioFromLocalStorage();
         if (srv.length > 0) this.cloudState.serviziArchivio = srv;
         setIfArray('codiciEliminati', 'CROCE_ORO_CODICI_ELIMINATI');
+        setIfArray('serviziCestino', 'CROCE_ORO_SERVIZI_CESTINO');
         setIfArray('corsiFormazione', 'CROCE_ORO_CORSI');
         setIfArray('noteDiDebito', 'CROCE_ORO_NOTE_DEBITO');
         setIfArray('ricevuteContabilita', 'CROCE_ORO_RICEVUTE_CONTABILITA');
@@ -5514,6 +5515,9 @@ class RealtimeService {
                   ...payload,
                   serviziArchivio: mergedServizi,
                   codiciEliminati: mergedCodiciElim,
+                  serviziCestino: Array.isArray(payload.serviziCestino)
+                    ? payload.serviziCestino
+                    : (Array.isArray(this.cloudState.serviziCestino) ? this.cloudState.serviziCestino : []),
                   corsiFormazione: pickNonEmptyArray('corsiFormazione'),
                   noteDiDebito: pickNonEmptyArray('noteDiDebito'),
                   ricevuteContabilita: pickNonEmptyArray('ricevuteContabilita'),
@@ -6835,6 +6839,14 @@ class RealtimeService {
           serviziArchivio: puliti,
           codiciEliminati: codiciElim,
         });
+      }
+      if (Array.isArray(payload.serviziCestino)) {
+        const cestinoPulito = payload.serviziCestino
+          .filter((x: any) => x && (x.codice || x.id))
+          .slice(0, 100);
+        this.cloudState.serviziCestino = cestinoPulito;
+        this.saveServiziCestinoLocal(cestinoPulito);
+        this.emit('SERVIZI_CESTINO_UPDATED', { serviziCestino: cestinoPulito });
       }
       if (Array.isArray(payload.corsiFormazione)) {
         const corsiPuliti = stripLegacyCorsi(payload.corsiFormazione);
@@ -8196,6 +8208,115 @@ class RealtimeService {
 
   public getCodiciEliminatiCached(): string[] {
     return Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
+  }
+
+  public getServiziCestinoCached(): any[] {
+    if (Array.isArray(this.cloudState.serviziCestino)) {
+      return this.cloudState.serviziCestino;
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('CROCE_ORO_SERVIZI_CESTINO');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            this.cloudState.serviziCestino = parsed;
+            return parsed;
+          }
+        }
+      } catch {}
+    }
+    return [];
+  }
+
+  private saveServiziCestinoLocal(list: any[]): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem('CROCE_ORO_SERVIZI_CESTINO', JSON.stringify(list.slice(0, 100)));
+    } catch {}
+  }
+
+  private sanitizeItemForCestino(item: any, eliminatoDa?: string): any {
+    const clone: any = { ...item };
+    if (typeof clone.pdfBase64 === 'string' && clone.pdfBase64.length > 200_000) {
+      delete clone.pdfBase64;
+    }
+    const nowMs = Date.now();
+    return {
+      ...clone,
+      eliminatoAtMs: Number(clone.eliminatoAtMs || nowMs),
+      eliminatoIl: clone.eliminatoIl || new Date(nowMs).toLocaleString('it-IT', { timeZone: 'Europe/Rome' }),
+      eliminatoDa: eliminatoDa || clone.eliminatoDa || 'Amministratore',
+    };
+  }
+
+  public restoreServiceFromCestino(itemOrCodice: any): boolean {
+    const targetCod = typeof itemOrCodice === 'string'
+      ? itemOrCodice.trim()
+      : String(itemOrCodice?.codice || '').trim();
+    const targetId = typeof itemOrCodice === 'object' && itemOrCodice?.id ? String(itemOrCodice.id).trim() : '';
+    const currentCestino = this.getServiziCestinoCached();
+    const matched = currentCestino.find((x: any) =>
+      (targetCod && x?.codice === targetCod) || (targetId && x?.id === targetId)
+    ) || (typeof itemOrCodice === 'object' ? itemOrCodice : null);
+    if (!matched || (!matched.codice && !matched.id)) return false;
+
+    const cleanCode = String(matched.codice || '').trim();
+    const { eliminatoAtMs: _eMs, eliminatoIl: _eIl, eliminatoDa: _eDa, ...cleanItem } = matched;
+
+    const nextCestino = currentCestino.filter((x: any) =>
+      !((cleanCode && x?.codice === cleanCode) || (cleanItem.id && x?.id === cleanItem.id))
+    );
+    const currentArch = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
+    const nextArch = [
+      cleanItem,
+      ...currentArch.filter((s: any) => !((cleanCode && s?.codice === cleanCode) || (cleanItem.id && s?.id === cleanItem.id))),
+    ];
+    const nextElim = (Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [])
+      .filter((c: any) => String(c || '').trim() !== cleanCode);
+
+    // Mantieni il codice in codiciServiziChiusi così un servizio ripristinato non ri-notifica mai come missione attiva
+    const nextClosed = cleanCode
+      ? this.addCodiciServiziChiusi([cleanCode])
+      : this.getCodiciServiziChiusiCached();
+
+    this.cloudState.serviziCestino = nextCestino;
+    this.cloudState.serviziArchivio = nextArch;
+    this.cloudState.codiciEliminati = nextElim;
+    this.saveServiziCestinoLocal(nextCestino);
+    saveServiziArchivioToLocalStorage(nextArch);
+
+    this.scheduleShardWrite('servizi', {
+      serviziArchivio: nextArch,
+      codiciEliminati: nextElim,
+      serviziCestino: nextCestino,
+    });
+    this.scheduleShardWrite('mission', { codiciServiziChiusi: nextClosed });
+    if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+      void this.flushShardToPinSync('servizi', false, true);
+      void this.flushShardToPinSync('mission', false, true);
+    }
+
+    this.emit('SERVIZI_ARCHIVIO_UPDATED', {
+      serviziArchivio: nextArch,
+      codiciEliminati: nextElim,
+    });
+    this.emit('SERVIZI_CESTINO_UPDATED', { serviziCestino: nextCestino });
+    return true;
+  }
+
+  public deleteServicesFromCestinoPermanently(idsOrCodici: string[]): void {
+    const rmSet = new Set((idsOrCodici || []).map((x) => String(x || '').trim()).filter(Boolean));
+    if (rmSet.size === 0) return;
+    const currentCestino = this.getServiziCestinoCached();
+    const nextCestino = currentCestino.filter((x: any) => !rmSet.has(String(x?.codice || '').trim()) && !rmSet.has(String(x?.id || '').trim()));
+    this.cloudState.serviziCestino = nextCestino;
+    this.saveServiziCestinoLocal(nextCestino);
+    this.scheduleShardWrite('servizi', { serviziCestino: nextCestino });
+    if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+      void this.flushShardToPinSync('servizi', false, true);
+    }
+    this.emit('SERVIZI_CESTINO_UPDATED', { serviziCestino: nextCestino });
   }
 
   private readCodiciServiziChiusiLocal(): string[] {
@@ -10441,6 +10562,24 @@ class RealtimeService {
           this.clearPendingAutonomousMission(data.codice);
         }
         const current = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
+        const removedItems = Array.isArray(data?.deletedItems) && data.deletedItems.length > 0
+          ? data.deletedItems
+          : current.filter((s: any) => s.id === data?.id || s.codice === data?.codice);
+        const currentCestino = this.getServiziCestinoCached();
+        const nextCestinoMap = new Map<string, any>();
+        for (const it of removedItems) {
+          const san = this.sanitizeItemForCestino(it, data?.eliminatoDa);
+          const key = String(san.codice || san.id || '');
+          if (key) nextCestinoMap.set(key, san);
+        }
+        for (const ex of currentCestino) {
+          const key = String(ex?.codice || ex?.id || '');
+          if (key && !nextCestinoMap.has(key)) nextCestinoMap.set(key, ex);
+        }
+        const nextCestino = Array.from(nextCestinoMap.values()).slice(0, 100);
+        this.cloudState.serviziCestino = nextCestino;
+        this.saveServiziCestinoLocal(nextCestino);
+
         const codiciElim = new Set(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []);
         if (data?.codice) codiciElim.add(data.codice);
         const nextClosed = data?.codice ? this.addCodiciServiziChiusi([data.codice]) : this.getCodiciServiziChiusiCached();
@@ -10448,10 +10587,13 @@ class RealtimeService {
         const clearActive =
           this.cloudState.activeMission &&
           (this.cloudState.activeMission.codice === data?.codice || this.cloudState.activeMission.id === data?.id);
+        this.cloudState.serviziArchivio = updated;
+        this.cloudState.codiciEliminati = Array.from(codiciElim);
         saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', {
           serviziArchivio: updated,
           codiciEliminati: Array.from(codiciElim),
+          serviziCestino: nextCestino,
         });
         this.scheduleShardWrite('mission', {
           ...(clearActive ? { activeMission: null, letturaConfermata: false, operativeTimes: {} } : {}),
@@ -10460,6 +10602,7 @@ class RealtimeService {
         if (clearActive) {
           this.clearPendingAutonomousMission(data?.codice);
         }
+        this.emit('SERVIZI_CESTINO_UPDATED', { serviziCestino: nextCestino });
         this.writeRadioLiveStateToCloud('general');
         break;
       }
@@ -10467,6 +10610,24 @@ class RealtimeService {
         const current = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
         const idSet = new Set(Array.isArray(data?.ids) ? data.ids : []);
         const codSet = new Set(Array.isArray(data?.codici) ? data.codici : []);
+        const removedItems = Array.isArray(data?.deletedItems) && data.deletedItems.length > 0
+          ? data.deletedItems
+          : current.filter((s: any) => idSet.has(s.id) || codSet.has(s.codice));
+        const currentCestino = this.getServiziCestinoCached();
+        const nextCestinoMap = new Map<string, any>();
+        for (const it of removedItems) {
+          const san = this.sanitizeItemForCestino(it, data?.eliminatoDa);
+          const key = String(san.codice || san.id || '');
+          if (key) nextCestinoMap.set(key, san);
+        }
+        for (const ex of currentCestino) {
+          const key = String(ex?.codice || ex?.id || '');
+          if (key && !nextCestinoMap.has(key)) nextCestinoMap.set(key, ex);
+        }
+        const nextCestino = Array.from(nextCestinoMap.values()).slice(0, 100);
+        this.cloudState.serviziCestino = nextCestino;
+        this.saveServiziCestinoLocal(nextCestino);
+
         const codiciElim = new Set(Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : []);
         codSet.forEach((c: any) => codiciElim.add(c));
         const nextClosed = this.addCodiciServiziChiusi(Array.from(codSet).map((c) => String(c || '')));
@@ -10474,15 +10635,19 @@ class RealtimeService {
         const clearActive =
           this.cloudState.activeMission &&
           (idSet.has(this.cloudState.activeMission.id) || codSet.has(this.cloudState.activeMission.codice));
+        this.cloudState.serviziArchivio = updated;
+        this.cloudState.codiciEliminati = Array.from(codiciElim);
         saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', {
           serviziArchivio: updated,
           codiciEliminati: Array.from(codiciElim),
+          serviziCestino: nextCestino,
         });
         this.scheduleShardWrite('mission', {
           ...(clearActive ? { activeMission: null, letturaConfermata: false, operativeTimes: {} } : {}),
           codiciServiziChiusi: nextClosed,
         });
+        this.emit('SERVIZI_CESTINO_UPDATED', { serviziCestino: nextCestino });
         this.writeRadioLiveStateToCloud('general');
         break;
       }
@@ -12851,8 +13016,9 @@ class RealtimeService {
     deletedCodes: string[];
     renamedOldCode?: string;
     renamedNewCode?: string;
+    keepNewCodeClosed?: boolean;
   }) {
-    const { nextArchivio, deletedCodes, renamedOldCode, renamedNewCode } = params;
+    const { nextArchivio, deletedCodes, renamedOldCode, renamedNewCode, keepNewCodeClosed } = params;
     const prevElim = Array.isArray(this.cloudState.codiciEliminati) ? this.cloudState.codiciEliminati : [];
     const nextElimSet = new Set<string>(
       [...prevElim, ...deletedCodes]
@@ -12873,9 +13039,16 @@ class RealtimeService {
     });
 
     const delSet = new Set(deletedCodes.map((c) => String(c || '').trim()).filter(Boolean));
-    const closedList = this.getCodiciServiziChiusiCached().filter((c) => c !== renamedNewCode);
-    const nextClosedSet = new Set<string>([...closedList, ...deletedCodes.filter((c) => c !== renamedNewCode)]);
-    if (renamedNewCode && renamedOldCode && this.getCodiciServiziChiusiCached().includes(renamedOldCode)) {
+    const closedList = this.getCodiciServiziChiusiCached().filter(
+      (c) => keepNewCodeClosed || c !== renamedNewCode
+    );
+    const nextClosedSet = new Set<string>([
+      ...closedList,
+      ...deletedCodes.filter((c) => keepNewCodeClosed || c !== renamedNewCode),
+    ]);
+    if (renamedNewCode && keepNewCodeClosed) {
+      nextClosedSet.add(String(renamedNewCode).trim());
+    } else if (renamedNewCode && renamedOldCode && this.getCodiciServiziChiusiCached().includes(renamedOldCode)) {
       nextClosedSet.add(renamedNewCode);
     }
     const nextClosed = Array.from(nextClosedSet).slice(-180);

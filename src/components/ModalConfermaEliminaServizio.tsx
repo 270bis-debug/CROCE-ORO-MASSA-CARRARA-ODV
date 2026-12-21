@@ -70,13 +70,13 @@ export const ModalConfermaEliminaServizio: React.FC<ModalConfermaEliminaServizio
         </div>
 
         {/* Avviso generale */}
-        <div className="bg-red-950/40 border border-red-500/50 p-3 rounded-xl text-xs text-red-200 flex items-start gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+        <div className="bg-amber-950/40 border border-amber-500/50 p-3 rounded-xl text-xs text-amber-100 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div>
-            <strong className="text-red-300 font-bold block mb-0.5">
-              ATTENZIONE: Operazione permanente
+            <strong className="text-amber-300 font-bold block mb-0.5">
+              Spostamento nel Cestino (ripristinabile)
             </strong>
-            Stai per rimuovere dal database storico {servizi.length === 1 ? 'il seguente servizio' : `i seguenti ${servizi.length} servizi`}.
+            Stai per spostare {servizi.length === 1 ? 'il seguente servizio' : `i seguenti ${servizi.length} servizi`} nel <strong>Cestino dei Fogli di Viaggio</strong>. Potrai ripristinarl{servizi.length === 1 ? 'o' : 'i'} in qualsiasi momento dalla stessa sottosezione.
           </div>
         </div>
 

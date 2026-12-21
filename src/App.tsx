@@ -5269,6 +5269,10 @@ export default function App() {
   const directArchiveLockRef = useRef<boolean>(false);
   const lastDirectArchiveRef = useRef<{ sig: string; at: number } | null>(null);
   const cleanup007012RanRef = useRef<boolean>(false);
+  const restoreBianco008RanRef = useRef<boolean>(false);
+  const [serviziCestino, setServiziCestino] = useState<any[]>(() => realtime.getServiziCestinoCached());
+  const [mostraCestinoArchivio, setMostraCestinoArchivio] = useState<boolean>(false);
+  const [confermaEliminaDefinitivaCestino, setConfermaEliminaDefinitivaCestino] = useState<string | null>(null);
   const [modalNuovoServizioAutonomoAperta, setModalNuovoServizioAutonomoAperta] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem(MODALE_SERVIZIO_AUTONOMO_APERTA_KEY);
@@ -10971,12 +10975,25 @@ export default function App() {
 
     try {
       const baseUrl = realtime.getApiBaseUrl();
+      const eliminatoDaNome = utenteCentrale?.nome
+        ? `${utenteCentrale.nome} ${utenteCentrale.cognome || ''}`.trim()
+        : 'Amministratore';
       if (serviziDaEliminare.length === 1) {
         const targetId = serviziDaEliminare[0].id || serviziDaEliminare[0].codice;
-        realtime.send('DELETE_SERVICE', { id: targetId, codice: serviziDaEliminare[0].codice });
+        realtime.send('DELETE_SERVICE', {
+          id: targetId,
+          codice: serviziDaEliminare[0].codice,
+          deletedItems: serviziDaEliminare,
+          eliminatoDa: eliminatoDaNome,
+        });
         await fetch(`${baseUrl}/api/servizi/${encodeURIComponent(targetId)}`, { method: 'DELETE' });
       } else {
-        realtime.send('DELETE_SERVICES_BATCH', { ids: idsToDelete, codici: codiciToDelete });
+        realtime.send('DELETE_SERVICES_BATCH', {
+          ids: idsToDelete,
+          codici: codiciToDelete,
+          deletedItems: serviziDaEliminare,
+          eliminatoDa: eliminatoDaNome,
+        });
         await fetch(`${baseUrl}/api/servizi/elimina-batch`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -10985,7 +11002,7 @@ export default function App() {
       }
 
       aggiungiNotifica(
-        `🗑️ DATABASE: ${serviziDaEliminare.length} servizio/i rimosso/i definitivamente dall'Amministratore. Prossimo codice riallineato a: CO-...-${getCurrentYearItaly()}-${String(prossimoProg).padStart(3, '0')}.`,
+        `🗑️ CESTINO ARCHIVIO: ${serviziDaEliminare.length} servizio/i spostato/i nel Cestino (ripristinabile). Prossimo codice riallineato a: CO-...-${getCurrentYearItaly()}-${String(prossimoProg).padStart(3, '0')}.`,
         'centrale'
       );
     } catch (err) {
@@ -19001,6 +19018,12 @@ KM TOTALI: ${kmTot} KM`;
         }
       }),
 
+      realtime.on('SERVIZI_CESTINO_UPDATED', (payload: any) => {
+        if (payload && Array.isArray(payload.serviziCestino)) {
+          setServiziCestino(payload.serviziCestino);
+        }
+      }),
+
       // 12. KM aggiornati da Centrale
       realtime.on('SERVICE_KM_UPDATED', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
@@ -20730,6 +20753,137 @@ KM TOTALI: ${kmTot} KM`;
       'centrale'
     );
   }, [archivioPDF, ruolo, isCentraleAdmin]);
+
+  // Ripristino automatico una-tantum (solo Admin Centrale): reinserisce il foglio di viaggio
+  // CO-PC-BIANCO-2026-008 (20/12/2026, Cristian Nicodemi, T4607) corretto, sostituisce eventuale CO-PC-BIAMCO-2026-008 e lo sblocca da codiciEliminati.
+  useEffect(() => {
+    if (restoreBianco008RanRef.current) return;
+    if (ruolo !== 'admin' || !isCentraleAdmin) return;
+    const TARGET_CODE = 'CO-PC-BIANCO-2026-008';
+    const OLD_TYPO_CODE = 'CO-PC-BIAMCO-2026-008';
+    const FLAG_KEY = 'CROCE_ORO_RESTORE_2026_12_20_BIANCO_008_DONE';
+    try {
+      if (localStorage.getItem(FLAG_KEY) === '1') {
+        restoreBianco008RanRef.current = true;
+        return;
+      }
+    } catch {}
+
+    // Se è già presente con il codice corretto, non bloccato e senza il vecchio refuso BIAMCO, segna completato
+    const alreadyPresent = archivioPDF.some((s) => s && s.codice === TARGET_CODE);
+    const oldTypoPresent = archivioPDF.some((s) => s && s.codice === OLD_TYPO_CODE);
+    const isBlocked = realtime.getCodiciEliminatiCached().includes(TARGET_CODE);
+    if (alreadyPresent && !isBlocked && !oldTypoPresent) {
+      restoreBianco008RanRef.current = true;
+      try { localStorage.setItem(FLAG_KEY, '1'); } catch {}
+      return;
+    }
+
+    // Attendi che l'archivio cloud e l'anagrafica volontari siano effettivamente caricati prima di procedere
+    if (!Array.isArray(archivioPDF) || archivioPDF.length === 0) return;
+    if (!Array.isArray(volontari) || volontari.length === 0) return;
+
+    restoreBianco008RanRef.current = true;
+    try {
+      localStorage.setItem(FLAG_KEY, '1');
+    } catch {}
+
+    const cristianVol = volontari.find((v) => {
+      const n = String(v?.nome || '').trim().toLowerCase();
+      const c = String(v?.cognome || '').trim().toLowerCase();
+      return n.includes('cristian') && c.includes('nicodemi');
+    });
+    const firmaCristian = cristianVol?.firmaBase64 || undefined;
+    const nomeCapo = cristianVol
+      ? `${cristianVol.nome || ''} ${cristianVol.cognome || ''}`.trim()
+      : 'Cristian Nicodemi';
+
+    const restoredItem: PdfArchiveItem = {
+      id: `DOC-${TARGET_CODE}`,
+      codice: TARGET_CODE,
+      anno: 2026,
+      mezzo: 'T4607',
+      data: '20/12/2026, 11:28',
+      dataArrivoRichiestaServizio: '2026-12-20',
+      oraArrivoRichiestaServizio: '08:30',
+      dataInizioServizioSpecifico: '2026-12-20',
+      oraInizioServizioSpecifico: '12:00',
+      kmInizio: 95300,
+      kmFine: 0,
+      kmTotali: 0,
+      inAttesaKm: true,
+      inAttesaInizio: false,
+      urgenza: 'BIANCO',
+      ambito: 'PROTEZIONE CIVILE',
+      allertaMeteo: 'Nessuna',
+      chiamante: 'Coordinamento Comunale',
+      telefono: '05854901',
+      indirizzoIntervento: '54100 Casette MS',
+      destinazione:
+        'Sezione Territoriale Carrara (Fossone / Monteverde), Strada Comunale di Monteverde, 49 Località Fossone, 54033 Carrara MS',
+      volontarioId: cristianVol?.id,
+      volontarioNome: nomeCapo,
+      volontarioTelefono: cristianVol?.telefono,
+      qualificaTurno: 'Capo Turno Soccorritore',
+      capoServizioId: cristianVol?.id,
+      capoServizioNome: `${nomeCapo} (Capo Turno Soccorritore)`,
+      firmaVolontario: firmaCristian,
+      convalidaCapoServizio: {
+        convalidato: true,
+        capoServizioId: cristianVol?.id,
+        capoServizioNome: `${nomeCapo} (Capo Turno Soccorritore)`,
+        convalidatoAlle: '20/12/2026, 12:44',
+        ...(firmaCristian ? { firmaCapoServizio: firmaCristian } : {}),
+      },
+      tempi: {
+        sulPosto: '12:44:29[GPS Cert.: 44.0743, 10.1655 acc. 5m]',
+      },
+      coordinateSulPosto: {
+        lat: 44.0743,
+        lng: 10.1655,
+        accuracy: 5,
+        time: '12:44:29',
+      },
+      testoCompleto: [
+        'CROCE ORO MASSA CARRARA — FOGLIO DI VIAGGIO DIGITALE',
+        `ID MISSIONE: ${TARGET_CODE}`,
+        'DATA: 20/12/2026, 11:28',
+        'Arrivo Richiesta: 20/12/2026 08:30 | Inizio Servizio Specifico: 20/12/2026 12:00',
+        'Mezzo: T4607 | Urgenza: Codice BIANCO | Ambito: PROTEZIONE CIVILE',
+        `Capo Turno: ${nomeCapo} (Capo Turno Soccorritore)`,
+        'Indirizzo Evento: 54100 Casette MS',
+        'Destinazione: Sezione Territoriale Carrara (Fossone / Monteverde), Strada Comunale di Monteverde, 49 Località Fossone, 54033 Carrara MS',
+        'Segnalante: Coordinamento Comunale (05854901)',
+        'Allerta meteo: Nessuna | Numero Segreteria Soup_RT: Non indicato',
+        'KM: Inizio 95300 - Fine 0',
+        'Arrivo Sul Posto: 12:44:29[GPS Cert.: 44.0743, 10.1655 acc. 5m]',
+        '[OK] FIRMA CAPO SERVIZIO CONVALIDATA',
+        '(Scheda ripristinata dal PDF ufficiale allegato dopo eliminazione accidentale)',
+      ].join('\n'),
+    };
+
+    const filteredArchivio = archivioPDF.filter((s) => s.codice !== TARGET_CODE && s.codice !== OLD_TYPO_CODE);
+    const nextArchivio = alreadyPresent && !oldTypoPresent
+      ? archivioPDF
+      : [restoredItem, ...filteredArchivio];
+
+    setArchivioPDF(nextArchivio);
+    const nextProg = calcolaProssimoNumeroMissione(nextArchivio, missioneRef.current, getCurrentYearItaly());
+    setContatoreMissioni(nextProg);
+    realtime.replaceServiziArchivioForCleanup({
+      nextArchivio,
+      deletedCodes: oldTypoPresent ? [OLD_TYPO_CODE] : [],
+      renamedOldCode: oldTypoPresent ? OLD_TYPO_CODE : undefined,
+      renamedNewCode: TARGET_CODE,
+      keepNewCodeClosed: true,
+    });
+    aggiungiNotifica(
+      oldTypoPresent
+        ? `♻️ RIPRISTINO ARCHIVIO: Scheda corretta ${OLD_TYPO_CODE} → ${TARGET_CODE} (20/12/2026, ${nomeCapo}, T4607).`
+        : `♻️ RIPRISTINO ARCHIVIO: Scheda ${TARGET_CODE} (20/12/2026, ${nomeCapo}, T4607) reinserita con successo e sbloccata dagli eliminati.`,
+      'centrale'
+    );
+  }, [archivioPDF, ruolo, isCentraleAdmin, volontari]);
 
   // Memoizzazioni leggere per evitare ordinamenti/filtri pesanti ad ogni singolo click su PC
   const listaAccountSimulabiliMemo = useMemo(() => {
@@ -29736,6 +29890,22 @@ KM TOTALI: ${kmTot} KM`;
                     <RefreshCw className={`w-3 h-3 ${syncArchivioInCorso ? 'animate-spin' : ''}`} />
                     <span>{syncArchivioInCorso ? 'Sincronizzo...' : 'Ricarica da Cloud'}</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMostraCestinoArchivio((prev) => !prev);
+                      setConfermaEliminaDefinitivaCestino(null);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg font-bold text-[10.5px] flex items-center gap-1.5 border cursor-pointer transition-all active:scale-95 ${
+                      mostraCestinoArchivio
+                        ? 'bg-amber-600/90 hover:bg-amber-500 text-white border-amber-400/70 shadow-md'
+                        : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-500/40'
+                    }`}
+                    title="Apri il Cestino dei Fogli di Viaggio eliminati (visibile solo a chi ha accesso a questa sottosezione)"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Cestino ({serviziCestino.length})</span>
+                  </button>
                   <span className="text-[11px] text-slate-300 font-mono bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
                     {archivioPDF.length} Totali
                   </span>
@@ -29751,6 +29921,147 @@ KM TOTALI: ${kmTot} KM`;
                   >
                     ✕
                   </button>
+                </div>
+              )}
+
+              {/* CESTINO DEI FOGLI DI VIAGGIO (visibile solo a chi ha accesso a archivio_servizi) */}
+              {mostraCestinoArchivio && (
+                <div className="bg-slate-950/90 border border-amber-500/40 rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
+                    <div className="flex items-center gap-2">
+                      <Trash2 className="w-4 h-4 text-amber-400 shrink-0" />
+                      <div>
+                        <h4 className="text-xs font-black uppercase tracking-wide text-amber-300">
+                          Cestino Fogli di Viaggio ({serviziCestino.length})
+                        </h4>
+                        <p className="text-[10px] text-slate-400">
+                          I servizi eliminati restano ripristinabili qui senza riattivare notifiche o suonerie.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMostraCestinoArchivio(false);
+                        setConfermaEliminaDefinitivaCestino(null);
+                      }}
+                      className="text-[10.5px] font-bold text-slate-300 hover:text-white px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                    >
+                      Chiudi
+                    </button>
+                  </div>
+
+                  {serviziCestino.length === 0 ? (
+                    <div className="text-center py-5 text-xs text-slate-400">
+                      Il cestino è vuoto. I fogli di viaggio rimossi dall&apos;archivio compariranno qui.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                      {serviziCestino.map((item: any) => {
+                        const itemKey = String(item?.codice || item?.id || '');
+                        const inConferma = confermaEliminaDefinitivaCestino === itemKey;
+                        const kmIn = Number(item?.kmInizio ?? 0);
+                        const kmFin = Number(item?.kmFine ?? 0);
+                        const kmTot = Number(item?.kmTotali ?? 0);
+                        return (
+                          <div
+                            key={itemKey}
+                            className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-black font-mono text-amber-300">
+                                  {item?.codice || item?.id || 'N/D'}
+                                </span>
+                                {item?.mezzo && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700">
+                                    {item.mezzo}
+                                  </span>
+                                )}
+                                {item?.data && (
+                                  <span className="text-[10px] text-slate-400">{item.data}</span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-300 truncate">
+                                <span className="font-semibold text-white">
+                                  {item?.volontarioNome || item?.capoServizioNome || 'Equipaggio N/D'}
+                                </span>
+                                {item?.indirizzoIntervento ? ` • ${item.indirizzoIntervento}` : ''}
+                              </div>
+                              <div className="text-[10px] text-slate-400 flex items-center gap-2 flex-wrap">
+                                <span>
+                                  KM: {kmIn} → {kmFin} ({kmTot} km)
+                                </span>
+                                <span>•</span>
+                                <span>
+                                  Rimosso: {item?.eliminatoIl || 'N/D'} da {item?.eliminatoDa || 'Amministratore'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const ok = realtime.restoreServiceFromCestino(item);
+                                  if (ok) {
+                                    setConfermaEliminaDefinitivaCestino(null);
+                                    aggiungiNotifica(
+                                      `♻️ ARCHIVIO: Scheda ${item?.codice || item?.id} ripristinata dal Cestino (senza riattivare notifiche).`,
+                                      'centrale'
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white font-bold text-[10.5px] flex items-center gap-1 cursor-pointer transition-all active:scale-95"
+                                title="Ripristina questo foglio di viaggio in archivio senza inviare notifiche"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Ripristina</span>
+                              </button>
+
+                              {isCentraleAdmin && (
+                                inConferma ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        realtime.deleteServicesFromCestinoPermanently([itemKey]);
+                                        setConfermaEliminaDefinitivaCestino(null);
+                                        aggiungiNotifica(
+                                          `🗑️ CESTINO: Scheda ${item?.codice || item?.id} eliminata definitivamente dall'Amministratore.`,
+                                          'centrale'
+                                        );
+                                      }}
+                                      className="px-2 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-black text-[10px] cursor-pointer"
+                                    >
+                                      Conferma
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfermaEliminaDefinitivaCestino(null)}
+                                      className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[10px] cursor-pointer"
+                                    >
+                                      Annulla
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfermaEliminaDefinitivaCestino(itemKey)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-red-950/80 hover:bg-red-900/90 text-red-300 border border-red-500/40 font-bold text-[10.5px] flex items-center gap-1 cursor-pointer transition-all"
+                                    title="Elimina definitivamente questo foglio di viaggio dal Cestino (solo Amministratore)"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Elimina per sempre</span>
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
