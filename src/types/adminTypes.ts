@@ -349,6 +349,9 @@ export interface RicevutaContabile {
   operatoreEmissione: string;
   note?: string;
   createdAt?: number;
+  origineDocumento?: 'standard' | 'vestiario_cauzione';
+  volontarioCollegatoId?: string;
+  dettagliCapiVestiario?: string[];
 }
 
 export interface MovimentoAltreEntrateUscite {

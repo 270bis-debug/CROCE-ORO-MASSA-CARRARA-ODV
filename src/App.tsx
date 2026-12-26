@@ -22769,6 +22769,13 @@ KM TOTALI: ${kmTot} KM`;
             onAggiornaMovimentiMagazzino={handleAggiornaMovimenti}
             contatti={contatti}
             corsiFormazione={corsiFormazione}
+            ricevuteContabilita={ricevuteContabilita}
+            onAggiornaRicevuteContabilita={handleAggiornaRicevuteContabilita}
+            firmaOperatoreCorrente={
+              utenteCentraleLive?.id
+                ? volontari.find((v) => v.id === utenteCentraleLive.id)?.firmaBase64
+                : undefined
+            }
           />
         )}
 

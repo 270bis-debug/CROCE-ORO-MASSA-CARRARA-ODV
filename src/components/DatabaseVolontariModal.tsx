@@ -130,6 +130,12 @@ import { scaricaSchedaVestiarioPDF, generaAllegatoForzaturaVestiarioPDFBase64 } 
 import { getRegolaForzaturaVestiarioDaImpostazioni } from '../utils/impostazioniMacroCategorieStore';
 import { authFetch } from '../utils/apiAuthFetch';
 import { scaricaPDFRestituzioneDivisa, CapoRestituzioneDettaglio } from '../utils/pdfRestituzioneDivisa';
+import type { RicevutaContabile } from '../types/adminTypes';
+import {
+  calcolaNuoveVociConCauzionePostCutoff,
+  generaRicevutaCauzioneVestiario,
+  scaricaPdfRicevutaVestiario,
+} from '../utils/vestiarioCauzioneHelper';
 import {
   CaricaConsiglioDirettivo,
   CARICHE_DIRETTIVO_DISPONIBILI,
@@ -280,6 +286,9 @@ interface DatabaseVolontariModalProps {
   contatti?: ContattoEsterno[];
   corsiFormazione?: CorsoFormazione[];
   initialAction?: DatabaseVolontariModalInitialAction | null;
+  ricevuteContabilita?: RicevutaContabile[];
+  onAggiornaRicevuteContabilita?: (ricevute: RicevutaContabile[]) => void;
+  firmaOperatoreCorrente?: string;
 }
 
 export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
@@ -300,7 +309,10 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   onAggiornaMovimentiMagazzino,
   contatti = [],
   corsiFormazione = [],
-  initialAction = null
+  initialAction = null,
+  ricevuteContabilita = [],
+  onAggiornaRicevuteContabilita,
+  firmaOperatoreCorrente
 }) => {
   const [adminSbloccato, setAdminSbloccato] = useState(false);
   const [pinAdminInput, setPinAdminInput] = useState('');
@@ -552,6 +564,11 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
   const [riconsegnaData, setRiconsegnaData] = useState<string>(() => formatISODateItaly());
   const [riconsegnaRimborsoStr, setRiconsegnaRimborsoStr] = useState<string>('0');
   const [riconsegnaNote, setRiconsegnaNote] = useState<string>('');
+  const [riconsegnaFirmaVol, setRiconsegnaFirmaVol] = useState<string | null>(null);
+  const [riconsegnaFirmaOp, setRiconsegnaFirmaOp] = useState<string | null>(null);
+  const [mostraPadFirmaRiconsegnaVol, setMostraPadFirmaRiconsegnaVol] = useState(false);
+  const [mostraPadFirmaRiconsegnaOp, setMostraPadFirmaRiconsegnaOp] = useState(false);
+  const [cauzioneMetodoIncasso, setCauzioneMetodoIncasso] = useState<string>('Contanti');
 
   const [erroreForm, setErroreForm] = useState('');
 
@@ -1236,6 +1253,17 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       esenteCauzione: c.esente,
       importoRimborso: c.esente ? 0 : c.cauzione
     }));
+    const firmaOpAuto =
+      riconsegnaFirmaOp ||
+      firmaOperatoreCorrente ||
+      volontari.find(
+        (v) =>
+          `${v.nome} ${v.cognome}`.trim().toLowerCase() === (operatoreCorrente || '').trim().toLowerCase() ||
+          `${v.cognome} ${v.nome}`.trim().toLowerCase() === (operatoreCorrente || '').trim().toLowerCase()
+      )?.firmaBase64 ||
+      undefined;
+    const firmaVolAuto = riconsegnaFirmaVol || formFirmaBase64 || volTarget.firmaBase64 || undefined;
+
     const storicoVoce: RiconsegnaVestiarioStoricoItem = {
       id: `ric-vest-${Date.now()}`,
       dataRestituzione: dataRest,
@@ -1245,7 +1273,9 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       forzatoManualmente: Math.abs(importoFinale - importoCalcolato) > 0.009,
       ibanBonifico: formVestiario.ibanRestituzioneCauzione || '',
       operatore: operatoreCorrente || 'Amministratore',
-      annotazioni: riconsegnaNote.trim() || undefined
+      annotazioni: riconsegnaNote.trim() || undefined,
+      firmaVolontarioPresente: Boolean(firmaVolAuto),
+      firmaOperatorePresente: Boolean(firmaOpAuto),
     };
 
     // 1. Aggiorna formVestiario (segna come non consegnato e salva storico)
@@ -1310,7 +1340,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       setVolontarioInModifica(prev => (prev ? { ...prev, vestiario: copiaVest } : prev));
     }
 
-    // 4. Genera e scarica il PDF Verbale di Restituzione Divisa precompilato
+    // 4. Genera e scarica il PDF Verbale di Restituzione Divisa con entrambe le firme digitali
     scaricaPDFRestituzioneDivisa(
       { ...volTarget, vestiario: copiaVest },
       {
@@ -1325,7 +1355,10 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
         capiDettaglio,
         cifraRimborsoTotale: importoFinale,
         annotazioniAdmin: riconsegnaNote.trim() || undefined,
-        amministratoreNome: operatoreCorrente || 'Amministratore'
+        amministratoreNome: operatoreCorrente || 'Amministratore',
+        operatoreNome: operatoreCorrente || 'Amministratore',
+        firmaVolontarioBase64: firmaVolAuto,
+        firmaOperatoreBase64: firmaOpAuto
       }
     );
 
@@ -1333,10 +1366,12 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
       `📦 RICONSEGNA VESTIARIO & DPI: ${volTarget.nome} ${volTarget.cognome} ha riconsegnato ${capiDaRestituire.length} capi. Rimborso cauzione: € ${importoFinale.toFixed(2)}.`,
       'centrale'
     );
-    setAvvisoTemporaneo(`✅ Riconsegna completata per ${volTarget.nome} ${volTarget.cognome}, magazzino aggiornato e Verbale PDF scaricato!`);
+    setAvvisoTemporaneo(`✅ Riconsegna completata per ${volTarget.nome} ${volTarget.cognome}, magazzino aggiornato e Verbale PDF firmato scaricato!`);
     setTimeout(() => setAvvisoTemporaneo(null), 5000);
     setRiconsegnaSelezionati({});
     setRiconsegnaNote('');
+    setMostraPadFirmaRiconsegnaVol(false);
+    setMostraPadFirmaRiconsegnaOp(false);
     setRiconsegnaAperta(false);
   };
 
@@ -3017,6 +3052,32 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
           onAggiornaMovimentiMagazzino([...nuoviMov, ...movimentiMagazzino]);
         }
       }
+    }
+
+    // Generazione automatica Ricevuta Cauzione Vestiario per consegne con data > 27/12/2026
+    const vociCauzPostCutoff = calcolaNuoveVociConCauzionePostCutoff(
+      vestiarioAggiornato,
+      volontarioInModifica?.vestiario
+    );
+    if (vociCauzPostCutoff.length > 0 && onAggiornaRicevuteContabilita) {
+      const volPerRicevuta = profiloSalvatoPerEmail || buildVolontarioLiveDaForm();
+      const nuovaRic = generaRicevutaCauzioneVestiario({
+        volontario: volPerRicevuta,
+        voci: vociCauzPostCutoff,
+        ricevuteEsistenti: ricevuteContabilita || [],
+        operatoreCorrente: operatoreCorrente || 'Operatore Vestiario & DPI',
+        metodoPagamento: cauzioneMetodoIncasso || 'Contanti',
+      });
+      onAggiornaRicevuteContabilita([nuovaRic, ...(ricevuteContabilita || [])]);
+      scaricaPdfRicevutaVestiario(nuovaRic, volontari);
+      onNotificaRadio(
+        `🧾 RICEVUTA CAUZIONE VESTIARIO: Emessa ${nuovaRic.numeroProgressivo} (€ ${nuovaRic.importoTotale.toFixed(2).replace('.', ',')}) per ${volPerRicevuta.nome} ${volPerRicevuta.cognome} — PDF con firma Tesoriere scaricato e archiviato in Contabilità > Ricevute Vestiario.`,
+        'sistema'
+      );
+      setAvvisoTemporaneo(
+        `🧾 Ricevuta Cauzione ${nuovaRic.numeroProgressivo} (€ ${nuovaRic.importoTotale.toFixed(2).replace('.', ',')}) generata in Contabilità > Ricevute Vestiario! Ricordati di ritirare la somma.`
+      );
+      setTimeout(() => setAvvisoTemporaneo(null), 7000);
     }
 
     chiudiModaleEdit();
@@ -6814,6 +6875,14 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
               {tabModaleEdit === 'vestiario' && (() => {
                 const riepilogoCauzioni = calcolaCauzioneTotale(formVestiario);
                 const capiAttualmenteConsegnati = calcolaElencoCapiConsegnati(formVestiario);
+                const nuoveVociCauzPostCutoff = calcolaNuoveVociConCauzionePostCutoff(
+                  formVestiario,
+                  volontarioInModifica?.vestiario
+                );
+                const totNuoveCauzioniPostCutoff = nuoveVociCauzPostCutoff.reduce(
+                  (s, v) => s + v.importoCauzione,
+                  0
+                );
 
                 return (
                 <div className="space-y-4">
@@ -6824,6 +6893,46 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                     Spunta i capi consegnati, la taglia assegnata (<strong>da XXS a 4XL</strong>) e la data di consegna.
                     Le cauzioni previste in Magazzino vengono precaricate in automatico e al salvataggio il capo viene scalato dalla giacenza. Puoi prevedere esenzioni o modificare la cauzione di ciascun articolo.
                   </div>
+
+                  {nuoveVociCauzPostCutoff.length > 0 && (
+                    <div className="p-3.5 rounded-2xl bg-emerald-950/50 border-2 border-emerald-500/60 text-emerald-100 text-xs space-y-2 shadow-lg">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div>
+                          <div className="font-black text-emerald-300 uppercase tracking-wide flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                            <span>Promemoria: ritirare € {totNuoveCauzioniPostCutoff.toFixed(2).replace('.', ',')} di cauzione</span>
+                          </div>
+                          <p className="text-[11px] text-emerald-100/90 mt-0.5">
+                            Hai inserito capi con data successiva al <strong>27/12/2026</strong> soggetti a cauzione. Al salvataggio verrà emessa istantaneamente la ricevuta con firma del Tesoriere in <strong>Database Contabilità &gt; Ricevute Vestiario</strong> e scaricato il PDF.
+                          </p>
+                        </div>
+                        <div className="shrink-0">
+                          <label className="block text-[10px] font-bold text-emerald-200 mb-0.5">
+                            Modalità incasso
+                          </label>
+                          <select
+                            value={cauzioneMetodoIncasso}
+                            onChange={(e) => setCauzioneMetodoIncasso(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-emerald-500/50 text-xs text-white font-semibold"
+                          >
+                            <option value="Contanti">Contanti</option>
+                            <option value="POS / Carta">POS / Carta</option>
+                            <option value="Bonifico Bancario">Bonifico Bancario</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {nuoveVociCauzPostCutoff.map((v) => (
+                          <span
+                            key={v.id}
+                            className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-emerald-500/30 text-[10.5px] font-mono text-amber-300"
+                          >
+                            {v.quantita > 1 ? `${v.quantita}x ` : ''}{v.nome}{v.taglia ? ` (Tg. ${v.taglia})` : ''}: € {v.importoCauzione.toFixed(2).replace('.', ',')}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* 1. T-SHIRT (MAX 3 PEZZI) */}
                   <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
@@ -7642,6 +7751,83 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                               />
                             </div>
 
+                            {/* Firme digitali per il Verbale PDF di Restituzione */}
+                            {(() => {
+                              const firmaVolEff = riconsegnaFirmaVol || formFirmaBase64 || volontarioInModifica?.firmaBase64 || null;
+                              const firmaOpEff =
+                                riconsegnaFirmaOp ||
+                                firmaOperatoreCorrente ||
+                                volontari.find(
+                                  (v) =>
+                                    `${v.nome} ${v.cognome}`.trim().toLowerCase() === (operatoreCorrente || '').trim().toLowerCase() ||
+                                    `${v.cognome} ${v.nome}`.trim().toLowerCase() === (operatoreCorrente || '').trim().toLowerCase()
+                                )?.firmaBase64 ||
+                                null;
+                              return (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                                  <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-bold text-slate-200">
+                                        Firma Volontario / Dipendente
+                                      </span>
+                                      <span className={`text-[10px] font-bold ${firmaVolEff ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                        {firmaVolEff ? '✓ Pronta' : 'Non presente'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setMostraPadFirmaRiconsegnaVol((p) => !p)}
+                                      className="text-[10.5px] font-bold text-blue-300 hover:text-blue-200 underline cursor-pointer"
+                                    >
+                                      {mostraPadFirmaRiconsegnaVol
+                                        ? 'Chiudi riquadro firma'
+                                        : firmaVolEff
+                                          ? 'Acquisisci nuova firma sul momento'
+                                          : 'Firma ora sul dispositivo'}
+                                    </button>
+                                    {mostraPadFirmaRiconsegnaVol && (
+                                      <SignaturePad
+                                        label="Firma Volontario / Dipendente"
+                                        valoreIniziale={riconsegnaFirmaVol || undefined}
+                                        onFirmaCambiata={(d) => setRiconsegnaFirmaVol(d)}
+                                        altezza={110}
+                                      />
+                                    )}
+                                  </div>
+
+                                  <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-bold text-slate-200">
+                                        Firma Operatore ({operatoreCorrente || 'Amministratore'})
+                                      </span>
+                                      <span className={`text-[10px] font-bold ${firmaOpEff ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                        {firmaOpEff ? '✓ Pronta' : 'Non presente'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setMostraPadFirmaRiconsegnaOp((p) => !p)}
+                                      className="text-[10.5px] font-bold text-blue-300 hover:text-blue-200 underline cursor-pointer"
+                                    >
+                                      {mostraPadFirmaRiconsegnaOp
+                                        ? 'Chiudi riquadro firma'
+                                        : firmaOpEff
+                                          ? 'Acquisisci nuova firma sul momento'
+                                          : 'Firma ora sul dispositivo'}
+                                    </button>
+                                    {mostraPadFirmaRiconsegnaOp && (
+                                      <SignaturePad
+                                        label={`Firma Operatore (${operatoreCorrente || 'Amministratore'})`}
+                                        valoreIniziale={riconsegnaFirmaOp || undefined}
+                                        onFirmaCambiata={(d) => setRiconsegnaFirmaOp(d)}
+                                        altezza={110}
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
                             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                               <button
                                 type="button"
@@ -7649,7 +7835,7 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                                 className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-xs uppercase flex items-center gap-2 shadow-lg cursor-pointer active:scale-95"
                               >
                                 <FileDown className="w-4 h-4" />
-                                <span>Conferma Riconsegna & Scarica PDF Verbale</span>
+                                <span>Conferma Riconsegna & Scarica PDF Firmato</span>
                               </button>
                             </div>
                           </>
@@ -7660,14 +7846,62 @@ export const DatabaseVolontariModal: React.FC<DatabaseVolontariModalProps> = ({
                             <span className="text-[10px] font-bold uppercase text-slate-400 block">
                               Storico Riconsegne Registrate ({formVestiario.storicoRiconsegne.length})
                             </span>
-                            {formVestiario.storicoRiconsegne.slice(0, 3).map(st => (
+                            {formVestiario.storicoRiconsegne.slice(0, 5).map(st => (
                               <div key={st.id} className="p-2 rounded-lg bg-slate-900 border border-slate-800 text-[10.5px] flex items-center justify-between gap-2">
-                                <span className="text-slate-300 truncate">
-                                  <strong>{st.dataRestituzione}</strong> — {st.capiRestituiti.join(', ')}
-                                </span>
-                                <span className="font-mono text-amber-300 font-bold shrink-0">
-                                  € {st.importoRimborsoFinale.toFixed(2).replace('.', ',')}
-                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-slate-300 block truncate">
+                                    <strong>{st.dataRestituzione}</strong> — {st.capiRestituiti.join(', ')}
+                                  </span>
+                                  {st.operatore && (
+                                    <span className="text-[9.5px] text-slate-500 block">
+                                      Op.: {st.operatore}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono text-amber-300 font-bold">
+                                    € {st.importoRimborsoFinale.toFixed(2).replace('.', ',')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const volT = buildVolontarioLiveDaForm();
+                                      const firmaOpSt =
+                                        firmaOperatoreCorrente ||
+                                        volontari.find(
+                                          (v) =>
+                                            `${v.nome} ${v.cognome}`.trim().toLowerCase() === (st.operatore || operatoreCorrente || '').trim().toLowerCase() ||
+                                            `${v.cognome} ${v.nome}`.trim().toLowerCase() === (st.operatore || operatoreCorrente || '').trim().toLowerCase()
+                                        )?.firmaBase64 ||
+                                        undefined;
+                                      scaricaPDFRestituzioneDivisa(volT, {
+                                        dataRestituzione: st.dataRestituzione,
+                                        ibanBonifico: st.ibanBonifico || formVestiario.ibanRestituzioneCauzione || '',
+                                        intestatarioBonifico: `${volT.cognome} ${volT.nome}`.trim(),
+                                        restituitoPantaloni: st.capiRestituiti.some((n) => n.toLowerCase().includes('pantalon')),
+                                        restituitoGiubbetto: st.capiRestituiti.some((n) => n.toLowerCase().includes('giubbett')),
+                                        capiDettaglio: st.capiRestituiti.map((nomeCapo) => ({
+                                          nome: nomeCapo,
+                                          quantita: 1,
+                                          restituito: true,
+                                          cauzioneUnitaria: 0,
+                                          importoRimborso: 0,
+                                        })),
+                                        cifraRimborsoTotale: st.importoRimborsoFinale,
+                                        annotazioniAdmin: st.annotazioni,
+                                        amministratoreNome: st.operatore || operatoreCorrente || 'Amministratore',
+                                        operatoreNome: st.operatore || operatoreCorrente || 'Amministratore',
+                                        firmaVolontarioBase64: formFirmaBase64 || volT.firmaBase64 || undefined,
+                                        firmaOperatoreBase64: firmaOpSt,
+                                      });
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                                    title="Scarica di nuovo il Verbale PDF di questa restituzione"
+                                  >
+                                    <FileDown className="w-3 h-3" />
+                                    <span>PDF</span>
+                                  </button>
+                                </div>
                               </div>
                             ))}
                           </div>

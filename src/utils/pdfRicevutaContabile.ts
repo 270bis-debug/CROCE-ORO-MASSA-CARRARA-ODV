@@ -28,12 +28,23 @@ export function generaRicevutaContabilePDF(ricevuta: RicevutaContabile, tesorier
   const safeBottomY = pageHeight - 20;
   const info = getDatiCartaIntestata();
 
+  const isVestiario =
+    ricevuta.origineDocumento === 'vestiario_cauzione' ||
+    String(ricevuta.tipologia || '').toLowerCase().includes('cauzione vestiario');
+
   const renderHeader = () => {
     disegnaHeaderIstituzionale(doc, {
-      titoloDocumento: 'AMMINISTRAZIONE - RICEVUTA UFFICIALE / QUIETANZA FUORI CAMPO IVA',
+      titoloDocumento: isVestiario
+        ? 'AMMINISTRAZIONE - RICEVUTA CAUZIONE VESTIARIO & D.P.I.'
+        : 'AMMINISTRAZIONE - RICEVUTA UFFICIALE / QUIETANZA FUORI CAMPO IVA',
       badge: {
-        riga1Tag: ricevuta.stato === 'Annullata' ? 'RICEVUTA ANNULLATA' : 'RICEVUTA N.',
-        riga2Valore: sanitizeWinAnsi(ricevuta.numeroProgressivo || 'RIC-2026/001'),
+        riga1Tag:
+          ricevuta.stato === 'Annullata'
+            ? 'RICEVUTA ANNULLATA'
+            : isVestiario
+              ? 'RICEVUTA VESTIARIO N.'
+              : 'RICEVUTA N.',
+        riga2Valore: sanitizeWinAnsi(ricevuta.numeroProgressivo || (isVestiario ? 'RIC-VEST-2026/001' : 'RIC-2026/001')),
         riga3Sotto: sanitizeWinAnsi(`Emessa il ${ricevuta.dataEmissione || formatISODateItaly()}`)
       },
       pageWidth,
@@ -270,7 +281,14 @@ export function generaRicevutaContabilePDF(ricevuta: RicevutaContabile, tesorier
   const noteLines = ricevuta.note
     ? doc.splitTextToSize(sanitizeWinAnsi(`Note: ${ricevuta.note}`), contentWidth - 48)
     : [];
-  const causaleH = Math.max(30, causaleLines.length * 4.4 + noteLines.length * 3.8 + 20);
+  const capiLines =
+    Array.isArray(ricevuta.dettagliCapiVestiario) && ricevuta.dettagliCapiVestiario.length > 0
+      ? ricevuta.dettagliCapiVestiario.map((c) => sanitizeWinAnsi(`• ${c}`))
+      : [];
+  const causaleH = Math.max(
+    30,
+    causaleLines.length * 4.4 + capiLines.length * 3.8 + noteLines.length * 3.8 + 20
+  );
   ensureSpace(causaleH + 14);
 
   doc.setFillColor(29, 26, 96);
@@ -293,6 +311,16 @@ export function generaRicevutaContabilePDF(ricevuta: RicevutaContabile, tesorier
   doc.text(causaleLines, margin + 4, currentY + 7);
 
   let subY = currentY + 7 + causaleLines.length * 4.4 + 2;
+  if (capiLines.length > 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(29, 26, 96);
+    capiLines.forEach((ln) => {
+      doc.text(ln, margin + 5, subY, { maxWidth: contentWidth - 52 });
+      subY += 3.8;
+    });
+    subY += 1.2;
+  }
   if (noteLines.length > 0) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
@@ -303,7 +331,13 @@ export function generaRicevutaContabilePDF(ricevuta: RicevutaContabile, tesorier
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.0);
   doc.setTextColor(100, 116, 139);
-  doc.text('Si rilascia la presente ricevuta quale formale quietanza dell\'importo incassato.', margin + 4, subY);
+  doc.text(
+    isVestiario
+      ? 'Si rilascia la presente ricevuta quale quietanza di deposito cauzionale restituibile alla riconsegna integra dei capi.'
+      : "Si rilascia la presente ricevuta quale formale quietanza dell'importo incassato.",
+    margin + 4,
+    subY
+  );
   doc.text(
     sanitizeWinAnsi(`Operatore di emissione: ${ricevuta.operatoreEmissione || 'Amministrazione Centrale'}`),
     margin + 4,

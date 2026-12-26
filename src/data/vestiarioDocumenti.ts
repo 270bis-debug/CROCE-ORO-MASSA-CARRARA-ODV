@@ -110,6 +110,8 @@ export interface RiconsegnaVestiarioStoricoItem {
   ibanBonifico?: string;
   operatore?: string;
   annotazioni?: string;
+  firmaVolontarioPresente?: boolean;
+  firmaOperatorePresente?: boolean;
 }
 
 export interface DotazioneVestiario {

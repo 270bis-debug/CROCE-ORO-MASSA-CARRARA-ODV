@@ -38,7 +38,8 @@ import {
   Copy,
   Send,
   CalendarClock,
-  PawPrint
+  PawPrint,
+  Shirt
 } from 'lucide-react';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
@@ -101,6 +102,8 @@ import { useMetodiPagamentoCustom, formattaEtichettaMetodoPagamento } from '../.
 import { GestioneMetodiPagamentoCustomPanel } from './GestioneMetodiPagamentoCustomPanel';
 import { PannelloScadenzeFiscaliOdv } from './PannelloScadenzeFiscaliOdv';
 import { useScadenzeFiscaliOdv } from '../../utils/scadenzeFiscaliOdv';
+import { SezioneRicevuteVestiario } from './SezioneRicevuteVestiario';
+import { isRicevutaVestiario } from '../../utils/vestiarioCauzioneHelper';
 import {
   SezioneContabilitaVeterinaria,
   contaDocumentiContabilitaVeterinaria
@@ -166,7 +169,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const puoGestireAutonomamente = Boolean(isAdmin || isTesoriere);
   const nomiSubCustom = useNomiSottosezioniCustom();
   const { scadenze: scadenzeFiscaliOdvLista } = useScadenzeFiscaliOdv();
-  const [sottoTab, setSottoTab] = useState<'donazioni' | 'tesseramento' | 'noteDebito' | 'commercialista' | 'costiServizio' | 'contiCorrenti' | 'altreEntrateUscite' | 'costiGestione' | 'ricevute' | 'scadenzeFiscali' | 'contabilitaVeterinaria'>('donazioni');
+  const [sottoTab, setSottoTab] = useState<'donazioni' | 'tesseramento' | 'noteDebito' | 'commercialista' | 'costiServizio' | 'contiCorrenti' | 'altreEntrateUscite' | 'costiGestione' | 'ricevute' | 'scadenzeFiscali' | 'contabilitaVeterinaria' | 'ricevuteVestiario'>('donazioni');
   const canShowSubtab = (id: string) => {
     if (!allowedSubtabs) return true;
     if (id === 'scadenzeFiscali') return allowedSubtabs.includes('scadenzeFiscali') || allowedSubtabs.length > 0;
@@ -177,12 +180,19 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
         allowedSubtabs.includes('noteDebito')
       );
     }
+    if (id === 'ricevuteVestiario') {
+      return (
+        allowedSubtabs.includes('ricevuteVestiario') ||
+        allowedSubtabs.includes('ricevute') ||
+        puoGestireAutonomamente
+      );
+    }
     return allowedSubtabs.includes(id);
   };
 
   useEffect(() => {
     if (!canShowSubtab(sottoTab)) {
-      const ordine = ['donazioni', 'tesseramento', 'noteDebito', 'commercialista', 'costiServizio', 'contiCorrenti', 'altreEntrateUscite', 'costiGestione', 'ricevute', 'scadenzeFiscali', 'contabilitaVeterinaria'] as const;
+      const ordine = ['donazioni', 'tesseramento', 'noteDebito', 'commercialista', 'costiServizio', 'contiCorrenti', 'altreEntrateUscite', 'costiGestione', 'ricevute', 'scadenzeFiscali', 'contabilitaVeterinaria', 'ricevuteVestiario'] as const;
       const prima = ordine.find((t) => canShowSubtab(t));
       if (prima) setSottoTab(prima);
     }
@@ -3213,7 +3223,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           }`}
         >
           <Receipt className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
-          <span className="break-words">9. {getTitoloSottosezione('contabilita', 'ricevute', 'Emissione Ricevute', nomiSubCustom)} ({listaRicevute.length})</span>
+          <span className="break-words">9. {getTitoloSottosezione('contabilita', 'ricevute', 'Emissione Ricevute', nomiSubCustom)} ({listaRicevute.filter((r) => !isRicevutaVestiario(r)).length})</span>
         </button>
         )}
 
@@ -3245,6 +3255,23 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           <PawPrint className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span className="break-words">
             11. {getTitoloSottosezione('contabilita', 'contabilitaVeterinaria', 'Contabilità Veterinaria', nomiSubCustom)} ({contaDocumentiContabilitaVeterinaria(listaRicevute, noteDiDebito, serviziArchivio)})
+          </span>
+        </button>
+        )}
+
+        {canShowSubtab('ricevuteVestiario') && (
+        <button
+          type="button"
+          onClick={() => setSottoTab('ricevuteVestiario')}
+          className={`w-full px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center gap-1.5 text-center leading-tight transition-all cursor-pointer ${
+            sottoTab === 'ricevuteVestiario'
+              ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30 border border-amber-300 font-black'
+              : 'bg-slate-900 text-amber-300/90 hover:text-amber-200 border border-amber-500/30'
+          }`}
+        >
+          <Shirt className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="break-words">
+            12. {getTitoloSottosezione('contabilita', 'ricevuteVestiario', 'Ricevute Vestiario', nomiSubCustom)} ({listaRicevute.filter((r) => isRicevutaVestiario(r)).length})
           </span>
         </button>
         )}
@@ -6058,12 +6085,13 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       {/* 9. SOTTO-TAB: EMISSIONE RICEVUTE                                      */}
       {/* ===================================================================== */}
       {sottoTab === 'ricevute' && (() => {
-        const ricevuteValide = listaRicevute.filter((r) => r.stato !== 'Annullata');
-        const ricevuteAnnullate = listaRicevute.filter((r) => r.stato === 'Annullata');
+        const ricevuteStandard = listaRicevute.filter((r) => !isRicevutaVestiario(r));
+        const ricevuteValide = ricevuteStandard.filter((r) => r.stato !== 'Annullata');
+        const ricevuteAnnullate = ricevuteStandard.filter((r) => r.stato === 'Annullata');
         const totaleRicevuteValide = ricevuteValide.reduce((acc, r) => acc + Number(r.importoTotale || 0), 0);
 
         const q = ricercaRicevute.trim().toLowerCase();
-        const ricevuteFiltrate = listaRicevute.filter((r) => {
+        const ricevuteFiltrate = ricevuteStandard.filter((r) => {
           if (filtroStatoRicevuta !== 'tutte' && r.stato !== filtroStatoRicevuta) return false;
           if (!q) return true;
           return (
@@ -6613,6 +6641,29 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           onScaricaPdfNota={(n) => scaricaNotaDiDebitoPDF(n, getTesoriereAttivo(volontari))}
           onModificaRicevuta={(r) => apriModificaRicevuta(r)}
           onModificaNota={(n) => apriModificaNotaDiDebito(n)}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* 12. SOTTO-TAB: RICEVUTE VESTIARIO (CAUZIONI > 27/12/2026)             */}
+      {/* ===================================================================== */}
+      {sottoTab === 'ricevuteVestiario' && canShowSubtab('ricevuteVestiario') && (
+        <SezioneRicevuteVestiario
+          ricevute={listaRicevute}
+          volontari={volontari}
+          puoGestire={puoGestireAutonomamente}
+          onAnnullaRicevuta={(id, motivo) => {
+            const target = listaRicevute.find((r) => r.id === id);
+            salvaRicevuteContabilita(
+              listaRicevute.map((r) =>
+                r.id === id ? { ...r, stato: 'Annullata', motivoAnnullamento: motivo } : r
+              )
+            );
+            onNotificaRadio?.(
+              `🚫 RICEVUTA VESTIARIO ANNULLATA: ${target?.numeroProgressivo || id} — ${motivo}`,
+              'sistema'
+            );
+          }}
         />
       )}
 

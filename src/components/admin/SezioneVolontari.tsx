@@ -150,6 +150,9 @@ interface SezioneVolontariProps {
   onAggiornaMovimentiMagazzino?: (nuovi: MovimentoMagazzino[]) => void;
   contatti?: ContattoEsterno[];
   corsiFormazione?: CorsoFormazione[];
+  ricevuteContabilita?: import('../../types/adminTypes').RicevutaContabile[];
+  onAggiornaRicevuteContabilita?: (ricevute: import('../../types/adminTypes').RicevutaContabile[]) => void;
+  firmaOperatoreCorrente?: string;
 }
 
 export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
@@ -170,7 +173,10 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
   movimentiMagazzino = [],
   onAggiornaMovimentiMagazzino,
   contatti = [],
-  corsiFormazione = []
+  corsiFormazione = [],
+  ricevuteContabilita = [],
+  onAggiornaRicevuteContabilita,
+  firmaOperatoreCorrente
 }) => {
   // Privilegi effettivi amministrativi (condivisi tra Amministratore e Presidente)
   const isEffettivoAdmin = Boolean(isAdmin || isPresidente);
@@ -7351,6 +7357,9 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         onAggiornaMovimentiMagazzino={onAggiornaMovimentiMagazzino}
         contatti={contatti}
         corsiFormazione={corsiFormazione}
+        ricevuteContabilita={ricevuteContabilita}
+        onAggiornaRicevuteContabilita={onAggiornaRicevuteContabilita}
+        firmaOperatoreCorrente={firmaOperatoreCorrente}
       />
 
       {/* MODALE DEDICATA CONSEGNA ULTERIORI CAPI VESTIARIO & DPI (ILLIMITATI) */}
@@ -7370,6 +7379,8 @@ export const SezioneVolontari: React.FC<SezioneVolontariProps> = ({
         onNotificaRadio={(msg, tipo) => onNotificaRadio?.(msg, tipo)}
         operatoreCorrente={operatoreCorrente}
         isAdminOrPresidente={isEffettivoAdmin}
+        ricevuteContabilita={ricevuteContabilita}
+        onAggiornaRicevuteContabilita={onAggiornaRicevuteContabilita}
       />
     </div>
   );

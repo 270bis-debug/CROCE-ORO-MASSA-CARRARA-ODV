@@ -37,7 +37,9 @@ export interface DatiRestituzioneDivisa {
   cifraRimborsoTotale: number;
   annotazioniAdmin?: string;
   amministratoreNome?: string;
+  operatoreNome?: string;
   firmaVolontarioBase64?: string;
+  firmaOperatoreBase64?: string;
 }
 
 /**
@@ -457,11 +459,20 @@ export function generaPDFRestituzioneDivisa(
     maxWidth: colFirmaW - 6
   });
 
+  const drawFirmaImg = (dataUrl: string, x: number, y: number, w: number, h: number) => {
+    const isJpeg = /^data:image\/jpe?g/i.test(dataUrl);
+    doc.addImage(dataUrl, isJpeg ? 'JPEG' : 'PNG', x, y, w, h, undefined, 'FAST');
+  };
+
   if (dati.firmaVolontarioBase64 || volontario.firmaBase64) {
     try {
       const f = dati.firmaVolontarioBase64 || volontario.firmaBase64;
       if (f) {
-        doc.addImage(f, 'PNG', margin + 8, currentY + 13, 40, 15, undefined, 'FAST');
+        drawFirmaImg(f, margin + 8, currentY + 13, 46, 14);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.5);
+        doc.setTextColor(21, 128, 61);
+        doc.text('[OK] Firma digitale acquisita', margin + 3, currentY + 30.5);
       }
     } catch {}
   } else {
@@ -475,7 +486,7 @@ export function generaPDFRestituzioneDivisa(
     doc.text('(Firma per conferma riconsegna e coordinate IBAN)', margin + 3, currentY + 29);
   }
 
-  // Box 2: Firma Amministratore / Responsabile Logistica
+  // Box 2: Firma Operatore / Amministratore che riceve i capi
   const box2X = margin + colFirmaW + 6;
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(51, 65, 85);
@@ -488,21 +499,32 @@ export function generaPDFRestituzioneDivisa(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.8);
   doc.setTextColor(255, 255, 255);
-  doc.text("PER L'ASSOCIAZIONE / AMMINISTRAZIONE", box2X + 3, currentY + 4.2);
+  doc.text('FIRMA OPERATORE / AMMINISTRAZIONE', box2X + 3, currentY + 4.2);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.2);
   doc.setTextColor(15, 23, 42);
-  doc.text('Croce Oro Massa Carrara OdV', box2X + 3, currentY + 11);
+  const nomeOpStampa = dati.operatoreNome || dati.amministratoreNome || 'Croce Oro Massa Carrara OdV';
+  doc.text(sanitizeWinAnsi(nomeOpStampa), box2X + 3, currentY + 11, { maxWidth: colFirmaW - 6 });
 
-  doc.setDrawColor(148, 163, 184);
-  doc.setLineDashPattern([2, 1], 0);
-  doc.line(box2X + 5, currentY + 25, box2X + colFirmaW - 5, currentY + 25);
-  doc.setLineDashPattern([], 0);
-  doc.setFont('helvetica', 'italic');
-  doc.setFontSize(5.5);
-  doc.setTextColor(148, 163, 184);
-  doc.text('(Timbro e Firma per presa in carico e autorizzazione bonifico)', box2X + 3, currentY + 29);
+  if (dati.firmaOperatoreBase64) {
+    try {
+      drawFirmaImg(dati.firmaOperatoreBase64, box2X + 8, currentY + 13, 46, 14);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.5);
+      doc.setTextColor(21, 128, 61);
+      doc.text('[OK] Firma digitale operatore acquisita', box2X + 3, currentY + 30.5);
+    } catch {}
+  } else {
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineDashPattern([2, 1], 0);
+    doc.line(box2X + 5, currentY + 25, box2X + colFirmaW - 5, currentY + 25);
+    doc.setLineDashPattern([], 0);
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(5.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text('(Timbro e Firma per presa in carico e autorizzazione bonifico)', box2X + 3, currentY + 29);
+  }
 
   // Footer unificato su tutte le pagine
   const totalPages = doc.getNumberOfPages();

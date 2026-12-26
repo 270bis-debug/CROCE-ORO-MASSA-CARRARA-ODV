@@ -31,6 +31,12 @@ import {
 import { formatDateTimeItaly, formatISODateItaly } from '../utils/italianTime';
 import { scaricaSchedaVestiarioPDF } from '../utils/pdfSchedaVestiario';
 import { isVolontarioDipendente } from '../utils/tipiTurno';
+import type { RicevutaContabile } from '../types/adminTypes';
+import {
+  calcolaVociDaCapiAggiuntiviPostCutoff,
+  generaRicevutaCauzioneVestiario,
+  scaricaPdfRicevutaVestiario,
+} from '../utils/vestiarioCauzioneHelper';
 
 interface ModalConsegnaUlterioriCapiVestiarioProps {
   isOpen: boolean;
@@ -45,6 +51,8 @@ interface ModalConsegnaUlterioriCapiVestiarioProps {
   onNotificaRadio?: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
   operatoreCorrente?: string;
   isAdminOrPresidente?: boolean;
+  ricevuteContabilita?: RicevutaContabile[];
+  onAggiornaRicevuteContabilita?: (ricevute: RicevutaContabile[]) => void;
 }
 
 const TAGLIE_CALZATURE = ['36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46'];
@@ -61,7 +69,9 @@ export const ModalConsegnaUlterioriCapiVestiario: React.FC<ModalConsegnaUlterior
   onAggiornaMovimentiMagazzino,
   onNotificaRadio,
   operatoreCorrente = 'Operatore Vestiario & DPI',
-  isAdminOrPresidente = false
+  isAdminOrPresidente = false,
+  ricevuteContabilita = [],
+  onAggiornaRicevuteContabilita
 }) => {
   const catalogoVoci = useMemo(
     () => creaCatalogoVociVestiarioSistema(magazzinoVestiario),
@@ -78,6 +88,7 @@ export const ModalConsegnaUlterioriCapiVestiario: React.FC<ModalConsegnaUlterior
   const [cauzioneTotaleRiga, setCauzioneTotaleRiga] = useState<string>('0');
   const [esenteCauzione, setEsenteCauzione] = useState<boolean>(false);
   const [noteCapo, setNoteCapo] = useState<string>('');
+  const [metodoIncassoCauzione, setMetodoIncassoCauzione] = useState<string>('Contanti');
   const [capiInCoda, setCapiInCoda] = useState<CapoAggiuntivoVestiario[]>([]);
   const [invioInCorso, setInvioInCorso] = useState<boolean>(false);
   const [esitoSalvataggio, setEsitoSalvataggio] = useState<{
@@ -86,6 +97,7 @@ export const ModalConsegnaUlterioriCapiVestiario: React.FC<ModalConsegnaUlterior
     emailInviata: boolean;
     destinatari: string[];
     erroreEmail?: string;
+    ricevutaGenerata?: RicevutaContabile;
   } | null>(null);
 
   useEffect(() => {
@@ -247,6 +259,25 @@ export const ModalConsegnaUlterioriCapiVestiario: React.FC<ModalConsegnaUlterior
         }
       }
 
+      // Ricevuta automatica cauzione vestiario per consegne con data > 27/12/2026
+      let ricevutaGenerata: RicevutaContabile | undefined;
+      const vociCauzPostCutoff = calcolaVociDaCapiAggiuntiviPostCutoff(capiInCoda);
+      if (vociCauzPostCutoff.length > 0 && onAggiornaRicevuteContabilita) {
+        ricevutaGenerata = generaRicevutaCauzioneVestiario({
+          volontario: volontarioAggiornato,
+          voci: vociCauzPostCutoff,
+          ricevuteEsistenti: ricevuteContabilita || [],
+          operatoreCorrente: operatoreCorrente || 'Operatore Vestiario & DPI',
+          metodoPagamento: metodoIncassoCauzione || 'Contanti',
+        });
+        onAggiornaRicevuteContabilita([ricevutaGenerata, ...(ricevuteContabilita || [])]);
+        scaricaPdfRicevutaVestiario(ricevutaGenerata, volontari);
+        onNotificaRadio?.(
+          `🧾 RICEVUTA CAUZIONE VESTIARIO: Emessa ${ricevutaGenerata.numeroProgressivo} (€ ${ricevutaGenerata.importoTotale.toFixed(2).replace('.', ',')}) per ${volontarioAggiornato.nome} ${volontarioAggiornato.cognome} in Contabilità > Ricevute Vestiario.`,
+          'sistema'
+        );
+      }
+
       // Invio email automatica a presidenza@croceoro.org con Scheda PDF allegata
       const emailRes = await inviaEmailConsegnaVestiarioAggiuntivo({
         volontarioAggiornato,
@@ -264,6 +295,7 @@ export const ModalConsegnaUlterioriCapiVestiario: React.FC<ModalConsegnaUlterior
         emailInviata: emailRes.inviataEmail,
         destinatari: emailRes.destinatari,
         erroreEmail: emailRes.error,
+        ricevutaGenerata,
       });
       setCapiInCoda([]);
     } finally {
@@ -332,6 +364,18 @@ export const ModalConsegnaUlterioriCapiVestiario: React.FC<ModalConsegnaUlterior
                   <FileDown className="w-3.5 h-3.5" />
                   <span>Scarica Scheda Vestiario PDF Allegata</span>
                 </button>
+                {esitoSalvataggio.ricevutaGenerata && (
+                  <button
+                    type="button"
+                    onClick={() => scaricaPdfRicevutaVestiario(esitoSalvataggio.ricevutaGenerata!, volontari)}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>
+                      Scarica Ricevuta Cauzione {esitoSalvataggio.ricevutaGenerata.numeroProgressivo} (PDF Tesoriere)
+                    </span>
+                  </button>
+                )}
                 <span className="text-[11px] text-slate-300">
                   Puoi aggiungere altri capi qui sotto infinite volte.
                 </span>
@@ -609,6 +653,32 @@ export const ModalConsegnaUlterioriCapiVestiario: React.FC<ModalConsegnaUlterior
                   </div>
                 ))}
               </div>
+              {(() => {
+                const vociCauz = calcolaVociDaCapiAggiuntiviPostCutoff(capiInCoda);
+                if (vociCauz.length === 0) return null;
+                const totCauz = vociCauz.reduce((s, v) => s + v.importoCauzione, 0);
+                return (
+                  <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-emerald-100">
+                    <div>
+                      <div className="font-black text-emerald-300 uppercase">
+                        Promemoria: ritirare € {totCauz.toFixed(2).replace('.', ',')} di cauzione
+                      </div>
+                      <p className="text-[10.5px] text-emerald-100/90">
+                        Alla conferma verrà emessa la ricevuta con firma del Tesoriere in <strong>Contabilità &gt; Ricevute Vestiario</strong> e scaricato il PDF.
+                      </p>
+                    </div>
+                    <select
+                      value={metodoIncassoCauzione}
+                      onChange={(e) => setMetodoIncassoCauzione(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-emerald-500/50 text-xs text-white font-semibold shrink-0"
+                    >
+                      <option value="Contanti">Contanti</option>
+                      <option value="POS / Carta">POS / Carta</option>
+                      <option value="Bonifico Bancario">Bonifico Bancario</option>
+                    </select>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
