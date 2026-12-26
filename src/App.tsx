@@ -5662,13 +5662,17 @@ export default function App() {
     return (archivioPDF || []).filter(s => s.inAttesaKm).length;
   }, [archivioPDF]);
 
+  // Verifica se una scheda risulta firmata dalla Centrale (immagine firma o metadati firma registrati)
+  const isSchedaFirmataCentrale = (s?: { firmaOperatoreCentrale?: string; operatoreCentraleNome?: string; dataFirmaCentrale?: string } | null): boolean =>
+    Boolean(s && (s.firmaOperatoreCentrale || (s.operatoreCentraleNome && s.dataFirmaCentrale)));
+
   // Conteggio schede in attesa di firma dell'operatore di centrale
   const schedeDaFirmareCentraleCount = useMemo(() => {
-    return (archivioPDF || []).filter(s => !s.firmaOperatoreCentrale).length;
+    return (archivioPDF || []).filter(s => !isSchedaFirmataCentrale(s)).length;
   }, [archivioPDF]);
 
   const schedeFirmateCentraleCount = useMemo(() => {
-    return (archivioPDF || []).filter(s => Boolean(s.firmaOperatoreCentrale)).length;
+    return (archivioPDF || []).filter(s => isSchedaFirmataCentrale(s)).length;
   }, [archivioPDF]);
 
   // Servizi filtrati per Mezzo, Anno, Stato KM, Firma Centrale e Ricerca Rapida
@@ -5707,10 +5711,10 @@ export default function App() {
       }
 
       // 5. Filtro Firma Operatore di Centrale
-      if (filtroFirmaCentrale === 'DA_FIRMARE' && item.firmaOperatoreCentrale) {
+      if (filtroFirmaCentrale === 'DA_FIRMARE' && isSchedaFirmataCentrale(item)) {
         return false;
       }
-      if (filtroFirmaCentrale === 'FIRMATE' && !item.firmaOperatoreCentrale) {
+      if (filtroFirmaCentrale === 'FIRMATE' && !isSchedaFirmataCentrale(item)) {
         return false;
       }
 
@@ -10556,14 +10560,16 @@ export default function App() {
     return op?.firmaBase64;
   };
 
-  // Segna un foglio come visionato dall'operatore
+  // Segna un foglio come visionato dall'operatore (con persistenza su cloud e locale)
   const segnaComeVisionato = (identificativo: string) => {
+    if (!identificativo) return;
     setArchivioPDF(prev => prev.map(item => {
       if (item.codice === identificativo || item.id === identificativo) {
         return { ...item, visionatoDaCentrale: true };
       }
       return item;
     }));
+    realtime.centraleMarkViewed([identificativo]);
   };
 
   // Apposizione della firma telematica precaricata dell'operatore di centrale su singolo documento visionato
@@ -10602,7 +10608,8 @@ export default function App() {
       });
     }
 
-    realtime.centraleSignServices([targetId], firma, opNome);
+    const signIds = Array.from(new Set([item.id, item.codice].map(v => String(v || '').trim()).filter(Boolean)));
+    realtime.centraleSignServices(signIds.length > 0 ? signIds : [targetId], firma, opNome);
     aggiungiNotifica(`✍️ Foglio di Viaggio ${item.codice} firmato con successo con la tua firma precaricata di Centrale!`, 'centrale');
   };
 
@@ -10647,7 +10654,14 @@ export default function App() {
       });
     }
 
-    realtime.centraleSignServices(idsToSign, firma, opNome);
+    const expandedIds = new Set<string>(idsToSign.map(v => String(v || '').trim()).filter(Boolean));
+    (archivioPDF || []).forEach(s => {
+      if ((s.id && expandedIds.has(String(s.id).trim())) || (s.codice && expandedIds.has(String(s.codice).trim()))) {
+        if (s.id) expandedIds.add(String(s.id).trim());
+        if (s.codice) expandedIds.add(String(s.codice).trim());
+      }
+    });
+    realtime.centraleSignServices(Array.from(expandedIds), firma, opNome);
     aggiungiNotifica(`✍️ Firmati simultaneamente ${idsToSign.length} fogli di viaggio con la tua firma precaricata!`, 'centrale');
     setSelectedArchiveIds([]);
     setModalAnteprimaMultiplaAperta(false);
@@ -19003,16 +19017,18 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('SERVIZI_ARCHIVIO_UPDATED', (payload: any) => {
         if (payload && Array.isArray(payload.serviziArchivio)) {
           const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : [];
-          const localOpenAuto = archivioPDFRef.current.filter(
+          const localPreserved = archivioPDFRef.current.filter(
             (x) =>
               x &&
-              x.codice &&
+              (x.codice || x.id) &&
               !codiciElim.includes(x.codice) &&
-              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
-              x.inAttesaInizio &&
-              !isServizioArchiviatoDefinitivo(x)
+              !codiciElim.includes(x.id) &&
+              (((x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+                x.inAttesaInizio &&
+                !isServizioArchiviatoDefinitivo(x)) ||
+                Boolean(x.firmaOperatoreCentrale || (x.operatoreCentraleNome && x.dataFirmaCentrale) || x.visionatoDaCentrale))
           );
-          const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[];
+          const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, localPreserved, codiciElim) as PdfArchiveItem[];
           setArchivioPDF(puliti);
           setContatoreMissioni(calcolaProssimoNumeroMissione(puliti, missioneRef.current, getCurrentYearItaly()));
         }
@@ -19028,16 +19044,18 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('SERVICE_KM_UPDATED', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
           const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : realtime.getCodiciEliminatiCached();
-          const localOpenAuto = archivioPDFRef.current.filter(
+          const localPreserved = archivioPDFRef.current.filter(
             (x) =>
               x &&
-              x.codice &&
+              (x.codice || x.id) &&
               !codiciElim.includes(x.codice) &&
-              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
-              x.inAttesaInizio &&
-              !isServizioArchiviatoDefinitivo(x)
+              !codiciElim.includes(x.id) &&
+              (((x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+                x.inAttesaInizio &&
+                !isServizioArchiviatoDefinitivo(x)) ||
+                Boolean(x.firmaOperatoreCentrale || (x.operatoreCentraleNome && x.dataFirmaCentrale) || x.visionatoDaCentrale))
           );
-          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[]);
+          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localPreserved, codiciElim) as PdfArchiveItem[]);
         } else if (payload.servizio) {
           setArchivioPDF(prev => prev.map(s => s.id === payload.servizio.id || s.codice === payload.servizio.codice ? payload.servizio : s));
         }
@@ -19050,16 +19068,18 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('SERVICES_SIGNED_CENTRALE', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
           const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : realtime.getCodiciEliminatiCached();
-          const localOpenAuto = archivioPDFRef.current.filter(
+          const localPreserved = archivioPDFRef.current.filter(
             (x) =>
               x &&
-              x.codice &&
+              (x.codice || x.id) &&
               !codiciElim.includes(x.codice) &&
-              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
-              x.inAttesaInizio &&
-              !isServizioArchiviatoDefinitivo(x)
+              !codiciElim.includes(x.id) &&
+              (((x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+                x.inAttesaInizio &&
+                !isServizioArchiviatoDefinitivo(x)) ||
+                Boolean(x.firmaOperatoreCentrale || (x.operatoreCentraleNome && x.dataFirmaCentrale) || x.visionatoDaCentrale))
           );
-          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[]);
+          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localPreserved, codiciElim) as PdfArchiveItem[]);
         } else if (Array.isArray(payload.ids) && payload.firmaBase64) {
           setArchivioPDF(prev => prev.map(s => {
             if (payload.ids.includes(s.id) || payload.ids.includes(s.codice)) {
@@ -19083,16 +19103,18 @@ KM TOTALI: ${kmTot} KM`;
       realtime.on('SERVICE_UPDATED', (payload: any) => {
         if (payload.serviziArchivio && Array.isArray(payload.serviziArchivio)) {
           const codiciElim = Array.isArray(payload.codiciEliminati) ? payload.codiciEliminati : realtime.getCodiciEliminatiCached();
-          const localOpenAuto = archivioPDFRef.current.filter(
+          const localPreserved = archivioPDFRef.current.filter(
             (x) =>
               x &&
-              x.codice &&
+              (x.codice || x.id) &&
               !codiciElim.includes(x.codice) &&
-              (x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
-              x.inAttesaInizio &&
-              !isServizioArchiviatoDefinitivo(x)
+              !codiciElim.includes(x.id) &&
+              (((x.autonomoVolontario || realtime.hasPendingAutonomousMission(x.codice)) &&
+                x.inAttesaInizio &&
+                !isServizioArchiviatoDefinitivo(x)) ||
+                Boolean(x.firmaOperatoreCentrale || (x.operatoreCentraleNome && x.dataFirmaCentrale) || x.visionatoDaCentrale))
           );
-          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localOpenAuto, codiciElim) as PdfArchiveItem[]);
+          setArchivioPDF(mergeServiziArchivioSafe(payload.serviziArchivio, localPreserved, codiciElim) as PdfArchiveItem[]);
         } else if (payload.servizio) {
           setArchivioPDF(prev => prev.map(s => s.id === payload.servizio.id || s.codice === payload.servizio.codice ? payload.servizio : s));
         }
@@ -30500,7 +30522,7 @@ KM TOTALI: ${kmTot} KM`;
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5">
-                              {item.firmaOperatoreCentrale ? (
+                              {isSchedaFirmataCentrale(item) ? (
                                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold flex items-center gap-0.5">
                                   ✓ Firmata
                                 </span>
@@ -30632,7 +30654,7 @@ KM TOTALI: ${kmTot} KM`;
                                   <span>Condividi</span>
                                 </button>
 
-                                {!item.firmaOperatoreCentrale && (
+                                {!isSchedaFirmataCentrale(item) && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -30822,7 +30844,7 @@ KM TOTALI: ${kmTot} KM`;
                                 )}
                               </td>
                               <td className="p-2.5">
-                                {item.firmaOperatoreCentrale ? (
+                                {isSchedaFirmataCentrale(item) ? (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" title={`Firmata da: ${item.operatoreCentraleNome || 'Centrale'}`}>
                                     <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                                     <span>Firmata</span>
@@ -30886,7 +30908,7 @@ KM TOTALI: ${kmTot} KM`;
                                 ) : (
                                   <>
                                     {/* Pulsante Visiona & Firma rapido se non ancora firmata dall'operatore */}
-                                    {!item.firmaOperatoreCentrale && (
+                                    {!isSchedaFirmataCentrale(item) && (
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -31032,7 +31054,7 @@ KM TOTALI: ${kmTot} KM`;
                             {selectedArchiveIds.length} {selectedArchiveIds.length === 1 ? 'scheda selezionata' : 'schede selezionate'}
                           </strong>
                           <p className="text-[11px] text-slate-300">
-                            {archivioPDF.filter(s => selectedArchiveIds.includes(s.id || s.codice) && !s.firmaOperatoreCentrale).length} in attesa di firma operatore con firma precaricata
+                            {archivioPDF.filter(s => selectedArchiveIds.includes(s.id || s.codice) && !isSchedaFirmataCentrale(s)).length} in attesa di firma operatore con firma precaricata
                           </p>
                         </div>
                       </div>
@@ -31070,7 +31092,7 @@ KM TOTALI: ${kmTot} KM`;
                           <span>Stampa PDF ({selectedArchiveIds.length})</span>
                         </button>
 
-                        {archivioPDF.some(s => selectedArchiveIds.includes(s.id || s.codice) && !s.firmaOperatoreCentrale) && (
+                        {archivioPDF.some(s => selectedArchiveIds.includes(s.id || s.codice) && !isSchedaFirmataCentrale(s)) && (
                           <button
                             type="button"
                             onClick={() => setModalAnteprimaMultiplaAperta(true)}
@@ -31078,7 +31100,7 @@ KM TOTALI: ${kmTot} KM`;
                             title="Apponi firma simultanea precaricata su tutte le schede selezionate"
                           >
                             <PenTool className="w-3.5 h-3.5" />
-                            <span>Firma Simultanea ({archivioPDF.filter(s => selectedArchiveIds.includes(s.id || s.codice) && !s.firmaOperatoreCentrale).length})</span>
+                            <span>Firma Simultanea ({archivioPDF.filter(s => selectedArchiveIds.includes(s.id || s.codice) && !isSchedaFirmataCentrale(s)).length})</span>
                           </button>
                         )}
 
@@ -31354,7 +31376,7 @@ KM TOTALI: ${kmTot} KM`;
             )}
 
             {/* SEZIONE FIRMA DIGITALE OPERATORE CENTRALE (VISIONATA IN ANTEPRIMA SENZA OBBLIGO DI DOWNLOAD) */}
-            {pdfSelezionato.firmaOperatoreCentrale ? (
+            {isSchedaFirmataCentrale(pdfSelezionato) ? (
               <div className="mt-3 p-3 rounded-xl bg-emerald-950/70 border border-emerald-500/50 flex items-center justify-between gap-3 shadow-md">
                 <div className="flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold shrink-0">
@@ -31365,17 +31387,23 @@ KM TOTALI: ${kmTot} KM`;
                       FIRMATO DIGITALMENTE DA CENTRALE OPERATIVA
                     </div>
                     <div className="text-[11px] text-slate-300">
-                      Operatore: <strong>{pdfSelezionato.operatoreCentraleNome || 'Centrale'}</strong> • {pdfSelezionato.dataFirmaCentrale}
+                      Operatore: <strong>{pdfSelezionato.operatoreCentraleNome || 'Centrale'}</strong>{pdfSelezionato.dataFirmaCentrale ? ` • ${pdfSelezionato.dataFirmaCentrale}` : ''}
                     </div>
                   </div>
                 </div>
-                <div className="bg-white p-1 rounded-lg border border-emerald-400 shadow-sm shrink-0">
-                  <img
-                    src={pdfSelezionato.firmaOperatoreCentrale}
-                    alt="Firma Operatore"
-                    className="h-8 max-w-[110px] object-contain"
-                  />
-                </div>
+                {pdfSelezionato.firmaOperatoreCentrale ? (
+                  <div className="bg-white p-1 rounded-lg border border-emerald-400 shadow-sm shrink-0">
+                    <img
+                      src={pdfSelezionato.firmaOperatoreCentrale}
+                      alt="Firma Operatore"
+                      className="h-8 max-w-[110px] object-contain"
+                    />
+                  </div>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold text-[10px] shrink-0">
+                    Firma digitale registrata
+                  </span>
+                )}
               </div>
             ) : (
               <div className="mt-3 p-3 rounded-xl bg-amber-950/70 border border-amber-500/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">

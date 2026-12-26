@@ -65,7 +65,10 @@ export const ModalAnteprimaMultipla: React.FC<ModalAnteprimaMultiplaProps> = ({
     setVisionatiSet(all);
   };
 
-  const daFirmare = items.filter(it => !it.firmaOperatoreCentrale);
+  const isFirmatoCentrale = (it?: PdfArchiveItemPreview | null): boolean =>
+    Boolean(it && (it.firmaOperatoreCentrale || (it.operatoreCentraleNome && it.dataFirmaCentrale)));
+
+  const daFirmare = items.filter(it => !isFirmatoCentrale(it));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -117,7 +120,7 @@ export const ModalAnteprimaMultipla: React.FC<ModalAnteprimaMultiplaProps> = ({
             {items.map((it, idx) => {
               const isAttivo = idx === indiceAttivo;
               const isVisionato = visionatiSet.has(it.id || it.codice);
-              const isFirmato = Boolean(it.firmaOperatoreCentrale);
+              const isFirmato = isFirmatoCentrale(it);
 
               return (
                 <button
@@ -166,7 +169,7 @@ export const ModalAnteprimaMultipla: React.FC<ModalAnteprimaMultiplaProps> = ({
             <div className="flex-1 flex flex-col min-h-0 bg-slate-900 overflow-hidden">
               {/* Stato di Firma per il documento corrente */}
               <div className="p-3 sm:p-4 bg-slate-950/40 border-b border-slate-800 shrink-0">
-                {itemCorrente.firmaOperatoreCentrale ? (
+                {isFirmatoCentrale(itemCorrente) ? (
                   <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/50 flex items-center justify-between gap-3 text-xs">
                     <div className="flex items-center gap-2">
                       <div className="w-7 h-7 rounded-lg bg-emerald-500/20 border border-emerald-400 text-emerald-300 flex items-center justify-center font-bold">
@@ -179,7 +182,7 @@ export const ModalAnteprimaMultipla: React.FC<ModalAnteprimaMultiplaProps> = ({
                         </div>
                       </div>
                     </div>
-                    {itemCorrente.firmaOperatoreCentrale && (
+                    {itemCorrente.firmaOperatoreCentrale ? (
                       <div className="bg-white/90 p-1 rounded border border-emerald-400 shrink-0">
                         <img
                           src={itemCorrente.firmaOperatoreCentrale}
@@ -187,6 +190,10 @@ export const ModalAnteprimaMultipla: React.FC<ModalAnteprimaMultiplaProps> = ({
                           className="h-6 w-auto max-w-[80px] object-contain"
                         />
                       </div>
+                    ) : (
+                      <span className="px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold text-[10px] shrink-0">
+                        ✓ Firma registrata
+                      </span>
                     )}
                   </div>
                 ) : (
@@ -238,10 +245,14 @@ export const ModalAnteprimaMultipla: React.FC<ModalAnteprimaMultiplaProps> = ({
                     <span className="text-[10px] text-slate-400 block font-bold uppercase">Firma Operatore Centrale</span>
                     <span className="text-slate-200 font-bold">{itemCorrente.operatoreCentraleNome || nomeOperatore}</span>
                   </div>
-                  {itemCorrente.firmaOperatoreCentrale ? (
-                    <div className="bg-white/90 p-0.5 rounded border border-emerald-400 shrink-0">
-                      <img src={itemCorrente.firmaOperatoreCentrale} alt="Firma Centrale" className="h-5 w-auto max-w-[70px] object-contain" />
-                    </div>
+                  {isFirmatoCentrale(itemCorrente) ? (
+                    itemCorrente.firmaOperatoreCentrale ? (
+                      <div className="bg-white/90 p-0.5 rounded border border-emerald-400 shrink-0">
+                        <img src={itemCorrente.firmaOperatoreCentrale} alt="Firma Centrale" className="h-5 w-auto max-w-[70px] object-contain" />
+                      </div>
+                    ) : (
+                      <span className="text-[10px] text-emerald-400 font-bold">✓ Firma registrata</span>
+                    )
                   ) : (
                     <span className="text-[10px] text-amber-400 font-bold">✍️ In attesa di firma</span>
                   )}

@@ -899,9 +899,9 @@ function fitPayloadWithinFirestoreLimit(shardId: string, payload: Record<string,
     }
   } else if (shardId === 'servizi' && Array.isArray(copy.serviziArchivio)) {
     const list = copy.serviziArchivio.map((item: any, idx: number) => {
-      if (!item || typeof item !== 'object' || idx < 5) return item;
+      if (!item || typeof item !== 'object' || idx < 15) return item;
       const lean = { ...item };
-      if (typeof lean.firmaOperatoreCentrale === 'string' && lean.firmaOperatoreCentrale.length > 4000) {
+      if (typeof lean.firmaOperatoreCentrale === 'string' && lean.firmaOperatoreCentrale.length > 24000) {
         lean.firmaOperatoreCentrale = undefined;
       }
       if (lean.fotoDocumento) lean.fotoDocumento = undefined;

@@ -192,7 +192,8 @@ function scoreServizioRecord(item: any): number {
   if (!item || typeof item !== 'object') return 0;
   let score = 0;
   if (item.inAttesaInizio === false) score += 100;
-  if (item.firmaOperatoreCentrale) score += 40;
+  if (item.firmaOperatoreCentrale || (item.operatoreCentraleNome && item.dataFirmaCentrale)) score += 40;
+  if (item.visionatoDaCentrale) score += 5;
   if (item.tempi && typeof item.tempi === 'object') {
     score += Object.values(item.tempi).filter(Boolean).length * 10;
   }
@@ -254,12 +255,42 @@ export function mergeServiziArchivioSafe(
     const presaVisionePatch = presaVisioneAutonomo
       ? { presaVisioneCentraleAutonomo: presaVisioneAutonomo }
       : {};
+    const existingFirmaImg =
+      typeof existing.firmaOperatoreCentrale === 'string' && existing.firmaOperatoreCentrale.trim().length > 0
+        ? existing.firmaOperatoreCentrale
+        : undefined;
+    const incomingFirmaImg =
+      typeof item.firmaOperatoreCentrale === 'string' && item.firmaOperatoreCentrale.trim().length > 0
+        ? item.firmaOperatoreCentrale
+        : undefined;
+    const firmaOperatoreCentrale = incomingFirmaImg || existingFirmaImg;
+    const operatoreCentraleNome =
+      (typeof item.operatoreCentraleNome === 'string' && item.operatoreCentraleNome.trim()) ||
+      (typeof existing.operatoreCentraleNome === 'string' && existing.operatoreCentraleNome.trim()) ||
+      undefined;
+    const dataFirmaCentrale =
+      (typeof item.dataFirmaCentrale === 'string' && item.dataFirmaCentrale.trim()) ||
+      (typeof existing.dataFirmaCentrale === 'string' && existing.dataFirmaCentrale.trim()) ||
+      undefined;
+    const visionatoDaCentrale = Boolean(
+      existing.visionatoDaCentrale ||
+        item.visionatoDaCentrale ||
+        firmaOperatoreCentrale ||
+        (operatoreCentraleNome && dataFirmaCentrale)
+    );
+    const firmaCentralePatch = {
+      ...(firmaOperatoreCentrale ? { firmaOperatoreCentrale } : {}),
+      ...(operatoreCentraleNome ? { operatoreCentraleNome } : {}),
+      ...(dataFirmaCentrale ? { dataFirmaCentrale } : {}),
+      ...(visionatoDaCentrale ? { visionatoDaCentrale: true } : {}),
+    };
     if (incomingScore > existingScore) {
       byKey.set(key, {
         ...existing,
         ...item,
         ...appToMePatch,
         ...presaVisionePatch,
+        ...firmaCentralePatch,
         tempi: { ...(existing.tempi || {}), ...(item.tempi || {}) },
       });
     } else {
@@ -268,6 +299,7 @@ export function mergeServiziArchivioSafe(
         ...existing,
         ...appToMePatch,
         ...presaVisionePatch,
+        ...firmaCentralePatch,
         tempi: { ...(item.tempi || {}), ...(existing.tempi || {}) },
       });
     }
@@ -6831,6 +6863,21 @@ class RealtimeService {
                 );
           extraPendingList.push(pendItem);
         }
+        const localSignedOrViewed = (Array.isArray(this.cloudState.serviziArchivio) ? this.cloudState.serviziArchivio : []).filter(
+          (s: any) =>
+            s &&
+            (s.codice || s.id) &&
+            !codiciElim.includes(String(s.codice || '').trim()) &&
+            !codiciElim.includes(String(s.id || '').trim()) &&
+            Boolean(
+              s.firmaOperatoreCentrale ||
+                (s.operatoreCentraleNome && s.dataFirmaCentrale) ||
+                s.visionatoDaCentrale
+            )
+        );
+        if (localSignedOrViewed.length > 0) {
+          extraPendingList.push(...localSignedOrViewed);
+        }
         const puliti = mergeServiziArchivioSafe(payload.serviziArchivio, extraPendingList, codiciElim);
         this.cloudState.serviziArchivio = puliti;
         this.cloudState.codiciEliminati = codiciElim;
@@ -10507,21 +10554,87 @@ class RealtimeService {
         break;
       }
       case 'CENTRALE_SIGN_SERVICES': {
-        const current = Array.isArray(this.cloudState.serviziArchivio) ? [...this.cloudState.serviziArchivio] : [];
-        const idSet = new Set(Array.isArray(data?.ids) ? data.ids : []);
-        const updated = current.map((s: any) =>
-          idSet.has(s.id) || idSet.has(s.codice)
-            ? {
-                ...s,
-                firmaOperatoreCentrale: data.firmaBase64,
-                operatoreCentraleNome: data.operatoreNome,
-                dataFirmaCentrale: formatDateTimeItaly(),
-                visionatoDaCentrale: true,
-              }
-            : s
+        const baseCloud =
+          Array.isArray(this.cloudState.serviziArchivio) && this.cloudState.serviziArchivio.length > 0
+            ? [...this.cloudState.serviziArchivio]
+            : readServiziArchivioFromLocalStorage();
+        const idSet = new Set(
+          (Array.isArray(data?.ids) ? data.ids : [])
+            .map((v: any) => String(v || '').trim())
+            .filter(Boolean)
         );
+        const dataFirma =
+          typeof data?.dataFirmaCentrale === 'string' && data.dataFirmaCentrale.trim()
+            ? data.dataFirmaCentrale.trim()
+            : formatDateTimeItaly();
+        const operatoreNome =
+          typeof data?.operatoreNome === 'string' && data.operatoreNome.trim()
+            ? data.operatoreNome.trim()
+            : 'Centrale Operativa';
+        const updated = baseCloud.map((s: any) => {
+          const sId = String(s?.id || '').trim();
+          const sCod = String(s?.codice || '').trim();
+          if ((sId && idSet.has(sId)) || (sCod && idSet.has(sCod))) {
+            return {
+              ...s,
+              firmaOperatoreCentrale: data.firmaBase64,
+              operatoreCentraleNome: operatoreNome,
+              dataFirmaCentrale: dataFirma,
+              visionatoDaCentrale: true,
+            };
+          }
+          return s;
+        });
+        this.cloudState.serviziArchivio = updated;
         saveServiziArchivioToLocalStorage(updated);
         this.scheduleShardWrite('servizi', { serviziArchivio: updated });
+        if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+          void this.flushShardToPinSync('servizi', false, true);
+        }
+        if (this.firebaseSession.isAuthorized) {
+          void this.flushShardToFirestore('servizi');
+        }
+        this.emit('SERVIZI_ARCHIVIO_UPDATED', {
+          serviziArchivio: updated,
+          codiciEliminati: this.getCodiciEliminatiCached(),
+        });
+        break;
+      }
+      case 'CENTRALE_MARK_VIEWED': {
+        const baseCloud =
+          Array.isArray(this.cloudState.serviziArchivio) && this.cloudState.serviziArchivio.length > 0
+            ? [...this.cloudState.serviziArchivio]
+            : readServiziArchivioFromLocalStorage();
+        const idSet = new Set(
+          (Array.isArray(data?.ids) ? data.ids : [])
+            .map((v: any) => String(v || '').trim())
+            .filter(Boolean)
+        );
+        if (idSet.size === 0) break;
+        let changed = false;
+        const updated = baseCloud.map((s: any) => {
+          const sId = String(s?.id || '').trim();
+          const sCod = String(s?.codice || '').trim();
+          if (((sId && idSet.has(sId)) || (sCod && idSet.has(sCod))) && !s.visionatoDaCentrale) {
+            changed = true;
+            return { ...s, visionatoDaCentrale: true };
+          }
+          return s;
+        });
+        if (!changed) break;
+        this.cloudState.serviziArchivio = updated;
+        saveServiziArchivioToLocalStorage(updated);
+        this.scheduleShardWrite('servizi', { serviziArchivio: updated });
+        if (this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured') {
+          void this.flushShardToPinSync('servizi', false, true);
+        }
+        if (this.firebaseSession.isAuthorized) {
+          void this.flushShardToFirestore('servizi');
+        }
+        this.emit('SERVIZI_ARCHIVIO_UPDATED', {
+          serviziArchivio: updated,
+          codiciEliminati: this.getCodiciEliminatiCached(),
+        });
         break;
       }
       case 'CENTRALE_UPDATE_ARCHIVED_SERVICE': {
@@ -13113,6 +13226,11 @@ class RealtimeService {
         }).catch(() => {});
       } catch {}
     }
+  }
+
+  public centraleMarkViewed(ids: string[]) {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    this.send('CENTRALE_MARK_VIEWED', { ids });
   }
 
   public centraleUpdateArchivedService(servizio: any) {
