@@ -4,6 +4,7 @@
 // authenticate both Centrale/Admin operators and PIN-only volunteer smartphones.
 
 import { auth, getCachedVolunteerPinHashes, resolveVolunteerPinHashesWithRosterFallback } from '../services/firebase';
+import { isDemoModeActive } from '../services/demoMode';
 import { buildPinResetHash } from './hashReset';
 import {
   TELEFONI_SERVIZIO_SESSION_KEY,
@@ -110,6 +111,7 @@ async function waitForAuthStateReady(timeoutMs: number = 900): Promise<void> {
 
 export async function getApiAuthHeaders(forceRefreshToken: boolean = false): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
+  if (isDemoModeActive()) return headers;
 
   // 1. Firebase Auth ID Token (for Google-signed Admin / Centrale Operator terminals)
   try {
@@ -238,7 +240,7 @@ async function performAuthenticatedFetch(
 
 export async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const nativeFetch = window.fetch.bind(window);
-  if (!isProtectedSameOriginApiRequest(input)) {
+  if (isDemoModeActive() || !isProtectedSameOriginApiRequest(input)) {
     return nativeFetch(input, init);
   }
   try {
@@ -249,7 +251,7 @@ export async function authFetch(input: RequestInfo | URL, init?: RequestInit): P
 }
 
 export function installApiAuthFetchInterceptor(): void {
-  if (typeof window === 'undefined' || interceptorInstalled || typeof window.fetch !== 'function') {
+  if (isDemoModeActive() || typeof window === 'undefined' || interceptorInstalled || typeof window.fetch !== 'function') {
     return;
   }
   interceptorInstalled = true;

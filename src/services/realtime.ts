@@ -3,6 +3,7 @@
 // 2. WebSocket & HTTP Polling -> Sincronizzazione locale/Express (tsx server.ts / Cloud Server dedicato)
 
 import { authFetch, setApiAuthPinSyncToken } from '../utils/apiAuthFetch';
+import { isDemoModeActive } from './demoMode';
 import { isVolontarioInSezione } from '../utils/turniSezioniHelper';
 import { hasProfiloCentraleOperativa } from '../constants/macroCategorie';
 import {
@@ -797,6 +798,8 @@ class RealtimeService {
     accessLevel: 'operator' | 'volunteer' | 'none';
     error?: string;
   }> | null = null;
+  private pinSyncAuthInFlightSignature: string | null = null;
+  private pinSyncAuthGeneration: number = 0;
 
   // Cache unificata dello stato cloud tra tutti gli shard / server
   private cloudState: Record<string, any> = {};
@@ -875,6 +878,29 @@ class RealtimeService {
 
   constructor() {
     capturePublicUrlIfApplicable();
+    if (isDemoModeActive()) {
+      this.connectionStatus = 'disconnected';
+      try {
+        const readArr = (k: string): any[] => {
+          const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null;
+          if (!raw) return [];
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        };
+        this.cloudState.volontari = readArr('CROCE_ORO_VOLONTARI');
+        this.cloudState.sedi = readArr('CROCE_ORO_SEDI_COMPLETE');
+        this.cloudState.mezziFlotta = readArr('CROCE_ORO_MEZZI_FLOTTA');
+        this.cloudState.serviziArchivio = readArr('CROCE_ORO_SERVIZI_ARCHIVIO');
+        this.cloudState.bacheca = readArr('CROCE_ORO_BACHECA_COMUNICAZIONI');
+        this.cloudState.magazzinoVestiario = readArr('CROCE_ORO_MAG_VESTIARIO');
+        this.cloudState.contatti = readArr('CROCE_ORO_CONTATTI_ESTERNI');
+        this.cloudState.ricevuteContabilita = readArr('CROCE_ORO_RICEVUTE_CONTABILITA');
+        this.cloudState.noteDiDebito = readArr('CROCE_ORO_NOTE_DEBITO');
+        this.cloudState.serviziCestino = readArr('CROCE_ORO_SERVIZI_CESTINO');
+        this.cloudState.codiciEliminati = [];
+      } catch {}
+      return;
+    }
     this.cloudState.codiciServiziChiusi = this.readCodiciServiziChiusiLocal();
     this.hydratePendingAutonomousMissionFromStorage();
     this.loadOfflineQueueFromStorage();
@@ -2309,7 +2335,7 @@ class RealtimeService {
   }
 
   private initFirebaseRealtime() {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isDemoModeActive()) return;
     try {
       const view = this.detectStandalonePublicView();
       // Attacca solo i listener strettamente necessari per la vista corrente (zero spreco di letture Firestore su TV/Raspberry/Check-in)
@@ -4235,7 +4261,7 @@ class RealtimeService {
     sezioneTargetId?: string;
     destinatariVolontariIds?: string[];
   }): Promise<void> {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isDemoModeActive()) return;
     const rateKey = `${params.kind}:${params.id || params.titolo}`;
     const lastSent = this.lastBachecaPushSentByPost.get(rateKey) || 0;
     if (Date.now() - lastSent < 4000) return;
@@ -4326,7 +4352,7 @@ class RealtimeService {
     targetVolontariIds?: string[];
     tipo?: string;
   }): Promise<void> {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isDemoModeActive()) return;
     const rateKey = `presidente:${params.id || params.title}`;
     const lastSent = this.lastBachecaPushSentByPost.get(rateKey) || 0;
     if (Date.now() - lastSent < 3000) return;
@@ -4412,7 +4438,7 @@ class RealtimeService {
     includeAdminRoles?: boolean;
     useServerSubscriptions?: boolean;
   }): Promise<void> {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isDemoModeActive()) return;
     const useServerSubs = Boolean(params.useServerSubscriptions);
     if (!this.firebaseSession.isAuthorized && !useServerSubs) return;
     const rateKey = `${params.tipo}:${params.codice || params.turnoId || params.title.slice(0, 32)}`;
@@ -7250,6 +7276,9 @@ class RealtimeService {
     if (shardId === 'config') {
       this.persistConfigShardCacheToLocalStorage();
     }
+    if (isDemoModeActive()) {
+      return;
+    }
 
     const hasFirestoreWriter = Boolean(this.firebaseSession.isAuthorized);
     const hasPinSyncWriter = Boolean(this.pinSyncActive && this.pinSyncStorageMode !== 'unconfigured');
@@ -7456,18 +7485,37 @@ class RealtimeService {
     return resp;
   }
 
+  private computePinSyncAuthSignature(): string {
+    const headers = this.buildPinSyncAuthHeaders(true);
+    if (headers['Authorization']) {
+      return `tok:${headers['Authorization'].slice(-24)}`;
+    }
+    const volId = headers['X-Croce-Oro-Vol-Id'] || '';
+    const pinHash = headers['X-Croce-Oro-Pin-Hash'] || '';
+    const pinHashAlt = headers['X-Croce-Oro-Pin-Hash-Alt'] || '';
+    const adminHash = headers['X-Croce-Oro-Admin-Pin-Hash'] || '';
+    if (!volId && !pinHash && !adminHash) {
+      return 'anon';
+    }
+    return `v:${volId}|p:${pinHash}|a:${pinHashAlt}|adm:${adminHash}`;
+  }
+
   public async activatePinCloudSync(forcePull = true): Promise<{
     active: boolean;
     storageMode: 'postgres' | 'file' | 'unconfigured' | 'unknown';
     accessLevel: 'operator' | 'volunteer' | 'none';
     error?: string;
   }> {
-    if (typeof window === 'undefined') {
+    if (typeof window === 'undefined' || isDemoModeActive()) {
       return { active: false, storageMode: 'unknown', accessLevel: 'none' };
     }
-    if (this.pinSyncAuthInFlight) {
+    const authSignature = this.computePinSyncAuthSignature();
+    if (this.pinSyncAuthInFlight && this.pinSyncAuthInFlightSignature === authSignature) {
       return this.pinSyncAuthInFlight;
     }
+
+    const generation = ++this.pinSyncAuthGeneration;
+    const isStale = () => generation !== this.pinSyncAuthGeneration;
 
     const runAuth = async (): Promise<{
       active: boolean;
@@ -7482,6 +7530,13 @@ class RealtimeService {
           body: JSON.stringify({ action: 'auth' }),
         });
         const json: any = await resp.json().catch(() => null);
+        if (isStale()) {
+          return {
+            active: this.pinSyncActive,
+            storageMode: this.pinSyncStorageMode,
+            accessLevel: this.pinSyncAccessLevel,
+          };
+        }
         if (json?.storageMode) {
           this.pinSyncStorageMode = json.storageMode;
         }
@@ -7515,6 +7570,13 @@ class RealtimeService {
           }
           if (forcePull) {
             await this.pullPinSyncShards(true);
+            if (isStale()) {
+              return {
+                active: this.pinSyncActive,
+                storageMode: this.pinSyncStorageMode,
+                accessLevel: this.pinSyncAccessLevel,
+              };
+            }
           }
           if (!this.pinSyncReadyEmitted) {
             this.pinSyncReadyEmitted = true;
@@ -7536,18 +7598,31 @@ class RealtimeService {
           const probe = await fetch(`${this.getPinSyncEndpointUrl()}?action=status`, { cache: 'no-store' })
             .then((r) => r.json())
             .catch(() => null);
+          if (isStale()) {
+            return {
+              active: this.pinSyncActive,
+              storageMode: this.pinSyncStorageMode,
+              accessLevel: this.pinSyncAccessLevel,
+            };
+          }
           if (probe?.storageMode) {
             this.pinSyncStorageMode = probe.storageMode;
           }
         }
 
-        // Se il server Vercel non ha ancora Postgres collegato, informa chiaramente l'utente
+        // Se il server Vercel non ha ancora Postgres collegato o ha restituito un errore, conserva il motivo reale
         const effectiveError =
           this.pinSyncStorageMode === 'unconfigured'
             ? 'Su Vercel manca ancora il database Postgres collegato (Vercel → Storage → Create Database → Neon Postgres + Redeploy).'
-            : json?.error;
+            : json?.error ||
+              (resp.ok
+                ? 'Risposta non valida dal server di sincronizzazione (/api/pin-sync).'
+                : `Errore server sincronizzazione (HTTP ${resp.status}).`);
 
         this.pinSyncActive = false;
+        if (this.hasLocalPinSession() && effectiveError) {
+          this.lastError = effectiveError;
+        }
         this.recomputeConnectionStatus();
         return {
           active: false,
@@ -7556,17 +7631,31 @@ class RealtimeService {
           error: effectiveError,
         };
       } catch (err: any) {
+        const errMsg =
+          err?.name === 'AbortError'
+            ? 'Timeout di connessione verso il server di sincronizzazione (/api/pin-sync).'
+            : err?.message || 'Errore di rete verso il server di sincronizzazione.';
+        if (!isStale()) {
+          this.pinSyncActive = false;
+          if (this.hasLocalPinSession()) {
+            this.lastError = errMsg;
+          }
+          this.recomputeConnectionStatus();
+        }
         return {
           active: false,
           storageMode: this.pinSyncStorageMode,
           accessLevel: this.pinSyncAccessLevel,
-          error: err?.message,
+          error: errMsg,
         };
       }
     };
 
-    this.pinSyncAuthInFlight = runAuth().finally(() => {
+    this.pinSyncAuthInFlightSignature = authSignature;
+    const authPromise = runAuth().finally(() => {
+      if (isStale()) return;
       this.pinSyncAuthInFlight = null;
+      this.pinSyncAuthInFlightSignature = null;
       this.pinSyncInitialCheckDone = true;
       if (!this.hasActiveCloudWriteChannel() && this.firebaseSession.ready) {
         this.escalatePendingShardsIfNoCloudChannel();
@@ -7574,7 +7663,8 @@ class RealtimeService {
         this.emitCloudSaveStatus();
       }
     });
-    return this.pinSyncAuthInFlight;
+    this.pinSyncAuthInFlight = authPromise;
+    return authPromise;
   }
 
   private setPinSyncTokenState(token: string | null): void {
@@ -7583,6 +7673,9 @@ class RealtimeService {
   }
 
   public deactivatePinCloudSync() {
+    this.pinSyncAuthGeneration += 1;
+    this.pinSyncAuthInFlight = null;
+    this.pinSyncAuthInFlightSignature = null;
     this.setPinSyncTokenState(null);
     this.pinSyncActive = false;
     this.pinSyncAccessLevel = 'none';
@@ -7596,7 +7689,7 @@ class RealtimeService {
   }
 
   private startPinSyncPolling() {
-    if (this.pinSyncPollTimer || typeof window === 'undefined') return;
+    if (isDemoModeActive() || this.pinSyncPollTimer || typeof window === 'undefined') return;
     // Polling alleggerito ogni 15 secondi (riduce ~70% le chiamate Vercel/Postgres; ritorno in primo piano forza già un pull immediato)
     this.pinSyncPollTimer = setInterval(() => {
       if (!this.pinSyncActive || this.pinSyncStorageMode === 'unconfigured') return;
@@ -7843,7 +7936,7 @@ class RealtimeService {
   }
 
   public async mirrorLoadedCloudStateToPinSync(): Promise<void> {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isDemoModeActive()) return;
     if (!this.pinSyncActive) {
       const res = await this.activatePinCloudSync(false);
       if (!res.active || res.accessLevel !== 'operator') return;
@@ -8494,6 +8587,7 @@ class RealtimeService {
   }
 
   public async connectGoogleCloudSync(): Promise<FirebaseSessionState> {
+    if (isDemoModeActive()) return this.firebaseSession;
     await signInWithGoogleCloudSync();
     // onAuthStateChanged aggiornerà session & listener automaticamente
     return this.firebaseSession;
@@ -8998,7 +9092,7 @@ class RealtimeService {
   }
 
   public connect() {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isDemoModeActive()) return;
 
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
@@ -9498,7 +9592,7 @@ class RealtimeService {
 
   // Polling automatico di sicurezza su backend Express (su Vercel statico usa solo listener Firestore live + rete di sicurezza ogni 15 min)
   private startFallbackPolling() {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isDemoModeActive()) return;
     if (this.isServerlessStaticHost()) {
       // Su hosting statico Vercel (www.croceoro.org) i listener Firestore onSnapshot (incl. pin_reset_profiles) sono già in tempo reale.
       // Mantiene solo una verifica di sicurezza ogni 15 minuti a tab visibile invece di interrogare Firestore ogni 20 secondi!
@@ -11360,6 +11454,12 @@ class RealtimeService {
   }
 
   public send(type: string, data: any = {}) {
+    if (isDemoModeActive()) {
+      if (type !== 'PTT_AUDIO_CHUNK' && type !== 'PING') {
+        this.applyLocalEventToShards(type, data);
+      }
+      return true;
+    }
     const payload = JSON.stringify({ type, data });
 
     // Streaming audio HD in diretta stile Zello/BTtalk:

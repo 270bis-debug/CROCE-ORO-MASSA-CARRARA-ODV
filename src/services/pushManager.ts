@@ -4,6 +4,7 @@
 import { realtime } from './realtime';
 import { savePushSubscriptionFirestore } from './firebase';
 import { authFetch } from '../utils/apiAuthFetch';
+import { isDemoModeActive } from './demoMode';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -131,6 +132,9 @@ export async function attivaServiceWorkerEPush(
   errorDetail?: string;
 }> {
   const inIframe = isRunningInEmbeddedIframe();
+  if (isDemoModeActive()) {
+    return { supported: false, permission: 'default', subscribed: false, inIframe, reason: 'demo_mode' };
+  }
   if (typeof window === 'undefined') {
     return { supported: false, permission: 'denied', subscribed: false, inIframe };
   }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Radio, Car, Lock, ChevronRight, KeyRound, UserPlus, Clock, ShieldCheck, CheckCircle2, AlertTriangle, Users, Globe, Fingerprint, Smartphone, Truck, Building2, MapPin, Link2 } from 'lucide-react';
 import { CroceOroLogo } from './CroceOroLogo';
 import { realtime, ConnectionInfo } from '../services/realtime';
+import { isDemoPin, enterDemoMode } from '../services/demoMode';
 import { APP_VERSION_LABEL } from '../version';
 import { Volontario } from './DatabaseVolontariModal';
 import { ModalRegistrazioneOperatoreCentrale } from './ModalRegistrazioneOperatoreCentrale';
@@ -174,6 +175,14 @@ export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
       return;
     }
 
+    // Accesso dedicato Modalità Demo locale (PIN 9999) — sandbox isolata in memoria senza cloud
+    if (isDemoPin(pin)) {
+      setAdminTentativiErrati(0);
+      setPinInput('');
+      enterDemoMode();
+      return;
+    }
+
     const presidenteVolontario = volontari.find(
       v => (v.caricaConsiglioDirettivo && v.caricaConsiglioDirettivo.toLowerCase().includes('presidente')) ||
            (v.qualifica && v.qualifica.toLowerCase().includes('presidente'))
@@ -223,6 +232,13 @@ export const SchermataSceltaRuolo: React.FC<SchermataSceltaRuoloProps> = ({
 
     if (!pin) {
       setErrorePin(`Inserisci il PIN per ${op.nome} ${op.cognome}.`);
+      return;
+    }
+
+    // Accesso dedicato Modalità Demo locale (PIN 9999) — sandbox isolata in memoria senza cloud
+    if (isDemoPin(pin)) {
+      setPinInput('');
+      enterDemoMode();
       return;
     }
 

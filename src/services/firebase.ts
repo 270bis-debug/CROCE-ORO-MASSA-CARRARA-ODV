@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { isDemoModeActive } from './demoMode';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -28,6 +29,7 @@ import {
   limit,
   onSnapshot,
   serverTimestamp,
+  disableNetwork,
   Unsubscribe
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -97,7 +99,11 @@ const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 if (typeof window !== 'undefined') {
-  setPersistence(auth, browserLocalPersistence).catch(() => {});
+  if (isDemoModeActive()) {
+    disableNetwork(db).catch(() => {});
+  } else {
+    setPersistence(auth, browserLocalPersistence).catch(() => {});
+  }
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
@@ -124,6 +130,9 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
 // Mandatory connection check on initial boot per Firebase integration spec
 export async function testFirestoreConnection(): Promise<{ reachable: boolean; error?: string }> {
+  if (isDemoModeActive()) {
+    return { reachable: false, error: 'demo_mode' };
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return { reachable: true };
@@ -138,7 +147,7 @@ export async function testFirestoreConnection(): Promise<{ reachable: boolean; e
   }
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !isDemoModeActive()) {
   testFirestoreConnection().catch(() => {});
 }
 
@@ -547,6 +556,19 @@ export async function revocaOperatoreCloud(targetUid: string): Promise<void> {
 }
 
 export function subscribeToFirebaseAuth(callback: (state: FirebaseSessionState) => void): () => void {
+  if (isDemoModeActive()) {
+    callback({
+      ready: true,
+      user: null,
+      email: null,
+      uid: null,
+      displayName: null,
+      isAdmin: false,
+      isAuthorized: false,
+      status: 'signed_out',
+    });
+    return () => {};
+  }
   if (typeof window !== 'undefined') {
     getRedirectResult(auth)
       .then((res) => {
@@ -571,6 +593,9 @@ export function listenShardDoc(
   onData: (exists: boolean, data: any, fromLocalPendingWrite: boolean) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (isDemoModeActive()) {
+    return () => {};
+  }
   const path = `sync_shards/${shardId}`;
   return onSnapshot(
     doc(db, 'sync_shards', shardId),
@@ -742,6 +767,9 @@ async function readShardDocViaRest(shardId: string): Promise<{ exists: boolean; 
 }
 
 export async function readShardDocFromServer(shardId: string): Promise<{ exists: boolean; data: any }> {
+  if (isDemoModeActive()) {
+    return { exists: false, data: null };
+  }
   const path = `sync_shards/${shardId}`;
   try {
     if (Date.now() < preferRestShardWritesUntil) {
@@ -1139,6 +1167,9 @@ export async function writeShardDoc(
   alreadyExists: boolean,
   options?: { preferRest?: boolean; keepalive?: boolean }
 ): Promise<number> {
+  if (isDemoModeActive()) {
+    return knownCurrentVersion;
+  }
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     throw new Error('Utente non autenticato su Firebase Auth');
@@ -1333,6 +1364,7 @@ export async function creaTicketResetPinFirestore(params: {
   qualifica: string;
   pinProvvisorio: string;
 }): Promise<boolean> {
+  if (isDemoModeActive()) return false;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     return false;
@@ -1466,6 +1498,7 @@ export function syncPinResetProfilesFirestore(
   }>,
   skipIds?: Set<string>
 ): Promise<void> {
+  if (isDemoModeActive()) return Promise.resolve();
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !Array.isArray(volontari)) {
     return Promise.resolve();
@@ -1648,6 +1681,9 @@ export async function completaResetPinProfiloFirestore(
   verifyingProofHash: string,
   nuovoPin: string
 ): Promise<{ ok: boolean; code?: string; message?: string }> {
+  if (isDemoModeActive()) {
+    return { ok: false, code: 'demo_mode', message: 'Modalità Demo locale: operazione cloud disabilitata.' };
+  }
   const volId = (volunteerId || '').trim();
   const proof = (verifyingProofHash || '').trim().toLowerCase();
   const pinNuovo = String(nuovoPin || '').trim();
@@ -1958,6 +1994,7 @@ export async function writeRadioSlotDoc(params: {
   senderVolunteerId?: string;
   verifyingPinHashes?: Array<string | undefined | null>;
 }): Promise<boolean> {
+  if (isDemoModeActive()) return false;
   const user = auth.currentUser;
   const isAuthOperator = Boolean(user && user.emailVerified);
   const cleanPayload = sanitizeForFirestore(params.payload || {});
@@ -2140,6 +2177,7 @@ export async function savePushSubscriptionFirestore(params: {
   authKey: string;
   verifyingPinHashes?: Array<string | undefined | null>;
 }): Promise<boolean> {
+  if (isDemoModeActive()) return false;
   const endpoint = String(params.endpoint || '').trim();
   const p256dh = String(params.p256dh || '').trim();
   const authKey = String(params.authKey || '').trim();
@@ -2909,6 +2947,9 @@ export async function readPublicVolunteerRosterFromServer(): Promise<{
   data: PublicVolunteerRosterDoc | null;
   status?: 'ok' | 'not_found' | 'error';
 }> {
+  if (isDemoModeActive()) {
+    return { exists: false, data: null, status: 'not_found' };
+  }
   // 1. Canale primario ultra-rapido HTTPS REST (100% immune da blocchi WebChannel/IndexedDB su iPhone Safari)
   const restRes = await readPublicVolunteerRosterViaRest();
   if (restRes.status === 'ok' || restRes.status === 'not_found') {

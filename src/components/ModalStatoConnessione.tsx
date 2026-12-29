@@ -48,6 +48,7 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
 
   const [authLoading, setAuthLoading] = useState(false);
   const [pinSyncLoading, setPinSyncLoading] = useState(false);
+  const [pinSyncMsg, setPinSyncMsg] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const [authMsg, setAuthMsg] = useState<string | null>(null);
   const [pushingCloud, setPushingCloud] = useState(false);
   const [pullingCloud, setPullingCloud] = useState(false);
@@ -160,22 +161,29 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
 
   const handleAttivaPinSync = async () => {
     setPinSyncLoading(true);
+    setPinSyncMsg(null);
     setAuthMsg(null);
     try {
       const res = await realtime.activatePinCloudSync(true);
       if (res.active) {
         const storageLabel = res.storageMode === 'postgres' ? 'PostgreSQL Cloud' : 'Server Locale';
         const roleLabel = res.accessLevel === 'operator' ? 'Operatore/Dirigente (tutti i DB)' : 'Volontario (missioni, turni, bacheca)';
-        setAuthMsg(`✅ Sincronizzazione Solo PIN attiva su ${storageLabel} — Profilo: ${roleLabel}.`);
+        const msg = `✅ Sincronizzazione Solo PIN attiva su ${storageLabel} — Profilo: ${roleLabel}.`;
+        setPinSyncMsg({ kind: 'ok', text: msg });
+        setAuthMsg(msg);
       } else if (res.storageMode === 'unconfigured') {
-        setAuthMsg(
-          '⚠️ Su Vercel manca ancora il database Postgres collegato: apri Vercel → Storage → Create Database → Neon Postgres (gratuito) e poi fai Redeploy.'
-        );
+        const msg = '⚠️ Su Vercel manca ancora il database Postgres collegato: apri Vercel → Storage → Create Database → Neon Postgres (gratuito) e poi fai Redeploy.';
+        setPinSyncMsg({ kind: 'warn', text: msg });
+        setAuthMsg(msg);
       } else {
-        setAuthMsg(`⚠️ ${res.error || 'Accedi prima nell’app con il tuo PIN personale per attivare il Cloud Sync.'}`);
+        const msg = `⚠️ ${res.error || 'Accedi prima nell’app con il tuo PIN personale per attivare il Cloud Sync.'}`;
+        setPinSyncMsg({ kind: 'err', text: msg });
+        setAuthMsg(msg);
       }
     } catch (err: any) {
-      setAuthMsg(`❌ Errore attivazione Sync PIN: ${err?.message || 'imprevisto'}`);
+      const msg = `❌ Errore attivazione Sync PIN: ${err?.message || 'imprevisto'}`;
+      setPinSyncMsg({ kind: 'err', text: msg });
+      setAuthMsg(msg);
     } finally {
       setPinSyncLoading(false);
     }
@@ -651,6 +659,20 @@ export const ModalStatoConnessione: React.FC<ModalStatoConnessioneProps> = ({
                   <KeyRound className="w-4 h-4" />
                   <span>{pinSyncLoading ? 'Connessione PIN...' : 'Attiva / Ricollega Sync Solo PIN'}</span>
                 </button>
+              </div>
+            )}
+
+            {(pinSyncMsg || (!isPinCloud && info.lastError)) && (
+              <div
+                className={`p-2.5 rounded-xl border text-[11px] leading-relaxed whitespace-pre-line ${
+                  pinSyncMsg?.kind === 'ok'
+                    ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                    : pinSyncMsg?.kind === 'warn'
+                    ? 'bg-amber-950/50 border-amber-500/40 text-amber-200'
+                    : 'bg-red-950/50 border-red-500/40 text-red-200'
+                }`}
+              >
+                {pinSyncMsg ? pinSyncMsg.text : `⚠️ ${info.lastError}`}
               </div>
             )}
           </div>

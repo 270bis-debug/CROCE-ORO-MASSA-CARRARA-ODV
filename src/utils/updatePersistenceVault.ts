@@ -13,6 +13,8 @@
  * - Mantiene sincronizzato continuamente il vault su IndexedDB a ogni modifica.
  */
 
+import { isDemoModeActive } from '../services/demoMode';
+
 const VAULT_DB_NAME = 'CROCE_ORO_PERSISTENCE_VAULT_DB';
 const VAULT_DB_VERSION = 1;
 const VAULT_STORE_NAME = 'snapshots';
@@ -409,6 +411,7 @@ async function syncActiveSessionLockSnapshot(reason: string, appVersion: string)
  * immediatamente la sessione in IndexedDB (`active_session_lock` + `latest`) a latenza 0.
  */
 export async function markExplicitLoginInPersistenceVault(appVersion: string): Promise<boolean> {
+  if (isDemoModeActive()) return false;
   if (typeof window === 'undefined' || !window.localStorage) return false;
   try {
     window.localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
@@ -427,6 +430,7 @@ export async function markExplicitLoginInPersistenceVault(appVersion: string): P
  * e imposta il marker `CROCE_ORO_EXPLICIT_LOGOUT = '1'` così al riavvio non viene ripristinato il vecchio login.
  */
 export async function clearSessionKeysFromPersistenceVault(appVersion: string): Promise<boolean> {
+  if (isDemoModeActive()) return false;
   if (typeof window === 'undefined' || !window.localStorage) return false;
   if (debounceTimer) {
     clearTimeout(debounceTimer);
@@ -480,6 +484,7 @@ export async function saveLocalPersistenceVault(
   appVersion: string,
   extraSnapshotId?: string
 ): Promise<boolean> {
+  if (isDemoModeActive()) return false;
   const currentEntries = collectProtectedLocalStorageEntries();
   const currentKeyCount = Object.keys(currentEntries).length;
   if (currentKeyCount === 0) return false;
@@ -561,7 +566,7 @@ export async function bootstrapPersistenceVaultBeforeRender(
     currentVersion,
   };
 
-  if (typeof window === 'undefined') return fallbackResult;
+  if (typeof window === 'undefined' || isDemoModeActive()) return fallbackResult;
 
   requestPersistentBrowserStorage();
 
@@ -654,6 +659,7 @@ export async function bootstrapPersistenceVaultBeforeRender(
  * non sia stata parzialmente evaporata dal browser e la ripristina silenziosamente se manca.
  */
 export async function ensureActiveSessionIntegrityFromVault(): Promise<boolean> {
+  if (isDemoModeActive()) return false;
   if (typeof window === 'undefined' || !window.localStorage) return false;
   if (isExplicitlyLoggedOut()) return false;
   const currentLocal = collectSessionStorageEntries();
@@ -678,7 +684,7 @@ export async function ensureActiveSessionIntegrityFromVault(): Promise<boolean> 
  * di localStorage, cambio visibilità pagina, chiusura scheda e intervallo periodico.
  */
 export function startAutoPersistenceVault(appVersion: string): () => void {
-  if (typeof window === 'undefined' || vaultStarted) {
+  if (isDemoModeActive() || typeof window === 'undefined' || vaultStarted) {
     return () => {};
   }
   vaultStarted = true;

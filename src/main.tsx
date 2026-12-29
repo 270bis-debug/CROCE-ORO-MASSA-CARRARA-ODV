@@ -1,4 +1,5 @@
 import './polyfills';
+import { isDemoModeActive } from './services/demoMode';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
@@ -9,11 +10,14 @@ import { installApiAuthFetchInterceptor } from './utils/apiAuthFetch';
 import { bootstrapPersistenceVaultBeforeRender } from './utils/updatePersistenceVault';
 import { APP_VERSION } from './version';
 
-// Inizializza autenticazione automatica per tutte le chiamate /api/* (Firebase Bearer o PIN Volontario)
-installApiAuthFetchInterceptor();
+// In Modalità Demo (PIN 9999) non attiviamo intercettori di autenticazione reale né Service Worker/updater
+if (!isDemoModeActive()) {
+  // Inizializza autenticazione automatica per tutte le chiamate /api/* (Firebase Bearer o PIN Volontario)
+  installApiAuthFetchInterceptor();
 
-// Inizializza Service Worker e controllo aggiornamenti automatici su Android e Apple
-initPWAUpdater();
+  // Inizializza Service Worker e controllo aggiornamenti automatici su Android e Apple
+  initPWAUpdater();
+}
 
 // Rilevamento automatico superamento quota Google Maps Platform
 if (typeof window !== 'undefined') {

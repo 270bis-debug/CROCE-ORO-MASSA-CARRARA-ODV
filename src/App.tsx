@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
+import { isDemoModeActive, isDemoPin, enterDemoMode, resetDemoMode, exitDemoMode } from './services/demoMode';
 import {
   Shield,
   Phone,
@@ -9934,6 +9935,10 @@ export default function App() {
   }, [missione, sessioneTurno.attivo, sessioneTurno.volontarioId, sessioneTurno.volontarioNome, aggiornaVolontari]);
 
   const handleLogoutVolontario = (forzato: boolean | unknown = false, reasonOverride?: string) => {
+    if (isDemoModeActive()) {
+      exitDemoMode();
+      return;
+    }
     const isForzato = forzato === true;
     const reasonText = reasonOverride || (isForzato ? "Uscita volontaria / fine sessione dall'app" : "Uscita manuale dall'app");
 
@@ -13825,6 +13830,12 @@ export default function App() {
   };
 
   const handleSelectAdmin = (pin: string): boolean => {
+    // 0. Accesso dedicato Modalità Demo locale (PIN 9999) — completamente isolato dal cloud
+    if (isDemoPin(pin)) {
+      enterDemoMode();
+      return true;
+    }
+
     // 1. PIN Amministratore Fisso (4451)
     if (pin === '4451') {
       const adminData = { nome: 'Amministratore', cognome: 'Centrale', pin: '4451', isAdmin: true };
@@ -14236,6 +14247,10 @@ export default function App() {
   };
 
   const handleDisconnettiProfilo = (silenzioso = false, reasonOverride?: string) => {
+    if (isDemoModeActive()) {
+      exitDemoMode();
+      return;
+    }
     const prevOpId = utenteCentraleRef.current?.id;
     setProfiloScelto(null);
     setUtenteCentrale(null);
@@ -14254,6 +14269,10 @@ export default function App() {
   };
 
   const handleLogoutCentrale = () => {
+    if (isDemoModeActive()) {
+      exitDemoMode();
+      return;
+    }
     setAccountSimulatoId(null);
     setModalAnteprimaMonitorAperta(false);
     prevRuoloPrimaSimulazioneRef.current = null;
@@ -14477,6 +14496,13 @@ export default function App() {
   const verificaPasswordAdmin = (e: React.FormEvent) => {
     e.preventDefault();
     const pin = adminPassInput.trim();
+    if (isDemoPin(pin)) {
+      setModalAdminPass(false);
+      setAdminPassInput('');
+      setPassError(false);
+      enterDemoMode();
+      return;
+    }
     if (pin === '4451') {
       const adminData = { nome: 'Amministratore', cognome: 'Centrale', pin: '4451', isAdmin: true };
       setUtenteCentrale(adminData);
@@ -20779,6 +20805,7 @@ KM TOTALI: ${kmTot} KM`;
   // Ripristino automatico una-tantum (solo Admin Centrale): reinserisce il foglio di viaggio
   // CO-PC-BIANCO-2026-008 (20/12/2026, Cristian Nicodemi, T4607) corretto, sostituisce eventuale CO-PC-BIAMCO-2026-008 e lo sblocca da codiciEliminati.
   useEffect(() => {
+    if (isDemoModeActive()) return;
     if (restoreBianco008RanRef.current) return;
     if (ruolo !== 'admin' || !isCentraleAdmin) return;
     const TARGET_CODE = 'CO-PC-BIANCO-2026-008';
@@ -21248,6 +21275,43 @@ KM TOTALI: ${kmTot} KM`;
             <BellOff className="w-3.5 h-3.5" />
             <span>Silenzia</span>
           </button>
+        </div>
+      )}
+
+      {/* BANNER MODALITÀ DEMO LOCALE — SEMPRE VISIBILE DURANTE LA PROVA (PIN 9999) */}
+      {isDemoModeActive() && (
+        <div className="sticky top-0 z-[80] bg-gradient-to-r from-amber-600 via-orange-600 to-amber-600 border-b-2 border-amber-200 px-3 py-2 text-slate-950 shadow-xl">
+          <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-950 text-amber-300 text-[10px] font-black uppercase tracking-wider shrink-0">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                Modalità Demo
+              </span>
+              <span className="text-[11px] sm:text-xs font-black text-slate-950 truncate">
+                Dati dimostrativi salvati solo in locale — nessun dato inviato al cloud. Alla chiusura o uscita si resetta tutto.
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={resetDemoMode}
+                className="px-2.5 py-1 rounded-lg bg-slate-950/90 hover:bg-slate-900 text-amber-300 font-black text-[11px] flex items-center gap-1 shadow transition-all active:scale-95 cursor-pointer"
+                title="Ripristina i dati dimostrativi iniziali"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Azzera Demo</span>
+              </button>
+              <button
+                type="button"
+                onClick={exitDemoMode}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-red-700 font-black text-[11px] flex items-center gap-1 border border-red-700/40 shadow transition-all active:scale-95 cursor-pointer"
+                title="Esci dalla modalità demo e azzera tutte le modifiche"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>Esci dalla Demo</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
