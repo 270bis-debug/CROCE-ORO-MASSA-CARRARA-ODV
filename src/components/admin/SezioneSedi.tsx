@@ -45,7 +45,9 @@ import {
   AlertTriangle,
   Nfc,
   KeyRound,
-  RefreshCw
+  RefreshCw,
+  Upload,
+  Image as ImageIcon
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { SedeAssociativaCompleta, MezzoFlotta, ContoCorrenteSede, LuogoTimbratura, TipologiaSedeItem } from '../../types/adminTypes';
@@ -403,6 +405,10 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
   const [formLng, setFormLng] = useState(10.15121);
   const [formRaggioMetri, setFormRaggioMetri] = useState(30);
   const [formNote, setFormNote] = useState('');
+  const [formLogoBase64, setFormLogoBase64] = useState('');
+  const [formLogoNome, setFormLogoNome] = useState('');
+  const [formLogoErrore, setFormLogoErrore] = useState<string | null>(null);
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Coordinate Bancarie e Postali per il form della Sede
   const [formIntestatarioConti, setFormIntestatarioConti] = useState('CROCE ORO MASSA CARRARA ODV');
@@ -654,6 +660,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
     setFormLng(lngSafe);
     setFormRaggioMetri(getRaggioMetriSede(s, luoghiTimbratura));
     setFormNote(s.note || '');
+    setFormLogoBase64(s.logoSezioneBase64 || '');
+    setFormLogoNome(s.logoSezioneNome || '');
+    setFormLogoErrore(null);
     setFormIntestatarioConti(s.intestatarioConti || 'CROCE ORO MASSA CARRARA ODV');
     setFormBancaPoste(s.bancaPoste || 'POSTE ITALIANE');
     setFormIbanPoste(s.ibanPoste || 'IT40P0760113600001007035676');
@@ -671,6 +680,58 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
     setFormRaspberryNfcModalita(ensuredRpi.raspberryNfcModalitaLettore || 'entrambi');
     setMostraFormRpiCode(false);
     setModaleSedeAperta(true);
+  };
+
+  const handleUploadLogoSezione = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFormLogoErrore(null);
+    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) {
+      setFormLogoErrore('Formato non supportato: carica un file PNG, JPG o WEBP.');
+      e.target.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Impossibile leggere il file immagine.'));
+        reader.readAsDataURL(file);
+      });
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Immagine non valida o danneggiata.'));
+        el.src = dataUrl;
+      });
+      const maxDim = 420;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const targetW = Math.max(1, Math.round(img.width * scale));
+      const targetH = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas non disponibile.');
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const isJpeg = /image\/jpe?g/i.test(file.type);
+      const compressed = isJpeg
+        ? canvas.toDataURL('image/jpeg', 0.85)
+        : canvas.toDataURL('image/png');
+      if (compressed.length > 260_000) {
+        // Seconda compressione JPEG leggera se il PNG è ancora pesante
+        const fallbackJpg = canvas.toDataURL('image/jpeg', 0.78);
+        setFormLogoBase64(fallbackJpg);
+      } else {
+        setFormLogoBase64(compressed);
+      }
+      setFormLogoNome(file.name);
+    } catch (err: any) {
+      setFormLogoErrore(err?.message || 'Errore durante il caricamento del logo.');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   // Salva Sede
@@ -724,6 +785,8 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
             coordinate: { lat: Number(formLat), lng: Number(formLng) },
             raggioMetri: raggioSafe,
             note: formNote.trim(),
+            logoSezioneBase64: formLogoBase64 || undefined,
+            logoSezioneNome: formLogoBase64 ? formLogoNome || 'logo-sezione.png' : undefined,
             intestatarioConti: formIntestatarioConti.trim() || 'CROCE ORO MASSA CARRARA ODV',
             bancaPoste: formBancaPoste.trim() || 'POSTE ITALIANE',
             ibanPoste: formIbanPoste.trim().toUpperCase() || 'IT40P0760113600001007035676',
@@ -777,6 +840,8 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         coordinate: { lat: Number(formLat), lng: Number(formLng) },
         raggioMetri: raggioSafe,
         note: formNote.trim(),
+        logoSezioneBase64: formLogoBase64 || undefined,
+        logoSezioneNome: formLogoBase64 ? formLogoNome || 'logo-sezione.png' : undefined,
         intestatarioConti: formIntestatarioConti.trim() || 'CROCE ORO MASSA CARRARA ODV',
         bancaPoste: formBancaPoste.trim() || 'POSTE ITALIANE',
         ibanPoste: formIbanPoste.trim().toUpperCase() || 'IT40P0760113600001007035676',
@@ -1188,6 +1253,9 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               setFormLng(10.15121);
               setFormRaggioMetri(30);
               setFormNote('');
+              setFormLogoBase64('');
+              setFormLogoNome('');
+              setFormLogoErrore(null);
               setFormIntestatarioConti('CROCE ORO MASSA CARRARA ODV');
               setFormBancaPoste('POSTE ITALIANE');
               setFormIbanPoste('IT40P0760113600001007035676');
@@ -1363,13 +1431,25 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
               >
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
+                    <div className="min-w-0">
                       <span className="font-mono font-bold text-xs text-rose-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-700">
                         {s.codice}
                       </span>
                       <h4 className="font-black text-white text-base mt-1">{s.nome}</h4>
                       <span className="text-[10px] text-slate-400 uppercase font-bold">{s.tipologia}</span>
                     </div>
+                    {s.logoSezioneBase64 && (
+                      <div
+                        className="w-12 h-12 rounded-xl bg-white border border-slate-700 p-1 flex items-center justify-center shrink-0 shadow-sm"
+                        title={`Logo sezione: ${s.logoSezioneNome || s.nome}`}
+                      >
+                        <img
+                          src={s.logoSezioneBase64}
+                          alt={`Logo ${s.nome}`}
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5 text-xs text-slate-300">
@@ -3332,6 +3412,96 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                   className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-300"
                   placeholder="Eventuali note logistiche o istruzioni operative"
                 />
+              </div>
+
+              {/* LOGO DELLA SEZIONE PER ATTESTATI PDF */}
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-indigo-500/40 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                  <span className="font-bold text-xs text-indigo-300 uppercase flex items-center gap-1.5">
+                    <ImageIcon className="w-4 h-4" />
+                    <span>Logo della Sezione (per Attestati PDF)</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Opzionale • PNG / JPG / WEBP
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-16 h-16 rounded-xl border border-slate-700 bg-white/95 flex items-center justify-center shrink-0 overflow-hidden p-1">
+                      {formLogoBase64 ? (
+                        <img
+                          src={formLogoBase64}
+                          alt="Anteprima logo sezione"
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      ) : (
+                        <ImageIcon className="w-6 h-6 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      {formLogoBase64 ? (
+                        <>
+                          <div className="text-xs font-bold text-emerald-300 truncate max-w-[240px]">
+                            {formLogoNome || 'Logo caricato'}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Verrà mostrato automaticamente sugli attestati dei corsi con maggioranza di lezioni in questa sezione.
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-xs font-bold text-slate-200">
+                            Nessun logo caricato per questa sezione
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Carica il logo (ottimizzato automaticamente per i PDF) per farlo comparire sugli attestati quando questa sede ospita la maggior parte delle lezioni.
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      ref={logoFileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                      onChange={handleUploadLogoSezione}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => logoFileInputRef.current?.click()}
+                      className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{formLogoBase64 ? 'Sostituisci' : 'Carica Logo'}</span>
+                    </button>
+                    {formLogoBase64 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormLogoBase64('');
+                          setFormLogoNome('');
+                          setFormLogoErrore(null);
+                        }}
+                        className="px-2.5 py-2 rounded-xl bg-red-950/70 hover:bg-red-900 text-red-300 border border-red-800/60 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                        title="Rimuovi logo sezione"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Rimuovi</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {formLogoErrore && (
+                  <div className="text-[11px] font-bold text-red-300 bg-red-950/60 border border-red-700/60 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{formLogoErrore}</span>
+                  </div>
+                )}
               </div>
 
               {/* COORDINATE BANCARIE E POSTALI DELLA SEDE / ASSOCIAZIONE */}

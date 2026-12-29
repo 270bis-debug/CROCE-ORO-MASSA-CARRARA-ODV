@@ -6,6 +6,7 @@ import {
   ModelloAttestatoCategoria,
   PartecipanteCorso,
   PosizioneCampoPdfPrestampato,
+  SedeAssociativaCompleta,
   TipologiaCorso
 } from '../types/adminTypes';
 import { getDatiCartaIntestata } from './cartaIntestataStore';
@@ -30,6 +31,35 @@ export interface OpzioniAttestato {
   pdfPrestampatoBytes?: Uint8Array;
   apiBaseUrl?: string;
   valoriCampiPersonalizzati?: Record<string, string>;
+  sedi?: SedeAssociativaCompleta[];
+  logoSezioneBase64?: string;
+  logoSezioneNome?: string;
+}
+
+const MM_TO_PT = 72 / 25.4;
+
+async function embedLogoSezioneInPdfDoc(pdfDoc: PDFDocument, logoDataUrl?: string) {
+  if (!logoDataUrl || typeof logoDataUrl !== 'string') return null;
+  const trimmed = logoDataUrl.trim();
+  if (trimmed.length < 40) return null;
+  try {
+    const isPng =
+      /^data:image\/png/i.test(trimmed) ||
+      (!/^data:/i.test(trimmed) && trimmed.startsWith('iVBORw0KGgo'));
+    const bytes = base64ToUint8Array(trimmed);
+    if (bytes.length < 20) return null;
+    if (isPng) {
+      return await pdfDoc.embedPng(bytes);
+    }
+    try {
+      return await pdfDoc.embedJpg(bytes);
+    } catch {
+      return await pdfDoc.embedPng(bytes);
+    }
+  } catch (err) {
+    console.warn('Impossibile incorporare il logo della sezione nel PDF:', err);
+    return null;
+  }
 }
 
 /**
@@ -118,6 +148,103 @@ export function determinaCittaPrevalenteCorso(corso: CorsoFormazione): string {
   }
 
   return cittaMax;
+}
+
+/**
+ * Determina la sede/sezione territoriale che ha ospitato il maggior numero di lezioni del corso.
+ * Incrocia sia l'ID esplicito (sedeSvolgimentoSedeId) sia nome, codice, indirizzo e comune.
+ */
+export function determinaSedePrevalenteCorso(
+  corso: CorsoFormazione,
+  sedi?: SedeAssociativaCompleta[]
+): SedeAssociativaCompleta | null {
+  if (!Array.isArray(sedi) || sedi.length === 0) return null;
+
+  const trovaSedePerTesto = (id?: string, nome?: string, indirizzo?: string): SedeAssociativaCompleta | null => {
+    if (id) {
+      const exact = sedi.find((s) => s.id === id);
+      if (exact) return exact;
+    }
+    const testo = `${nome || ''} ${indirizzo || ''}`.toLowerCase().trim();
+    if (!testo) return null;
+
+    // 1. Match diretto su codice o nome completo della sede
+    let best: { sede: SedeAssociativaCompleta; score: number } | null = null;
+    for (const s of sedi) {
+      let score = 0;
+      const codice = (s.codice || '').toLowerCase().trim();
+      const sNome = (s.nome || '').toLowerCase().trim();
+      const sInd = (s.indirizzoCompleto || '').toLowerCase().trim();
+      const sComune = (s.comune || '').toLowerCase().trim();
+
+      if (codice && codice.length >= 4 && testo.includes(codice)) score += 100;
+      if (sNome && testo.includes(sNome)) score += 90;
+      if (sInd && sInd.length >= 6 && testo.includes(sInd)) score += 80;
+
+      // Token distintivi del nome (es. "le jare", "ronchi", "fossone", "avenza", "pietrasanta", "montignoso")
+      const tokens = sNome
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 4 && !['sede', 'sezione', 'croce', 'massa', 'carrara', 'territoriale', 'operativa', 'legale', 'direzione', 'generale', 'polo', 'logistico'].includes(t));
+      for (const tok of tokens) {
+        if (testo.includes(tok)) score += 35;
+      }
+
+      if (sComune && sComune.length >= 4 && testo.includes(sComune)) {
+        if (sComune === 'massa' && testo.includes('massa carrara') && !testo.replace(/massa carrara/g, '').includes('massa')) {
+          // Evita falso positivo su "Massa Carrara"
+        } else {
+          score += 20;
+        }
+      }
+
+      if (score > 0 && (!best || score > best.score)) {
+        best = { sede: s, score };
+      }
+    }
+    return best ? best.sede : null;
+  };
+
+  const lezioni = Array.isArray(corso.lezioni) ? corso.lezioni : [];
+  if (lezioni.length > 0) {
+    const conteggi = new Map<string, { sede: SedeAssociativaCompleta; count: number }>();
+    for (const l of lezioni) {
+      const matched = trovaSedePerTesto(l.sedeSvolgimentoSedeId, l.sedeNome, l.indirizzoCompleto);
+      if (matched) {
+        const cur = conteggi.get(matched.id);
+        if (cur) {
+          cur.count += 1;
+        } else {
+          conteggi.set(matched.id, { sede: matched, count: 1 });
+        }
+      }
+    }
+    if (conteggi.size > 0) {
+      let best: { sede: SedeAssociativaCompleta; count: number } | null = null;
+      for (const entry of conteggi.values()) {
+        if (!best || entry.count > best.count) {
+          best = entry;
+        }
+      }
+      if (best) return best.sede;
+    }
+  }
+
+  // Fallback sulla sede principale del corso
+  const diretta = trovaSedePerTesto(
+    corso.sedeSvolgimentoSedeId,
+    corso.sedeCorso,
+    corso.indirizzoCompleto
+  );
+  if (diretta) return diretta;
+
+  // Ultimo fallback sulla città prevalente determinata dal corso
+  const citta = determinaCittaPrevalenteCorso(corso).toLowerCase();
+  return (
+    sedi.find((s) => (s.comune || '').toLowerCase().trim() === citta && Boolean(s.logoSezioneBase64)) ||
+    sedi.find((s) => (s.comune || '').toLowerCase().trim() === citta) ||
+    null
+  );
 }
 
 /**
@@ -398,6 +525,7 @@ export async function compilaPdfPrestampatoCategoria(
     dataRilascio: string;
     matricola: string;
     valoriCampiPersonalizzati?: Record<string, string>;
+    logoSezioneBase64?: string;
   }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
@@ -490,6 +618,42 @@ export async function compilaPdfPrestampatoCategoria(
     });
   }
 
+  // Logo automatico della sezione prevalente del corso (se abilitato e disponibile)
+  const cfgLogo = modello.campoLogoSezione;
+  if (cfgLogo?.abilitato && dati.logoSezioneBase64) {
+    const logoImg = await embedLogoSezioneInPdfDoc(pdfDoc, dati.logoSezioneBase64);
+    if (logoImg) {
+      const maxW = Math.max(20, Math.min(width * 0.8, (Number(cfgLogo.larghezzaMm) || 34) * MM_TO_PT));
+      const maxH = Math.max(16, Math.min(height * 0.6, (Number(cfgLogo.altezzaMm) || 22) * MM_TO_PT));
+      const scale = Math.min(maxW / logoImg.width, maxH / logoImg.height);
+      const drawW = logoImg.width * scale;
+      const drawH = logoImg.height * scale;
+
+      const xAnchor = width * (Math.max(0, Math.min(100, Number(cfgLogo.xPercent) || 18)) / 100);
+      const yFromTop = Math.max(0, Math.min(100, Number(cfgLogo.yPercent) || 86)) / 100;
+      const xPdf = Math.max(6, Math.min(width - drawW - 6, xAnchor - drawW / 2));
+      const yPdf = Math.max(6, Math.min(height - drawH - 6, height * (1 - yFromTop) - drawH / 2));
+
+      if (cfgLogo.sfondoBianco) {
+        const pad = 4;
+        page.drawRectangle({
+          x: Math.max(2, xPdf - pad),
+          y: Math.max(2, yPdf - pad),
+          width: Math.min(width - 4, drawW + pad * 2),
+          height: Math.min(height - 4, drawH + pad * 2),
+          color: rgb(1, 1, 1)
+        });
+      }
+
+      page.drawImage(logoImg, {
+        x: xPdf,
+        y: yPdf,
+        width: drawW,
+        height: drawH
+      });
+    }
+  }
+
   return await pdfDoc.save();
 }
 
@@ -506,9 +670,12 @@ export async function avviaDownloadAttestatoUniversale(
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   const modelloCat = opzioni?.modelloPrestampato || getModelloPerTipologia(corso.tipologia);
+  const sedePrevalente = determinaSedePrevalenteCorso(corso, opzioni?.sedi);
+  const logoRisolto = opzioni?.logoSezioneBase64 || sedePrevalente?.logoSezioneBase64;
   const opzioniComplete: OpzioniAttestato = {
     ...(opzioni || {}),
-    modelloPrestampato: modelloCat?.attivo && modelloCat?.hasPdfFile ? modelloCat : undefined
+    modelloPrestampato: modelloCat?.attivo && modelloCat?.hasPdfFile ? modelloCat : undefined,
+    logoSezioneBase64: logoRisolto
   };
 
   try {
@@ -521,6 +688,7 @@ export async function avviaDownloadAttestatoUniversale(
         partecipante,
         opzioni: {
           ...opzioniComplete,
+          sedi: undefined,
           pdfPrestampatoBytes: undefined
         }
       })
@@ -1097,6 +1265,38 @@ export async function scaricaAttestatoPSVUfficialePDF(
       } catch {}
     }
 
+    // ---------------------------------------------------------------------------
+    // 7. LOGO DELLA SEZIONE CHE HA OSPITATO PIÙ LEZIONI (SE PRESENTE)
+    // ---------------------------------------------------------------------------
+    const logoSezione =
+      opzioni?.logoSezioneBase64 ||
+      determinaSedePrevalenteCorso(corso, opzioni?.sedi)?.logoSezioneBase64;
+    if (logoSezione) {
+      const logoImg = await embedLogoSezioneInPdfDoc(pdfDoc, logoSezione);
+      if (logoImg) {
+        const maxW = 92;
+        const maxH = 56;
+        const scale = Math.min(maxW / logoImg.width, maxH / logoImg.height);
+        const drawW = logoImg.width * scale;
+        const drawH = logoImg.height * scale;
+        const xLogo = 42;
+        const yLogo = 72;
+        page.drawRectangle({
+          x: xLogo - 3,
+          y: yLogo - 3,
+          width: drawW + 6,
+          height: drawH + 6,
+          color: rgb(1, 1, 1),
+        });
+        page.drawImage(logoImg, {
+          x: xLogo,
+          y: yLogo,
+          width: drawW,
+          height: drawH,
+        });
+      }
+    }
+
     // Genera i byte finali del documento
     const pdfBytes = await pdfDoc.save();
 
@@ -1389,12 +1589,17 @@ export async function scaricaAttestatoPDF(
           );
         });
 
+        const logoSezioneBase64 =
+          opzioni?.logoSezioneBase64 ||
+          determinaSedePrevalenteCorso(corso, opzioni?.sedi)?.logoSezioneBase64;
+
         const pdfBytes = await compilaPdfPrestampatoCategoria(templateBytes, modello, {
           nomeCognome,
           luogoRilascio,
           dataRilascio,
           matricola,
-          valoriCampiPersonalizzati
+          valoriCampiPersonalizzati,
+          logoSezioneBase64
         });
 
         if (opzioni?.downloadImmediato !== false && typeof window !== 'undefined' && typeof document !== 'undefined') {

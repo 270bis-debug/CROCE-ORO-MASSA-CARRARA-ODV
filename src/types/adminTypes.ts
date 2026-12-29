@@ -607,6 +607,15 @@ export interface CampoPersonalizzatoAttestato extends PosizioneCampoPdfPrestampa
   valoreAnteprima?: string; // valore di prova visualizzato nell'editor
 }
 
+export interface PosizioneLogoPdfPrestampato {
+  abilitato: boolean;
+  xPercent: number; // 0..100 da sinistra (centro orizzontale)
+  yPercent: number; // 0..100 dall'alto (centro verticale)
+  larghezzaMm: number; // larghezza massima in mm
+  altezzaMm: number; // altezza massima in mm
+  sfondoBianco?: boolean; // opzionale: rettangolo bianco dietro il logo
+}
+
 export interface ModelloAttestatoCategoria {
   tipologia: TipologiaCorso;
   attivo: boolean; // true = usa il PDF prestampato caricato per questa categoria
@@ -630,6 +639,8 @@ export interface ModelloAttestatoCategoria {
   campoNomeCognome: PosizioneCampoPdfPrestampato;
   campoDataLuogo: PosizioneCampoPdfPrestampato;
   campoMatricola: PosizioneCampoPdfPrestampato;
+  // Logo automatico della sezione che ha ospitato più lezioni
+  campoLogoSezione?: PosizioneLogoPdfPrestampato;
   // Campi aggiuntivi personalizzabili (obbligatori o opzionali)
   campiPersonalizzati?: CampoPersonalizzatoAttestato[];
 }
@@ -761,6 +772,9 @@ export interface SedeAssociativaCompleta {
   raspberryCodiceHash?: string;
   raspberryNfcAttivo?: boolean;
   raspberryNfcModalitaLettore?: 'entrambi' | 'hid_usb' | 'pcsc_usb';
+  // Logo grafico della singola sezione (usato automaticamente negli attestati PDF)
+  logoSezioneBase64?: string;
+  logoSezioneNome?: string;
 }
 
 // ---------------------------------------------------------------------------

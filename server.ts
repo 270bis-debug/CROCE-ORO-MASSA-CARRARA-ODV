@@ -10151,6 +10151,7 @@ async function startServer() {
 
       const pdfResult = await scaricaAttestatoPDF(corso, partecipante, {
         ...(opzioni || {}),
+        sedi: Array.isArray(state.sedi) ? state.sedi : [],
         modelloPrestampato: modelloServer,
         pdfPrestampatoBytes,
         downloadImmediato: false

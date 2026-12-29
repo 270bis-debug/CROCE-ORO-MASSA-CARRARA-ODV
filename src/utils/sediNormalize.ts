@@ -419,6 +419,8 @@ export function mergeSediPubblicheConEsistenti(
       wifiPassword: pub.wifiPassword ?? prev.wifiPassword,
       wifiSicurezza: pub.wifiSicurezza ?? prev.wifiSicurezza,
       wifiCountry: pub.wifiCountry ?? prev.wifiCountry,
+      logoSezioneBase64: pub.logoSezioneBase64 ?? prev.logoSezioneBase64,
+      logoSezioneNome: pub.logoSezioneNome ?? prev.logoSezioneNome,
     } as SedeAssociativaCompleta;
   });
 

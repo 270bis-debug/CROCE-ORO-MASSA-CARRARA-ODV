@@ -17,7 +17,8 @@ import {
   MapPin,
   Sparkles,
   RefreshCw,
-  FileCheck2
+  FileCheck2,
+  Image as ImageIcon
 } from 'lucide-react';
 import { PdfCanvasViewer } from '../common/PdfCanvasViewer';
 import {
@@ -25,6 +26,8 @@ import {
   CorsoFormazione,
   ModelloAttestatoCategoria,
   PosizioneCampoPdfPrestampato,
+  PosizioneLogoPdfPrestampato,
+  SedeAssociativaCompleta,
   SorgenteCampoAttestato,
   TipologiaCorso
 } from '../../types/adminTypes';
@@ -38,6 +41,7 @@ import {
   getModelliAttestatiCategoria,
   creaModelloDefaultPerTipologia,
   getPosizioniDefaultPdf,
+  getPosizioneLogoDefaultPdf,
   salvaModelliAttestatiCategoria,
   uploadPdfPrestampatoPerCategoria,
   rimuoviPdfPrestampatoPerCategoria,
@@ -56,13 +60,14 @@ import { realtime } from '../../services/realtime';
 
 interface PannelloModelliAttestatiPdfProps {
   corsi: CorsoFormazione[];
+  sedi?: SedeAssociativaCompleta[];
   operatoreCorrente?: string;
   onNotificaRadio?: (testo: string, tipo?: 'centrale' | 'mezzo' | 'sistema' | 'allarme') => void;
   onAvviso?: (messaggio: string) => void;
 }
 
 type CampoStandard = 'campoNomeCognome' | 'campoDataLuogo' | 'campoMatricola';
-type CampoSelezionato = CampoStandard | string;
+type CampoSelezionato = CampoStandard | '__logo_sezione__' | string;
 
 const isCampoStandard = (campo: CampoSelezionato): campo is CampoStandard =>
   campo === 'campoNomeCognome' || campo === 'campoDataLuogo' || campo === 'campoMatricola';
@@ -83,6 +88,7 @@ function formatBytes(bytes?: number): string {
 
 export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfProps> = ({
   corsi,
+  sedi = [],
   operatoreCorrente = 'Operatore Formazione',
   onNotificaRadio,
   onAvviso
@@ -90,6 +96,50 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
   const [mappaModelli, setMappaModelli] = useState<Record<string, ModelloAttestatoCategoria>>(() =>
     getModelliAttestatiCategoria()
   );
+
+  const [testSedeId, setTestSedeId] = useState<string>(() => {
+    const conLogo = (sedi || []).find((s) => Boolean(s.logoSezioneBase64));
+    return conLogo?.id || sedi?.[0]?.id || '';
+  });
+
+  useEffect(() => {
+    if (!testSedeId && sedi.length > 0) {
+      const conLogo = sedi.find((s) => Boolean(s.logoSezioneBase64));
+      setTestSedeId(conLogo?.id || sedi[0].id);
+    }
+  }, [sedi, testSedeId]);
+
+  const sedeAnteprimaSelezionata = useMemo(
+    () => (sedi || []).find((s) => s.id === testSedeId) || (sedi || []).find((s) => Boolean(s.logoSezioneBase64)) || null,
+    [sedi, testSedeId]
+  );
+
+  const logoPlaceholderAnteprima = useMemo(() => {
+    if (typeof document === 'undefined') return '';
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 260;
+      canvas.height = 140;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.fillStyle = '#eef2ff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#6366f1';
+      ctx.lineWidth = 5;
+      ctx.setLineDash([12, 8]);
+      ctx.strokeRect(6, 6, canvas.width - 12, canvas.height - 12);
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#312e81';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('LOGO', canvas.width / 2, 62);
+      ctx.font = 'bold 20px sans-serif';
+      ctx.fillText('SEZIONE', canvas.width / 2, 92);
+      return canvas.toDataURL('image/png');
+    } catch {
+      return '';
+    }
+  }, []);
 
   // Tutte le tipologie standard + eventuali tipologie personalizzate presenti nei corsi
   const categorieDisponibili = useMemo<TipologiaCorso[]>(() => {
@@ -226,12 +276,17 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
           valoriCampiPersonalizzati[campo.id] = isData ? formattaDataSlash(rawVal) : rawVal;
         });
 
+        const logoAnteprima = draft.campoLogoSezione?.abilitato
+          ? sedeAnteprimaSelezionata?.logoSezioneBase64 || logoPlaceholderAnteprima
+          : undefined;
+
         const compiled = await compilaPdfPrestampatoCategoria(pdfBytesOriginali, draft, {
           nomeCognome: testNome || 'MARIO ROSSI',
           luogoRilascio: (testLuogo || draft.luogoRilascioDefault || 'Massa').trim(),
           dataRilascio: testData || formatISODateItaly(),
           matricola: prossimaMatricolaPreview,
-          valoriCampiPersonalizzati
+          valoriCampiPersonalizzati,
+          logoSezioneBase64: logoAnteprima
         });
         if (cancelled) return;
         const blob = new Blob([compiled as any], { type: 'application/pdf' });
@@ -255,7 +310,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [pdfBytesOriginali, draft, testNome, testLuogo, testData, prossimaMatricolaPreview]);
+  }, [pdfBytesOriginali, draft, testNome, testLuogo, testData, prossimaMatricolaPreview, sedeAnteprimaSelezionata, logoPlaceholderAnteprima]);
 
   useEffect(() => {
     return () => {
@@ -386,6 +441,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
         campoNomeCognome: draft.campoNomeCognome,
         campoDataLuogo: draft.campoDataLuogo,
         campoMatricola: draft.campoMatricola,
+        campoLogoSezione: draft.campoLogoSezione,
         campiPersonalizzati: draft.campiPersonalizzati || []
       };
       const mappaUnita = {
@@ -876,8 +932,8 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
               </button>
             </div>
 
-            {/* Sub-tab 3 campi base */}
-            <div className="grid grid-cols-3 gap-2">
+            {/* Sub-tab campi base + Logo Sezione */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {(
                 [
                   { id: 'campoNomeCognome', label: '1. Nome e Cognome' },
@@ -898,6 +954,27 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                   {tab.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setCampoAttivo('__logo_sezione__')}
+                className={`py-2 px-2.5 rounded-xl text-[11px] font-black uppercase transition-all cursor-pointer border flex items-center justify-center gap-1.5 ${
+                  campoAttivo === '__logo_sezione__'
+                    ? 'bg-emerald-700 text-white border-emerald-400 shadow-md'
+                    : 'bg-slate-900 text-slate-300 hover:text-white border-slate-800'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>Logo Sezione</span>
+                <span
+                  className={`text-[9px] px-1 py-0.2 rounded font-black ${
+                    draft.campoLogoSezione?.abilitato
+                      ? 'bg-emerald-400/25 text-emerald-200 border border-emerald-400/40'
+                      : 'bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  {draft.campoLogoSezione?.abilitato ? 'ON' : 'OFF'}
+                </span>
+              </button>
             </div>
 
             {/* Campi Personalizzati (Obbligatori o Opzionali) */}
@@ -1072,7 +1149,150 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
               </div>
             )}
 
-            {/* Sliders & Controlli per il campo selezionato */}
+            {/* Controlli dedicati Logo Sezione oppure Sliders campi testuali */}
+            {campoAttivo === '__logo_sezione__' ? (() => {
+              const cfgLogo: PosizioneLogoPdfPrestampato = draft.campoLogoSezione || getPosizioneLogoDefaultPdf();
+              const aggiornaLogo = (patch: Partial<PosizioneLogoPdfPrestampato>) => {
+                aggiornaDraft({ campoLogoSezione: { ...cfgLogo, ...patch } });
+              };
+              const sediConLogo = (sedi || []).filter((s) => Boolean(s.logoSezioneBase64));
+              return (
+                <div className="bg-emerald-950/20 border border-emerald-500/40 p-3.5 rounded-xl space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 font-bold text-white cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(cfgLogo.abilitato)}
+                        onChange={(e) => aggiornaLogo({ abilitato: e.target.checked })}
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                      <span>Stampa automaticamente il logo della sezione prevalente del corso</span>
+                    </label>
+                    <span className="text-[10px] font-bold text-emerald-300">
+                      {sediConLogo.length}/{sedi.length} sedi con logo caricato
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Il sistema individua la sede che ha ospitato il maggior numero di lezioni del corso e recupera automaticamente il suo logo dalla scheda in <strong className="text-white">Database Anagrafiche Sedi Associative → Elenco Sedi Ufficiali</strong>.
+                  </p>
+
+                  {cfgLogo.abilitato && (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-300 font-bold">Posizione Orizzontale X (%)</label>
+                            <span className="font-mono text-emerald-300 font-black">{cfgLogo.xPercent}%</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={0.5}
+                              value={cfgLogo.xPercent}
+                              onChange={(e) => aggiornaLogo({ xPercent: parseFloat(e.target.value) })}
+                              className="flex-1 accent-emerald-500"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={0.5}
+                              value={cfgLogo.xPercent}
+                              onChange={(e) =>
+                                aggiornaLogo({ xPercent: Math.max(0, Math.min(100, parseFloat(e.target.value) || 0)) })
+                              }
+                              className="w-16 p-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-center text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-slate-300 font-bold">Posizione Verticale Y (% dall&apos;alto)</label>
+                            <span className="font-mono text-emerald-300 font-black">{cfgLogo.yPercent}%</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={0.5}
+                              value={cfgLogo.yPercent}
+                              onChange={(e) => aggiornaLogo({ yPercent: parseFloat(e.target.value) })}
+                              className="flex-1 accent-emerald-500"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={0.5}
+                              value={cfgLogo.yPercent}
+                              onChange={(e) =>
+                                aggiornaLogo({ yPercent: Math.max(0, Math.min(100, parseFloat(e.target.value) || 0)) })
+                              }
+                              className="w-16 p-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-center text-xs"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                        <div>
+                          <label className="block text-slate-300 font-bold mb-1">
+                            Larghezza max (mm)
+                          </label>
+                          <input
+                            type="number"
+                            min={8}
+                            max={120}
+                            step={1}
+                            value={cfgLogo.larghezzaMm}
+                            onChange={(e) =>
+                              aggiornaLogo({ larghezzaMm: Math.max(8, Math.min(120, Number(e.target.value) || 34)) })
+                            }
+                            className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-300 font-bold mb-1">
+                            Altezza max (mm)
+                          </label>
+                          <input
+                            type="number"
+                            min={8}
+                            max={90}
+                            step={1}
+                            value={cfgLogo.altezzaMm}
+                            onChange={(e) =>
+                              aggiornaLogo({ altezzaMm: Math.max(8, Math.min(90, Number(e.target.value) || 22)) })
+                            }
+                            className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold text-xs"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(cfgLogo.sfondoBianco)}
+                            onChange={(e) => aggiornaLogo({ sfondoBianco: e.target.checked })}
+                            className="w-4 h-4 accent-emerald-500"
+                          />
+                          <span>Sfondo bianco</span>
+                        </label>
+                      </div>
+
+                      {!sedeAnteprimaSelezionata?.logoSezioneBase64 && (
+                        <div className="text-[11px] text-amber-200 bg-amber-950/50 border border-amber-500/40 rounded-lg px-2.5 py-1.5">
+                          Nell&apos;anteprima vedi un riquadro segnaposto perché nessuna sede ha ancora un logo caricato. Appena caricherai i loghi nelle schede di <strong>Elenco Sedi Ufficiali</strong>, verranno stampati al suo posto.
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })() : (
             <div className="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1257,6 +1477,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                 </div>
               </div>
             </div>
+            )}
 
             {/* Barra Salvataggio */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -1369,6 +1590,25 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {draft.campoLogoSezione?.abilitato && sedi.length > 0 && (
+                <div className="text-[11px] pt-1">
+                  <label className="block text-slate-400 font-bold mb-0.5">
+                    Sezione di prova per anteprima logo
+                  </label>
+                  <select
+                    value={testSedeId}
+                    onChange={(e) => setTestSedeId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-semibold"
+                  >
+                    {sedi.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.nome} ({s.comune}) {s.logoSezioneBase64 ? '— ✓ Logo caricato' : '— nessun logo'}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               )}
 

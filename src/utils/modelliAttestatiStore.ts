@@ -3,6 +3,7 @@ import {
   CorsoFormazione,
   ModelloAttestatoCategoria,
   PosizioneCampoPdfPrestampato,
+  PosizioneLogoPdfPrestampato,
   SorgenteCampoAttestato,
   TipologiaCorso
 } from '../types/adminTypes';
@@ -78,6 +79,17 @@ export function getPosizioniDefaultPdf(): {
   };
 }
 
+export function getPosizioneLogoDefaultPdf(): PosizioneLogoPdfPrestampato {
+  return {
+    abilitato: false,
+    xPercent: 18,
+    yPercent: 86,
+    larghezzaMm: 34,
+    altezzaMm: 22,
+    sfondoBianco: false
+  };
+}
+
 export function creaModelloDefaultPerTipologia(tipologia: TipologiaCorso): ModelloAttestatoCategoria {
   const pos = getPosizioniDefaultPdf();
   let prefisso = 'ATT-';
@@ -119,7 +131,9 @@ export function creaModelloDefaultPerTipologia(tipologia: TipologiaCorso): Model
     progressivoImpostatoManualmente: false,
     luogoRilascioDefault: '',
     formatoDataLuogo: 'con_li',
-    ...pos
+    ...pos,
+    campoLogoSezione: getPosizioneLogoDefaultPdf(),
+    campiPersonalizzati: []
   };
 }
 
@@ -304,6 +318,26 @@ function normalizzaModello(tipologia: TipologiaCorso, raw?: Partial<ModelloAttes
         .map(normalizzaCampoPersonalizzato)
         .filter((c): c is CampoPersonalizzatoAttestato => Boolean(c))
     : [];
+  const logoDef = getPosizioneLogoDefaultPdf();
+  const rawLogo = raw.campoLogoSezione;
+  const campoLogoSezione: PosizioneLogoPdfPrestampato = rawLogo && typeof rawLogo === 'object'
+    ? {
+        abilitato: Boolean(rawLogo.abilitato),
+        xPercent: Number.isFinite(Number(rawLogo.xPercent))
+          ? Math.max(0, Math.min(100, Number(rawLogo.xPercent)))
+          : logoDef.xPercent,
+        yPercent: Number.isFinite(Number(rawLogo.yPercent))
+          ? Math.max(0, Math.min(100, Number(rawLogo.yPercent)))
+          : logoDef.yPercent,
+        larghezzaMm: Number.isFinite(Number(rawLogo.larghezzaMm))
+          ? Math.max(8, Math.min(120, Number(rawLogo.larghezzaMm)))
+          : logoDef.larghezzaMm,
+        altezzaMm: Number.isFinite(Number(rawLogo.altezzaMm))
+          ? Math.max(8, Math.min(90, Number(rawLogo.altezzaMm)))
+          : logoDef.altezzaMm,
+        sfondoBianco: Boolean(rawLogo.sfondoBianco)
+      }
+    : logoDef;
 
   return {
     ...def,
@@ -317,6 +351,7 @@ function normalizzaModello(tipologia: TipologiaCorso, raw?: Partial<ModelloAttes
     campoNomeCognome: { ...def.campoNomeCognome, ...(raw.campoNomeCognome || {}) },
     campoDataLuogo: { ...def.campoDataLuogo, ...(raw.campoDataLuogo || {}) },
     campoMatricola: { ...def.campoMatricola, ...(raw.campoMatricola || {}) },
+    campoLogoSezione,
     campiPersonalizzati
   };
 }

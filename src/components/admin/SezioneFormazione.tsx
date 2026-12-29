@@ -74,6 +74,7 @@ import {
   condividiAttestatoPDF,
   generaNumeroAttestato,
   determinaCittaPrevalenteCorso,
+  determinaSedePrevalenteCorso,
   formattaIntervalloDateItaliano,
   formattaDataSlash,
   risolviValoreCampoPersonalizzato,
@@ -386,7 +387,8 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
         apiBaseUrl: realtime.getApiBaseUrl(),
         luogoRilascio: partecipante.luogoRilascioAttestato,
         dataRilascio: partecipante.dataRilascioAttestato,
-        valoriCampiPersonalizzati: valoriCustomOverride || partecipante.valoriCampiAttestato
+        valoriCampiPersonalizzati: valoriCustomOverride || partecipante.valoriCampiAttestato,
+        sedi
       });
       mostraAvviso(`Download avviato per ${partecipante.volontarioNome || 'partecipante'}.`);
     } catch (err: any) {
@@ -418,7 +420,8 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
         apiBaseUrl: realtime.getApiBaseUrl(),
         luogoRilascio: partecipante.luogoRilascioAttestato,
         dataRilascio: partecipante.dataRilascioAttestato,
-        valoriCampiPersonalizzati: valoriCustomOverride || partecipante.valoriCampiAttestato
+        valoriCampiPersonalizzati: valoriCustomOverride || partecipante.valoriCampiAttestato,
+        sedi
       };
       const ok = await condividiAttestatoPDF(corso, partecipante, opz);
       if (ok) {
@@ -479,7 +482,8 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
           downloadImmediato: false,
           apiBaseUrl: realtime.getApiBaseUrl(),
           luogoRilascio: partecipante.luogoRilascioAttestato,
-          dataRilascio: partecipante.dataRilascioAttestato
+          dataRilascio: partecipante.dataRilascioAttestato,
+          sedi
         });
         const safeMat = (partecipante.numeroAttestato || 'ATTESTATO').replace(/[^a-zA-Z0-9_-]/g, '_');
         const safeNome = (partecipante.volontarioNome || 'Partecipante').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -2306,6 +2310,7 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
       {sottoTab === 'modelli_pdf' && canShowSubtab('modelli_pdf') && (
         <PannelloModelliAttestatiPdf
           corsi={corsi}
+          sedi={sedi}
           operatoreCorrente={operatoreCorrente}
           onNotificaRadio={onNotificaRadio}
           onAvviso={mostraAvviso}
@@ -3238,6 +3243,8 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
               : attestatoPerStampa.partecipante.valoriCampiAttestato
         };
 
+        const sedePrevalenteAtt = determinaSedePrevalenteCorso(attestatoPerStampa.corso, sedi);
+
         return (
           <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 backdrop-blur-md animate-in fade-in">
             <div className="bg-white text-slate-900 rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 border-4 border-[#bfa353] max-h-[92vh] overflow-y-auto">
@@ -3257,6 +3264,21 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                   {usaPrestampato && (
                     <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-300">
                       📄 Prestampato: {modelloCat.fileName || 'PDF personalizzato'}
+                    </span>
+                  )}
+                  {sedePrevalenteAtt && (
+                    <span className="text-[11px] font-bold text-indigo-800 bg-indigo-50 px-3 py-1 rounded-full border border-indigo-200 inline-flex items-center gap-1.5">
+                      {sedePrevalenteAtt.logoSezioneBase64 && (
+                        <img
+                          src={sedePrevalenteAtt.logoSezioneBase64}
+                          alt={`Logo ${sedePrevalenteAtt.nome}`}
+                          className="w-4 h-4 object-contain bg-white rounded-sm"
+                        />
+                      )}
+                      <span>
+                        Sezione prevalente: {sedePrevalenteAtt.nome}
+                        {sedePrevalenteAtt.logoSezioneBase64 ? ' (logo pronto)' : ' (nessun logo)'}
+                      </span>
                     </span>
                   )}
                 </div>
@@ -3497,7 +3519,8 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                     apiBaseUrl: realtime.getApiBaseUrl(),
                     luogoRilascio: partecipanteConModifiche.luogoRilascioAttestato,
                     dataRilascio: partecipanteConModifiche.dataRilascioAttestato,
-                    valoriCampiPersonalizzati: editAttestatoCampiCustom
+                    valoriCampiPersonalizzati: editAttestatoCampiCustom,
+                    sedi
                   })
                 }
                 riepilogoContenuto={
