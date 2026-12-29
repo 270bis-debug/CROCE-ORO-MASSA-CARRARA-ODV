@@ -1,7 +1,9 @@
 import {
+  CampoPersonalizzatoAttestato,
   CorsoFormazione,
   ModelloAttestatoCategoria,
   PosizioneCampoPdfPrestampato,
+  SorgenteCampoAttestato,
   TipologiaCorso
 } from '../types/adminTypes';
 
@@ -121,6 +123,175 @@ export function creaModelloDefaultPerTipologia(tipologia: TipologiaCorso): Model
   };
 }
 
+export const OPZIONI_SORGENTE_CAMPO_ATTESTATO: Array<{
+  value: SorgenteCampoAttestato;
+  label: string;
+}> = [
+  { value: 'data_inizio_corso', label: 'Data inizio corso (automatica)' },
+  { value: 'data_fine_corso', label: 'Data fine corso (automatica)' },
+  { value: 'sede_corso', label: 'Sede / Città corso (automatica)' },
+  { value: 'titolo_corso', label: 'Titolo corso (automatico)' },
+  { value: 'ore_corso', label: 'Durata / Ore totali (automatica)' },
+  { value: 'docente_corso', label: 'Docente / Formatore (automatico)' },
+  { value: 'codice_corso', label: 'Codice corso (automatico)' },
+  { value: 'ente_accreditato', label: 'Ente accreditato (automatico)' },
+  { value: 'manuale', label: 'Testo libero / Inserimento manuale' }
+];
+
+export type PresetCampoAttestatoKey =
+  | 'sede_corso'
+  | 'data_inizio_corso'
+  | 'data_fine_corso'
+  | 'ore_corso'
+  | 'titolo_corso'
+  | 'manuale';
+
+export const PRESET_CAMPI_ATTESTATO: Array<{
+  key: PresetCampoAttestatoKey;
+  labelBreve: string;
+  etichetta: string;
+  sorgente: SorgenteCampoAttestato;
+  tipoInput: 'testo' | 'data';
+  obbligatorio: boolean;
+  valoreAnteprima: string;
+  posizione: Partial<PosizioneCampoPdfPrestampato>;
+}> = [
+  {
+    key: 'sede_corso',
+    labelBreve: 'Sede Corso',
+    etichetta: 'Sede del Corso',
+    sorgente: 'sede_corso',
+    tipoInput: 'testo',
+    obbligatorio: true,
+    valoreAnteprima: 'Massa',
+    posizione: { xPercent: 45, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: '' }
+  },
+  {
+    key: 'data_inizio_corso',
+    labelBreve: 'Data Inizio',
+    etichetta: 'Data Inizio Corso',
+    sorgente: 'data_inizio_corso',
+    tipoInput: 'data',
+    obbligatorio: true,
+    valoreAnteprima: '2026-11-10',
+    posizione: { xPercent: 58, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: '' }
+  },
+  {
+    key: 'data_fine_corso',
+    labelBreve: 'Data Fine',
+    etichetta: 'Data Fine Corso',
+    sorgente: 'data_fine_corso',
+    tipoInput: 'data',
+    obbligatorio: true,
+    valoreAnteprima: '2026-11-20',
+    posizione: { xPercent: 72, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: '' }
+  },
+  {
+    key: 'ore_corso',
+    labelBreve: 'Durata / Ore',
+    etichetta: 'Durata Corso (Ore)',
+    sorgente: 'ore_corso',
+    tipoInput: 'testo',
+    obbligatorio: false,
+    valoreAnteprima: '4 ore',
+    posizione: { xPercent: 50, yPercent: 63, fontSize: 12, align: 'center', bold: false, uppercase: false, prefisso: '' }
+  },
+  {
+    key: 'titolo_corso',
+    labelBreve: 'Titolo Corso',
+    etichetta: 'Titolo del Corso',
+    sorgente: 'titolo_corso',
+    tipoInput: 'testo',
+    obbligatorio: false,
+    valoreAnteprima: 'Corso di Formazione',
+    posizione: { xPercent: 50, yPercent: 46, fontSize: 16, align: 'center', bold: true, uppercase: true, prefisso: '' }
+  },
+  {
+    key: 'manuale',
+    labelBreve: 'Campo Libero',
+    etichetta: 'Campo Personalizzato',
+    sorgente: 'manuale',
+    tipoInput: 'testo',
+    obbligatorio: false,
+    valoreAnteprima: 'Testo personalizzato',
+    posizione: { xPercent: 50, yPercent: 60, fontSize: 13, align: 'center', bold: false, uppercase: false, prefisso: '' }
+  }
+];
+
+export function creaCampoPersonalizzatoDaPreset(
+  presetKey: PresetCampoAttestatoKey,
+  indiceEsistenti = 0
+): CampoPersonalizzatoAttestato {
+  const preset =
+    PRESET_CAMPI_ATTESTATO.find((p) => p.key === presetKey) || PRESET_CAMPI_ATTESTATO[PRESET_CAMPI_ATTESTATO.length - 1];
+  const uid = `${preset.key}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const offsetY = Math.min(20, (indiceEsistenti % 5) * 3);
+  return {
+    id: uid,
+    etichetta:
+      preset.key === 'manuale' && indiceEsistenti > 0
+        ? `${preset.etichetta} ${indiceEsistenti + 1}`
+        : preset.etichetta,
+    obbligatorio: preset.obbligatorio,
+    sorgente: preset.sorgente,
+    tipoInput: preset.tipoInput,
+    valorePredefinito: '',
+    valoreAnteprima: preset.valoreAnteprima,
+    xPercent: preset.posizione.xPercent ?? 50,
+    yPercent: Math.min(92, (preset.posizione.yPercent ?? 60) + offsetY),
+    fontSize: preset.posizione.fontSize ?? 13,
+    align: preset.posizione.align ?? 'center',
+    bold: preset.posizione.bold ?? false,
+    uppercase: preset.posizione.uppercase ?? false,
+    colorHex: preset.posizione.colorHex ?? '#000000',
+    prefisso: preset.posizione.prefisso ?? '',
+    sfondoBianco: preset.posizione.sfondoBianco ?? false
+  };
+}
+
+function normalizzaCampoPersonalizzato(raw: any): CampoPersonalizzatoAttestato | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : '';
+  if (!id) return null;
+  const sorgentiValide: SorgenteCampoAttestato[] = [
+    'manuale',
+    'data_inizio_corso',
+    'data_fine_corso',
+    'sede_corso',
+    'titolo_corso',
+    'ore_corso',
+    'docente_corso',
+    'codice_corso',
+    'ente_accreditato'
+  ];
+  const sorgente: SorgenteCampoAttestato = sorgentiValide.includes(raw.sorgente)
+    ? raw.sorgente
+    : 'manuale';
+  const alignVal = raw.align === 'left' || raw.align === 'right' ? raw.align : 'center';
+  const xNum = Number(raw.xPercent);
+  const yNum = Number(raw.yPercent);
+  const fsNum = Number(raw.fontSize);
+
+  return {
+    id,
+    etichetta: typeof raw.etichetta === 'string' && raw.etichetta.trim() ? raw.etichetta.trim() : 'Campo',
+    obbligatorio: Boolean(raw.obbligatorio),
+    sorgente,
+    tipoInput: raw.tipoInput === 'data' || sorgente === 'data_inizio_corso' || sorgente === 'data_fine_corso' ? 'data' : 'testo',
+    valorePredefinito: typeof raw.valorePredefinito === 'string' ? raw.valorePredefinito : '',
+    valoreAnteprima: typeof raw.valoreAnteprima === 'string' ? raw.valoreAnteprima : '',
+    xPercent: Number.isFinite(xNum) ? Math.max(0, Math.min(100, xNum)) : 50,
+    yPercent: Number.isFinite(yNum) ? Math.max(0, Math.min(100, yNum)) : 60,
+    fontSize: Number.isFinite(fsNum) ? Math.max(7, Math.min(48, fsNum)) : 13,
+    align: alignVal,
+    bold: Boolean(raw.bold),
+    uppercase: Boolean(raw.uppercase),
+    colorHex: typeof raw.colorHex === 'string' && raw.colorHex.trim() ? raw.colorHex.trim() : '#000000',
+    prefisso: typeof raw.prefisso === 'string' ? raw.prefisso : '',
+    sfondoBianco: Boolean(raw.sfondoBianco)
+  };
+}
+
 function normalizzaModello(tipologia: TipologiaCorso, raw?: Partial<ModelloAttestatoCategoria> | null): ModelloAttestatoCategoria {
   const def = creaModelloDefaultPerTipologia(tipologia);
   if (!raw || typeof raw !== 'object') return def;
@@ -128,6 +299,11 @@ function normalizzaModello(tipologia: TipologiaCorso, raw?: Partial<ModelloAttes
   const cifre = Math.min(8, Math.max(1, Number(raw.cifrePadding ?? def.cifrePadding) || 3));
   const progRaw = Number(raw.prossimoProgressivo);
   const prossimoProgressivo = Number.isFinite(progRaw) && progRaw >= 0 ? Math.floor(progRaw) : def.prossimoProgressivo;
+  const campiPersonalizzati = Array.isArray(raw.campiPersonalizzati)
+    ? raw.campiPersonalizzati
+        .map(normalizzaCampoPersonalizzato)
+        .filter((c): c is CampoPersonalizzatoAttestato => Boolean(c))
+    : [];
 
   return {
     ...def,
@@ -140,7 +316,8 @@ function normalizzaModello(tipologia: TipologiaCorso, raw?: Partial<ModelloAttes
     formatoDataLuogo: raw.formatoDataLuogo === 'virgola' ? 'virgola' : 'con_li',
     campoNomeCognome: { ...def.campoNomeCognome, ...(raw.campoNomeCognome || {}) },
     campoDataLuogo: { ...def.campoDataLuogo, ...(raw.campoDataLuogo || {}) },
-    campoMatricola: { ...def.campoMatricola, ...(raw.campoMatricola || {}) }
+    campoMatricola: { ...def.campoMatricola, ...(raw.campoMatricola || {}) },
+    campiPersonalizzati
   };
 }
 

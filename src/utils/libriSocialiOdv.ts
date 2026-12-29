@@ -341,6 +341,39 @@ export function generaPdfVerbaleOrganoSociale(verbale: VerbaleOrganoSociale): vo
   doc.save(`Verbale_${safeNum}_${verbale.dataSeduta || formatISODateItaly()}.pdf`);
 }
 
+function formatDataIscrizioneIt(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  const itMatch = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (itMatch) return `${itMatch[1]}/${itMatch[2]}/${itMatch[3]}`;
+  return s;
+}
+
+/**
+ * Restituisce la data ufficiale di iscrizione al Registro Volontari (DD/MM/YYYY):
+ * 1. Data Delibera di ammissione (domandaIscrizioneDati.deliberaData)
+ * 2. Data presentazione domanda (domandaIscrizioneDati.domandaRicevutaIl)
+ * 3. Data prima iscrizione tesseramento (tesseramento.dataPrimaIscrizione)
+ * 4. Data inserimento scheda a gestionale (dataRegistrazione) come fallback
+ */
+export function getDataIscrizioneUfficialeVolontario(v?: Partial<Volontario> | null): string {
+  if (!v) return '-';
+  const d = (v as any).domandaIscrizioneDati;
+  const candidati = [
+    d?.deliberaData,
+    d?.domandaRicevutaIl,
+    v.tesseramento?.dataPrimaIscrizione,
+    v.dataRegistrazione,
+  ];
+  for (const c of candidati) {
+    const formatted = formatDataIscrizioneIt(c);
+    if (formatted) return formatted;
+  }
+  return '-';
+}
+
 export function generaPdfRegistroVolontariRunts(volontari: Volontario[]): void {
   const attivi = (volontari || [])
     .filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi && !isAccountAmministratoreTecnico(v))
@@ -424,7 +457,7 @@ export function generaPdfRegistroVolontariRunts(volontari: Volontario[]): void {
     doc.text(sanitizeWinAnsi(v.dataNascita || '-').slice(0, 10), margin + 114, y + 3.8);
     doc.text(sanitizeWinAnsi(v.qualifica || 'Volontario').slice(0, 27), margin + 139, y + 3.8);
     doc.text(sanitizeWinAnsi(v.sezioneAppartenenzaNome || 'Sede Centrale').slice(0, 26), margin + 188, y + 3.8);
-    doc.text(sanitizeWinAnsi(v.dataRegistrazione || '-').slice(0, 10), margin + 236, y + 3.8);
+    doc.text(sanitizeWinAnsi(getDataIscrizioneUfficialeVolontario(v)).slice(0, 10), margin + 236, y + 3.8);
     doc.setTextColor(5, 150, 105);
     doc.text(sanitizeWinAnsi(v.bloccatoPerTentativi ? 'Bloccato' : 'Attivo').slice(0, 8), margin + 258, y + 3.8);
 
@@ -472,7 +505,7 @@ export function esportaRegistroVolontariRuntsCsv(volontari: Volontario[]): void 
       v.qualifica || '',
       v.caricaConsiglioDirettivo || '',
       v.sezioneAppartenenzaNome || '',
-      v.dataRegistrazione || '',
+      getDataIscrizioneUfficialeVolontario(v),
       v.bloccatoPerTentativi ? 'Bloccato' : 'Attivo',
     ]
       .map(esc)

@@ -1,6 +1,13 @@
 import jsPDF from 'jspdf';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
-import { CorsoFormazione, ModelloAttestatoCategoria, PartecipanteCorso, PosizioneCampoPdfPrestampato, TipologiaCorso } from '../types/adminTypes';
+import {
+  CampoPersonalizzatoAttestato,
+  CorsoFormazione,
+  ModelloAttestatoCategoria,
+  PartecipanteCorso,
+  PosizioneCampoPdfPrestampato,
+  TipologiaCorso
+} from '../types/adminTypes';
 import { getDatiCartaIntestata } from './cartaIntestataStore';
 import { formatDateItaly, formatISODateItaly, getCurrentYearItaly, getItalianDateParts } from './italianTime';
 import { LOGO_IPOTESI_SEMITRASP_BASE64 as LOGO_CROCE_ORO_BASE64 } from '../assets/logoBase64';
@@ -22,6 +29,7 @@ export interface OpzioniAttestato {
   modelloPrestampato?: ModelloAttestatoCategoria;
   pdfPrestampatoBytes?: Uint8Array;
   apiBaseUrl?: string;
+  valoriCampiPersonalizzati?: Record<string, string>;
 }
 
 /**
@@ -247,10 +255,138 @@ function pulisciTestoWinAnsi(str: string): string {
 }
 
 /**
- * Compila un PDF prestampato caricato per la categoria modificando SOLAMENTE:
+/**
+ * Risolve il valore effettivo di un campo personalizzato per un determinato corso e partecipante.
+ * Non trasforma mai una stringa vuota nella data odierna.
+ */
+export function risolviValoreCampoPersonalizzato(
+  campo: CampoPersonalizzatoAttestato,
+  corso?: CorsoFormazione | null,
+  partecipante?: PartecipanteCorso | null,
+  overrideMap?: Record<string, string>,
+  opzioni?: { perStampa?: boolean }
+): string {
+  const isData =
+    campo.tipoInput === 'data' ||
+    campo.sorgente === 'data_inizio_corso' ||
+    campo.sorgente === 'data_fine_corso';
+
+  const formatta = (val: string): string => {
+    const pulito = val.trim();
+    if (!pulito) return '';
+    if (opzioni?.perStampa && isData) {
+      return formattaDataSlash(pulito);
+    }
+    return pulito;
+  };
+
+  if (overrideMap && Object.prototype.hasOwnProperty.call(overrideMap, campo.id)) {
+    const v = overrideMap[campo.id];
+    if (typeof v === 'string' && v.trim()) {
+      return formatta(v);
+    }
+    // Se l'operatore ha passato esplicitamente stringa vuota, rispetta lo svuotamento manuale solo se sorgente è manuale
+    if (typeof v === 'string' && campo.sorgente === 'manuale') {
+      return '';
+    }
+  }
+
+  const salvato = partecipante?.valoriCampiAttestato?.[campo.id];
+  if (typeof salvato === 'string' && salvato.trim()) {
+    return formatta(salvato);
+  }
+
+  if (corso) {
+    switch (campo.sorgente) {
+      case 'data_inizio_corso': {
+        const d = (corso.dataInizio || corso.lezioni?.[0]?.data || '').trim();
+        if (d) return formatta(d);
+        break;
+      }
+      case 'data_fine_corso': {
+        const lezioni = corso.lezioni || [];
+        const ultimaLez = lezioni.length > 0 ? lezioni[lezioni.length - 1]?.data || '' : '';
+        const d = (corso.dataFine || ultimaLez || corso.dataInizio || '').trim();
+        if (d) return formatta(d);
+        break;
+      }
+      case 'sede_corso': {
+        const s = (determinaCittaPrevalenteCorso(corso) || corso.sedeCorso || '').trim();
+        if (s) return s;
+        break;
+      }
+      case 'titolo_corso': {
+        const t = (corso.titolo || '').trim();
+        if (t) return t;
+        break;
+      }
+      case 'ore_corso': {
+        let ore = Number(corso.oreTotali || 0);
+        if (!ore && Array.isArray(corso.lezioni)) {
+          ore = corso.lezioni.reduce((acc, l) => acc + (Number(l.ore) || 0), 0);
+        }
+        if (ore > 0) {
+          return `${ore} ${ore === 1 ? 'ora' : 'ore'}`;
+        }
+        break;
+      }
+      case 'docente_corso': {
+        if (corso.docenteFormatore && corso.docenteFormatore.trim()) {
+          return corso.docenteFormatore.trim();
+        }
+        break;
+      }
+      case 'codice_corso': {
+        if (corso.codiceCorso && corso.codiceCorso.trim()) {
+          return corso.codiceCorso.trim();
+        }
+        break;
+      }
+      case 'ente_accreditato': {
+        if (corso.enteAccreditato && corso.enteAccreditato.trim()) {
+          return corso.enteAccreditato.trim();
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  if (typeof campo.valorePredefinito === 'string' && campo.valorePredefinito.trim()) {
+    return formatta(campo.valorePredefinito);
+  }
+
+  return '';
+}
+
+/**
+ * Restituisce l'elenco dei campi personalizzati obbligatori che risultano vuoti.
+ */
+export function verificaCampiObbligatoriAttestato(
+  modello: ModelloAttestatoCategoria | undefined,
+  corso?: CorsoFormazione | null,
+  partecipante?: PartecipanteCorso | null,
+  overrideMap?: Record<string, string>
+): CampoPersonalizzatoAttestato[] {
+  if (!modello || !modello.attivo || !modello.hasPdfFile) return [];
+  const lista = modello.campiPersonalizzati || [];
+  if (lista.length === 0) return [];
+  return lista.filter((campo) => {
+    if (!campo.obbligatorio) return false;
+    const val = risolviValoreCampoPersonalizzato(campo, corso, partecipante, overrideMap, {
+      perStampa: false
+    });
+    return !val.trim();
+  });
+}
+
+/**
+ * Compila un PDF prestampato caricato per la categoria compilando:
  * 1) Nome e Cognome del corsista che ha frequentato
  * 2) Data e Luogo di rilascio
  * 3) Numero di matricola progressivo
+ * 4) Eventuali campi personalizzati configurati (obbligatori o opzionali)
  * Tutto il resto del PDF prestampato resta intatto al 100%.
  */
 export async function compilaPdfPrestampatoCategoria(
@@ -261,6 +397,7 @@ export async function compilaPdfPrestampatoCategoria(
     luogoRilascio: string;
     dataRilascio: string;
     matricola: string;
+    valoriCampiPersonalizzati?: Record<string, string>;
   }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
@@ -338,6 +475,20 @@ export async function compilaPdfPrestampatoCategoria(
   disegnaCampo(dati.nomeCognome || 'PARTECIPANTE', modello.campoNomeCognome);
   disegnaCampo(dataLuogoText, modello.campoDataLuogo);
   disegnaCampo(dati.matricola || '', modello.campoMatricola);
+
+  const campiCustom = modello.campiPersonalizzati || [];
+  if (campiCustom.length > 0 && dati.valoriCampiPersonalizzati) {
+    campiCustom.forEach((campo) => {
+      const raw = dati.valoriCampiPersonalizzati?.[campo.id] ?? '';
+      if (!String(raw).trim()) return;
+      const isData =
+        campo.tipoInput === 'data' ||
+        campo.sorgente === 'data_inizio_corso' ||
+        campo.sorgente === 'data_fine_corso';
+      const valFinale = isData ? formattaDataSlash(String(raw).trim()) : String(raw).trim();
+      disegnaCampo(valFinale, campo);
+    });
+  }
 
   return await pdfDoc.save();
 }
@@ -1227,11 +1378,23 @@ export async function scaricaAttestatoPDF(
 
         const nomeCognome = (partecipante.volontarioNome || 'PARTECIPANTE').trim();
 
+        const valoriCampiPersonalizzati: Record<string, string> = {};
+        (modello.campiPersonalizzati || []).forEach((campo) => {
+          valoriCampiPersonalizzati[campo.id] = risolviValoreCampoPersonalizzato(
+            campo,
+            corso,
+            partecipante,
+            opzioni?.valoriCampiPersonalizzati,
+            { perStampa: true }
+          );
+        });
+
         const pdfBytes = await compilaPdfPrestampatoCategoria(templateBytes, modello, {
           nomeCognome,
           luogoRilascio,
           dataRilascio,
-          matricola
+          matricola,
+          valoriCampiPersonalizzati
         });
 
         if (opzioni?.downloadImmediato !== false && typeof window !== 'undefined' && typeof document !== 'undefined') {

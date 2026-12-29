@@ -21,14 +21,20 @@ import {
 } from 'lucide-react';
 import { PdfCanvasViewer } from '../common/PdfCanvasViewer';
 import {
+  CampoPersonalizzatoAttestato,
   CorsoFormazione,
   ModelloAttestatoCategoria,
   PosizioneCampoPdfPrestampato,
+  SorgenteCampoAttestato,
   TipologiaCorso
 } from '../../types/adminTypes';
 import {
   TIPOLOGIE_ATTESTATI_DEFAULT,
   EVENTO_MODELLI_ATTESTATI_UPDATED,
+  OPZIONI_SORGENTE_CAMPO_ATTESTATO,
+  PRESET_CAMPI_ATTESTATO,
+  PresetCampoAttestatoKey,
+  creaCampoPersonalizzatoDaPreset,
   getModelliAttestatiCategoria,
   creaModelloDefaultPerTipologia,
   getPosizioniDefaultPdf,
@@ -42,7 +48,8 @@ import {
 } from '../../utils/modelliAttestatiStore';
 import {
   compilaPdfPrestampatoCategoria,
-  eseguiDownloadSicuroPDF
+  eseguiDownloadSicuroPDF,
+  formattaDataSlash
 } from '../../utils/pdfAttestatoCorso';
 import { formatISODateItaly } from '../../utils/italianTime';
 import { realtime } from '../../services/realtime';
@@ -54,7 +61,11 @@ interface PannelloModelliAttestatiPdfProps {
   onAvviso?: (messaggio: string) => void;
 }
 
-type CampoSelezionato = 'campoNomeCognome' | 'campoDataLuogo' | 'campoMatricola';
+type CampoStandard = 'campoNomeCognome' | 'campoDataLuogo' | 'campoMatricola';
+type CampoSelezionato = CampoStandard | string;
+
+const isCampoStandard = (campo: CampoSelezionato): campo is CampoStandard =>
+  campo === 'campoNomeCognome' || campo === 'campoDataLuogo' || campo === 'campoMatricola';
 
 const COLORI_PRESET = [
   { label: 'Nero', hex: '#000000' },
@@ -141,6 +152,10 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     setConfermaRimozione(false);
     setErroreLocale(null);
     setTestLuogo(mod.luogoRilascioDefault || 'Massa');
+    setCampoAttivo((prev) => {
+      if (isCampoStandard(prev)) return prev;
+      return (mod.campiPersonalizzati || []).some((c) => c.id === prev) ? prev : 'campoNomeCognome';
+    });
   }, [categoriaSelezionata]);
 
   // Carica i byte del PDF quando cambiano categoria, fileName o hasPdfFile
@@ -200,11 +215,23 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     const timer = setTimeout(async () => {
       setCompilingPreview(true);
       try {
+        const valoriCampiPersonalizzati: Record<string, string> = {};
+        (draft.campiPersonalizzati || []).forEach((campo) => {
+          const rawVal = (campo.valoreAnteprima || campo.valorePredefinito || '').trim();
+          if (!rawVal) return;
+          const isData =
+            campo.tipoInput === 'data' ||
+            campo.sorgente === 'data_inizio_corso' ||
+            campo.sorgente === 'data_fine_corso';
+          valoriCampiPersonalizzati[campo.id] = isData ? formattaDataSlash(rawVal) : rawVal;
+        });
+
         const compiled = await compilaPdfPrestampatoCategoria(pdfBytesOriginali, draft, {
           nomeCognome: testNome || 'MARIO ROSSI',
           luogoRilascio: (testLuogo || draft.luogoRilascioDefault || 'Massa').trim(),
           dataRilascio: testData || formatISODateItaly(),
-          matricola: prossimaMatricolaPreview
+          matricola: prossimaMatricolaPreview,
+          valoriCampiPersonalizzati
         });
         if (cancelled) return;
         const blob = new Blob([compiled as any], { type: 'application/pdf' });
@@ -247,13 +274,58 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     campo: CampoSelezionato,
     patch: Partial<PosizioneCampoPdfPrestampato>
   ) => {
+    setDraft((prev) => {
+      if (isCampoStandard(campo)) {
+        return {
+          ...prev,
+          [campo]: {
+            ...prev[campo],
+            ...patch
+          }
+        };
+      }
+      return {
+        ...prev,
+        campiPersonalizzati: (prev.campiPersonalizzati || []).map((item) =>
+          item.id === campo ? { ...item, ...patch } : item
+        )
+      };
+    });
+    setDirty(true);
+  };
+
+  const aggiornaMetaCampoCustom = (
+    id: string,
+    patch: Partial<CampoPersonalizzatoAttestato>
+  ) => {
     setDraft((prev) => ({
       ...prev,
-      [campo]: {
-        ...prev[campo],
-        ...patch
-      }
+      campiPersonalizzati: (prev.campiPersonalizzati || []).map((item) =>
+        item.id === id ? { ...item, ...patch } : item
+      )
     }));
+    setDirty(true);
+  };
+
+  const aggiungiCampoPreset = (presetKey: PresetCampoAttestatoKey) => {
+    const esistenti = draft.campiPersonalizzati || [];
+    const nuovo = creaCampoPersonalizzatoDaPreset(presetKey, esistenti.length);
+    setDraft((prev) => ({
+      ...prev,
+      campiPersonalizzati: [...(prev.campiPersonalizzati || []), nuovo]
+    }));
+    setCampoAttivo(nuovo.id);
+    setDirty(true);
+  };
+
+  const rimuoviCampoCustom = (id: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      campiPersonalizzati: (prev.campiPersonalizzati || []).filter((item) => item.id !== id)
+    }));
+    if (campoAttivo === id) {
+      setCampoAttivo('campoNomeCognome');
+    }
     setDirty(true);
   };
 
@@ -313,7 +385,8 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
         formatoDataLuogo: draft.formatoDataLuogo,
         campoNomeCognome: draft.campoNomeCognome,
         campoDataLuogo: draft.campoDataLuogo,
-        campoMatricola: draft.campoMatricola
+        campoMatricola: draft.campoMatricola,
+        campiPersonalizzati: draft.campiPersonalizzati || []
       };
       const mappaUnita = {
         ...res.mappa,
@@ -395,7 +468,13 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     return count;
   };
 
-  const cfgCampoAttivo = draft[campoAttivo];
+  const campiCustom = draft.campiPersonalizzati || [];
+  const campoCustomAttivo = !isCampoStandard(campoAttivo)
+    ? campiCustom.find((c) => c.id === campoAttivo) || null
+    : null;
+  const cfgCampoAttivo: PosizioneCampoPdfPrestampato = isCampoStandard(campoAttivo)
+    ? draft[campoAttivo]
+    : campoCustomAttivo || draft.campoNomeCognome;
 
   return (
     <div className="space-y-5 animate-in fade-in duration-200">
@@ -410,7 +489,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
               Modelli PDF Prestampati per Categoria & Registro Matricole Progressive
             </h3>
             <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-              Carica un PDF prestampato per ogni <strong className="text-white">tipologia di corso/formazione</strong> (non per singolo evento). Al rilascio dell&apos;attestato il sistema lascerà intatto il tuo file PDF e compilerà <strong className="text-amber-300">esclusivamente</strong>: <span className="text-white font-semibold">1) Nome e Cognome del corsista</span>, <span className="text-white font-semibold">2) Data e Luogo di rilascio</span> e <span className="text-white font-semibold">3) Numero di Matricola</span> (incrementato automaticamente di +1 ad ogni emissione).
+              Carica un PDF prestampato per ogni <strong className="text-white">tipologia di corso/formazione</strong>. Al rilascio dell&apos;attestato il sistema lascerà intatto il tuo file PDF e compilerà: <span className="text-white font-semibold">1) Nome e Cognome</span>, <span className="text-white font-semibold">2) Data e Luogo di rilascio</span>, <span className="text-white font-semibold">3) Numero di Matricola</span> (incrementato automaticamente di +1) e tutti i <strong className="text-amber-300">campi personalizzabili</strong> che aggiungi (obbligatori o opzionali, es. data inizio/fine corso, sede, ore).
             </p>
           </div>
         </div>
@@ -778,13 +857,13 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
             </div>
           </div>
 
-          {/* SEZIONE C: Posizionamento dei 3 campi sul prestampato */}
+          {/* SEZIONE C: Posizionamento campi base e personalizzati sul prestampato */}
           <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-indigo-400" />
                 <h4 className="text-xs font-black text-white uppercase tracking-wide">
-                  3. Posizionamento dei 3 Campi sul Prestampato PDF
+                  3. Posizionamento Campi sul Prestampato PDF
                 </h4>
               </div>
               <button
@@ -793,11 +872,11 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                 className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Ripristina Default</span>
+                <span>Ripristina Base</span>
               </button>
             </div>
 
-            {/* Sub-tab 3 campi */}
+            {/* Sub-tab 3 campi base */}
             <div className="grid grid-cols-3 gap-2">
               {(
                 [
@@ -820,6 +899,178 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                 </button>
               ))}
             </div>
+
+            {/* Campi Personalizzati (Obbligatori o Opzionali) */}
+            <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wide text-amber-300">
+                  Campi Personalizzati ({campiCustom.length})
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  Aggiungi date, sede, ore o qualsiasi altro campo
+                </span>
+              </div>
+
+              {campiCustom.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {campiCustom.map((c, idx) => {
+                    const attivo = campoAttivo === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setCampoAttivo(c.id)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                          attivo
+                            ? 'bg-indigo-600 text-white border-indigo-400 shadow-md'
+                            : 'bg-slate-950 text-slate-200 hover:border-slate-600 border-slate-700'
+                        }`}
+                      >
+                        <span>
+                          {idx + 4}. {c.etichetta}
+                        </span>
+                        <span
+                          className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md ${
+                            c.obbligatorio
+                              ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                              : 'bg-slate-800 text-slate-400 border border-slate-700'
+                          }`}
+                        >
+                          {c.obbligatorio ? 'Obbl.' : 'Opz.'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-[10px] font-bold text-slate-400 mr-1">Aggiungi:</span>
+                {PRESET_CAMPI_ATTESTATO.map((preset) => (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => aggiungiCampoPreset(preset.key)}
+                    className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-indigo-950 text-indigo-200 border border-indigo-500/40 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{preset.labelBreve}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Configurazione proprietà campo personalizzato attivo */}
+            {campoCustomAttivo && (
+              <div className="bg-amber-950/25 border border-amber-500/35 p-3.5 rounded-xl space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-black uppercase text-amber-300">
+                    Proprietà Campo Personalizzato
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => rimuoviCampoCustom(campoCustomAttivo.id)}
+                    className="px-2.5 py-1 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-300 border border-red-800/60 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Elimina Campo</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">
+                      Nome / Etichetta Campo *
+                    </label>
+                    <input
+                      type="text"
+                      value={campoCustomAttivo.etichetta}
+                      onChange={(e) =>
+                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                          etichetta: e.target.value
+                        })
+                      }
+                      placeholder="es. Data Inizio Corso"
+                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold text-xs focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">
+                      Origine del Dato
+                    </label>
+                    <select
+                      value={campoCustomAttivo.sorgente}
+                      onChange={(e) => {
+                        const sorg = e.target.value as SorgenteCampoAttestato;
+                        const isData = sorg === 'data_inizio_corso' || sorg === 'data_fine_corso';
+                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                          sorgente: sorg,
+                          tipoInput: isData ? 'data' : 'testo'
+                        });
+                      }}
+                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs focus:outline-none focus:border-amber-400"
+                    >
+                      {OPZIONI_SORGENTE_CAMPO_ATTESTATO.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Tipo Campo</label>
+                    <select
+                      value={campoCustomAttivo.tipoInput || 'testo'}
+                      onChange={(e) =>
+                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                          tipoInput: e.target.value === 'data' ? 'data' : 'testo'
+                        })
+                      }
+                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs"
+                    >
+                      <option value="testo">Testo</option>
+                      <option value="data">Data (GG/MM/AAAA)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">
+                      Valore Predefinito (opz.)
+                    </label>
+                    <input
+                      type={campoCustomAttivo.tipoInput === 'data' ? 'date' : 'text'}
+                      value={campoCustomAttivo.valorePredefinito || ''}
+                      onChange={(e) =>
+                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                          valorePredefinito: e.target.value
+                        })
+                      }
+                      placeholder="Vuoto = usa dato corso"
+                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(campoCustomAttivo.obbligatorio)}
+                      onChange={(e) =>
+                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                          obbligatorio: e.target.checked
+                        })
+                      }
+                      className="w-4 h-4 accent-amber-500"
+                    />
+                    <span className={campoCustomAttivo.obbligatorio ? 'text-amber-300' : 'text-slate-300'}>
+                      {campoCustomAttivo.obbligatorio ? 'Campo Obbligatorio' : 'Campo Opzionale'}
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
 
             {/* Sliders & Controlli per il campo selezionato */}
             <div className="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-3 text-xs">
@@ -1091,6 +1342,36 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                 </div>
               </div>
 
+              {campiCustom.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-1">
+                  {campiCustom.map((c) => {
+                    const isData =
+                      c.tipoInput === 'data' ||
+                      c.sorgente === 'data_inizio_corso' ||
+                      c.sorgente === 'data_fine_corso';
+                    return (
+                      <div key={c.id}>
+                        <label className="block text-slate-400 font-bold mb-0.5 truncate">
+                          {c.etichetta} (prova)
+                          {c.obbligatorio ? (
+                            <span className="text-amber-400 ml-1">*</span>
+                          ) : null}
+                        </label>
+                        <input
+                          type={isData ? 'date' : 'text'}
+                          value={c.valoreAnteprima || ''}
+                          onChange={(e) =>
+                            aggiornaMetaCampoCustom(c.id, { valoreAnteprima: e.target.value })
+                          }
+                          placeholder={c.valorePredefinito || 'Valore di prova'}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-semibold"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="relative rounded-xl overflow-hidden border border-slate-700 bg-slate-900 h-[520px] flex items-center justify-center">
                 {(loadingBytes || compilingPreview) && (
                   <div className="absolute inset-0 z-10 bg-slate-950/70 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2 text-xs text-slate-200 font-bold">
@@ -1121,7 +1402,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
 
               <p className="text-[11px] text-slate-400 leading-relaxed">
                 <Sparkles className="w-3.5 h-3.5 inline text-amber-400 mr-1" />
-                Regola le coordinate <strong className="text-slate-200">X (%)</strong> e <strong className="text-slate-200">Y (%)</strong> a sinistra finché i 3 testi non combaciano esattamente con gli spazi del tuo PDF prestampato, poi clicca <strong className="text-emerald-300">Salva Progressivo &amp; Posizioni</strong>.
+                Regola le coordinate <strong className="text-slate-200">X (%)</strong> e <strong className="text-slate-200">Y (%)</strong> a sinistra finché tutti i campi non combaciano esattamente con gli spazi del tuo PDF prestampato, poi clicca <strong className="text-emerald-300">Salva Progressivo &amp; Posizioni</strong>.
               </p>
             </>
           ) : (
@@ -1134,7 +1415,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                   Carica il PDF Prestampato per &ldquo;{categoriaSelezionata}&rdquo;
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Una volta caricato, vedrai qui l&apos;anteprima reale del tuo PDF con i 3 campi (Nome e Cognome, Data e Luogo, Matricola <span className="font-mono text-amber-300">{prossimaMatricolaPreview}</span>) posizionabili al millimetro.
+                  Una volta caricato, vedrai qui l&apos;anteprima reale del tuo PDF con i campi base (Nome e Cognome, Data e Luogo, Matricola <span className="font-mono text-amber-300">{prossimaMatricolaPreview}</span>) e gli eventuali campi personalizzati posizionabili al millimetro.
                 </p>
               </div>
               <button

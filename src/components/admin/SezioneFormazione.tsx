@@ -75,7 +75,9 @@ import {
   generaNumeroAttestato,
   determinaCittaPrevalenteCorso,
   formattaIntervalloDateItaliano,
-  formattaDataSlash
+  formattaDataSlash,
+  risolviValoreCampoPersonalizzato,
+  verificaCampiObbligatoriAttestato
 } from '../../utils/pdfAttestatoCorso';
 import {
   consumaProssimaMatricolaCategoria,
@@ -266,6 +268,7 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
   const [editAttestatoMatricola, setEditAttestatoMatricola] = useState('');
   const [editAttestatoData, setEditAttestatoData] = useState('');
   const [editAttestatoLuogo, setEditAttestatoLuogo] = useState('');
+  const [editAttestatoCampiCustom, setEditAttestatoCampiCustom] = useState<Record<string, string>>({});
   const [anteprimaWorkflowAttestatoAperta, setAnteprimaWorkflowAttestatoAperta] = useState(false);
 
   // Selezione multipla PDF per sottosezione (Iscritti & Scadenziario)
@@ -292,6 +295,19 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
           (modCat.luogoRilascioDefault || '').trim() ||
           determinaCittaPrevalenteCorso(attestatoPerStampa.corso)
       );
+      const inizialiCustom: Record<string, string> = {};
+      (modCat.campiPersonalizzati || []).forEach((campo) => {
+        inizialiCustom[campo.id] = risolviValoreCampoPersonalizzato(
+          campo,
+          attestatoPerStampa.corso,
+          attestatoPerStampa.partecipante,
+          undefined,
+          { perStampa: false }
+        );
+      });
+      setEditAttestatoCampiCustom(inizialiCustom);
+    } else {
+      setEditAttestatoCampiCustom({});
     }
   }, [attestatoPerStampa?.corso.id, attestatoPerStampa?.partecipante.volontarioId]);
 
@@ -301,6 +317,16 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
     const nuovaMatricola = editAttestatoMatricola.trim() || partecipante.numeroAttestato;
     const nuovaData = editAttestatoData.trim() || partecipante.dataRilascioAttestato || formatISODateItaly();
     const nuovoLuogo = editAttestatoLuogo.trim();
+    const modCat = getModelloPerTipologia(corso.tipologia);
+    const hasCampiCustom = (modCat.campiPersonalizzati || []).length > 0;
+    const nuoviValoriCustom = hasCampiCustom
+      ? {
+          ...(partecipante.valoriCampiAttestato || {}),
+          ...Object.fromEntries(
+            Object.entries(editAttestatoCampiCustom).map(([k, v]) => [k, String(v ?? '').trim()])
+          )
+        }
+      : partecipante.valoriCampiAttestato;
 
     const aggiornati = corsi.map((c) => {
       if (c.id !== corso.id) return c;
@@ -312,7 +338,8 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
             ...p,
             numeroAttestato: nuovaMatricola,
             dataRilascioAttestato: nuovaData,
-            luogoRilascioAttestato: nuovoLuogo || undefined
+            luogoRilascioAttestato: nuovoLuogo || undefined,
+            valoriCampiAttestato: nuoviValoriCustom
           };
         })
       };
@@ -340,14 +367,26 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
   // Stato operazione attestato per prevenire click ripetuti
   const [operazioneAttestatoInCorso, setOperazioneAttestatoInCorso] = useState(false);
 
-  const handleScaricaAttestato = async (corso: CorsoFormazione, partecipante: PartecipanteCorso) => {
+  const handleScaricaAttestato = async (
+    corso: CorsoFormazione,
+    partecipante: PartecipanteCorso,
+    valoriCustomOverride?: Record<string, string>
+  ) => {
     if (operazioneAttestatoInCorso) return;
+    const modCat = getModelloPerTipologia(corso.tipologia);
+    const mancanti = verificaCampiObbligatoriAttestato(modCat, corso, partecipante, valoriCustomOverride);
+    if (mancanti.length > 0) {
+      setAttestatoPerStampa({ corso, partecipante });
+      mostraAvviso(`Compila i campi obbligatori prima di generare il PDF: ${mancanti.map((c) => c.etichetta).join(', ')}.`);
+      return;
+    }
     setOperazioneAttestatoInCorso(true);
     try {
       await avviaDownloadAttestatoUniversale(corso, partecipante, {
         apiBaseUrl: realtime.getApiBaseUrl(),
         luogoRilascio: partecipante.luogoRilascioAttestato,
-        dataRilascio: partecipante.dataRilascioAttestato
+        dataRilascio: partecipante.dataRilascioAttestato,
+        valoriCampiPersonalizzati: valoriCustomOverride || partecipante.valoriCampiAttestato
       });
       mostraAvviso(`Download avviato per ${partecipante.volontarioNome || 'partecipante'}.`);
     } catch (err: any) {
@@ -360,14 +399,26 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
     }
   };
 
-  const handleCondividiAttestato = async (corso: CorsoFormazione, partecipante: PartecipanteCorso) => {
+  const handleCondividiAttestato = async (
+    corso: CorsoFormazione,
+    partecipante: PartecipanteCorso,
+    valoriCustomOverride?: Record<string, string>
+  ) => {
     if (operazioneAttestatoInCorso) return;
+    const modCat = getModelloPerTipologia(corso.tipologia);
+    const mancanti = verificaCampiObbligatoriAttestato(modCat, corso, partecipante, valoriCustomOverride);
+    if (mancanti.length > 0) {
+      setAttestatoPerStampa({ corso, partecipante });
+      mostraAvviso(`Compila i campi obbligatori prima di condividere il PDF: ${mancanti.map((c) => c.etichetta).join(', ')}.`);
+      return;
+    }
     setOperazioneAttestatoInCorso(true);
     try {
       const opz = {
         apiBaseUrl: realtime.getApiBaseUrl(),
         luogoRilascio: partecipante.luogoRilascioAttestato,
-        dataRilascio: partecipante.dataRilascioAttestato
+        dataRilascio: partecipante.dataRilascioAttestato,
+        valoriCampiPersonalizzati: valoriCustomOverride || partecipante.valoriCampiAttestato
       };
       const ok = await condividiAttestatoPDF(corso, partecipante, opz);
       if (ok) {
@@ -3165,11 +3216,26 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
           ? '“Dal Soccorso alla tutela degli animali”'
           : (attestatoPerStampa.corso.sottotitolo || '');
 
+        const campiCustomModello = usaPrestampato ? modelloCat.campiPersonalizzati || [] : [];
+        const campiObbligatoriMancanti = verificaCampiObbligatoriAttestato(
+          modelloCat,
+          attestatoPerStampa.corso,
+          attestatoPerStampa.partecipante,
+          editAttestatoCampiCustom
+        );
+
         const partecipanteConModifiche: PartecipanteCorso = {
           ...attestatoPerStampa.partecipante,
           numeroAttestato: numAttestato,
           dataRilascioAttestato: editAttestatoData || attestatoPerStampa.partecipante.dataRilascioAttestato,
-          luogoRilascioAttestato: cittaPrevalente
+          luogoRilascioAttestato: cittaPrevalente,
+          valoriCampiAttestato:
+            campiCustomModello.length > 0
+              ? {
+                  ...(attestatoPerStampa.partecipante.valoriCampiAttestato || {}),
+                  ...editAttestatoCampiCustom
+                }
+              : attestatoPerStampa.partecipante.valoriCampiAttestato
         };
 
         return (
@@ -3248,13 +3314,74 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                     />
                   </div>
                 </div>
+
+                {campiCustomModello.length > 0 && (
+                  <div className="pt-2 border-t border-indigo-200/80 space-y-2">
+                    <div className="text-[10px] font-black uppercase text-indigo-900">
+                      Campi Personalizzati del Modello
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {campiCustomModello.map((campo) => {
+                        const isData =
+                          campo.tipoInput === 'data' ||
+                          campo.sorgente === 'data_inizio_corso' ||
+                          campo.sorgente === 'data_fine_corso';
+                        const valore = editAttestatoCampiCustom[campo.id] ?? '';
+                        const mancante = campo.obbligatorio && !valore.trim();
+                        return (
+                          <div key={campo.id}>
+                            <label className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase text-slate-700 mb-0.5">
+                              <span className="truncate">{campo.etichetta}</span>
+                              <span
+                                className={`shrink-0 px-1.5 py-0.2 rounded text-[9px] font-black ${
+                                  campo.obbligatorio
+                                    ? mancante
+                                      ? 'bg-red-100 text-red-700 border border-red-300'
+                                      : 'bg-amber-100 text-amber-800 border border-amber-300'
+                                    : 'bg-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {campo.obbligatorio ? 'Obbl.' : 'Opz.'}
+                              </span>
+                            </label>
+                            <input
+                              type={isData ? 'date' : 'text'}
+                              value={valore}
+                              onChange={(e) =>
+                                setEditAttestatoCampiCustom((prev) => ({
+                                  ...prev,
+                                  [campo.id]: e.target.value
+                                }))
+                              }
+                              placeholder={campo.valorePredefinito || (isData ? '' : 'Inserisci valore')}
+                              className={`w-full px-2.5 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-xs border ${
+                                mancante ? 'border-red-400 ring-1 ring-red-300' : 'border-indigo-200'
+                              }`}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {campiObbligatoriMancanti.length > 0 && (
+                      <div className="text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Compila prima i campi obbligatori: {campiObbligatoriMancanti.map((c) => c.etichetta).join(', ')}.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* ANTEPRIMA RIEPILOGATIVA */}
               <div className="bg-slate-50 p-5 rounded-2xl border-2 border-slate-200 text-center space-y-3.5">
                 {usaPrestampato && (
                   <div className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
-                    Al download verrà utilizzato il tuo PDF prestampato di categoria compilando <strong>solamente</strong>: Nome e Cognome, Data e Luogo di rilascio e Numero di Matricola.
+                    Al download verrà utilizzato il tuo PDF prestampato di categoria compilando Nome e Cognome, Data e Luogo di rilascio, Numero di Matricola
+                    {campiCustomModello.length > 0
+                      ? ` e ${campiCustomModello.length} campo/i personalizzato/i.`
+                      : '.'}
                   </div>
                 )}
 
@@ -3322,7 +3449,13 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                     <button
                       type="button"
                       disabled={operazioneAttestatoInCorso}
-                      onClick={() => handleCondividiAttestato(attestatoPerStampa.corso, partecipanteConModifiche)}
+                      onClick={() =>
+                        handleCondividiAttestato(
+                          attestatoPerStampa.corso,
+                          partecipanteConModifiche,
+                          editAttestatoCampiCustom
+                        )
+                      }
                       className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-md active:scale-95 cursor-pointer transition-all"
                       title="Salva in File / Invia su WhatsApp o Drive"
                     >
@@ -3334,7 +3467,15 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                   <button
                     type="button"
                     disabled={operazioneAttestatoInCorso}
-                    onClick={() => setAnteprimaWorkflowAttestatoAperta(true)}
+                    onClick={() => {
+                      if (campiObbligatoriMancanti.length > 0) {
+                        mostraAvviso(
+                          `Compila prima i campi obbligatori: ${campiObbligatoriMancanti.map((c) => c.etichetta).join(', ')}.`
+                        );
+                        return;
+                      }
+                      setAnteprimaWorkflowAttestatoAperta(true);
+                    }}
                     className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-[#1d1a60] hover:bg-[#2b2787] disabled:opacity-50 text-white font-black text-xs uppercase flex items-center justify-center gap-2 shadow-md active:scale-95 cursor-pointer transition-all"
                   >
                     <Eye className="w-4 h-4 text-amber-300" />
@@ -3355,7 +3496,8 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                     downloadImmediato: false,
                     apiBaseUrl: realtime.getApiBaseUrl(),
                     luogoRilascio: partecipanteConModifiche.luogoRilascioAttestato,
-                    dataRilascio: partecipanteConModifiche.dataRilascioAttestato
+                    dataRilascio: partecipanteConModifiche.dataRilascioAttestato,
+                    valoriCampiPersonalizzati: editAttestatoCampiCustom
                   })
                 }
                 riepilogoContenuto={

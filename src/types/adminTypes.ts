@@ -570,7 +570,20 @@ export interface PartecipanteCorso {
   isEsterno?: boolean;
   telefonoEsterno?: string;
   origineIscrizione?: 'account' | 'link_esterno';
+  // Valori personalizzati salvati per eventuali campi custom degli attestati PDF prestampati
+  valoriCampiAttestato?: Record<string, string>;
 }
+
+export type SorgenteCampoAttestato =
+  | 'manuale'
+  | 'data_inizio_corso'
+  | 'data_fine_corso'
+  | 'sede_corso'
+  | 'titolo_corso'
+  | 'ore_corso'
+  | 'docente_corso'
+  | 'codice_corso'
+  | 'ente_accreditato';
 
 export interface PosizioneCampoPdfPrestampato {
   xPercent: number; // 0..100 da sinistra
@@ -582,6 +595,16 @@ export interface PosizioneCampoPdfPrestampato {
   colorHex?: string; // es. '#000000' o '#1d1a60'
   prefisso?: string; // es. 'MATRICOLA: ' oppure ''
   sfondoBianco?: boolean; // opzionale: rettangolo bianco dietro al testo se il prestampato ha un segnaposto
+}
+
+export interface CampoPersonalizzatoAttestato extends PosizioneCampoPdfPrestampato {
+  id: string;
+  etichetta: string; // es. 'Data Inizio Corso', 'Data Fine Corso', 'Sede Operativa'
+  obbligatorio: boolean;
+  sorgente: SorgenteCampoAttestato;
+  tipoInput?: 'testo' | 'data';
+  valorePredefinito?: string; // valore di fallback se il dato non è presente sul corso/partecipante
+  valoreAnteprima?: string; // valore di prova visualizzato nell'editor
 }
 
 export interface ModelloAttestatoCategoria {
@@ -603,10 +626,12 @@ export interface ModelloAttestatoCategoria {
   // Luogo e formato data di rilascio
   luogoRilascioDefault?: string; // se vuoto usa la città prevalente del corso
   formatoDataLuogo?: 'con_li' | 'virgola'; // 'Massa, lì 19/11/2026' vs 'Massa, 19/11/2026'
-  // Posizionamento dei 3 e soli campi compilati sul prestampato
+  // Posizionamento dei 3 campi base compilati sul prestampato
   campoNomeCognome: PosizioneCampoPdfPrestampato;
   campoDataLuogo: PosizioneCampoPdfPrestampato;
   campoMatricola: PosizioneCampoPdfPrestampato;
+  // Campi aggiuntivi personalizzabili (obbligatori o opzionali)
+  campiPersonalizzati?: CampoPersonalizzatoAttestato[];
 }
 
 // ---------------------------------------------------------------------------
