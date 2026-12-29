@@ -5,6 +5,7 @@ import { RifornimentoCarburante } from '../types/consumiTypes';
 import { SegnalazioneGuastoMezzo } from './guastiMezziStore';
 import { disegnaHeaderIstituzionale, disegnaFooterIstituzionale, sanitizeWinAnsi } from './pdfInstitutionalLayout';
 import { formatDateTimeItaly, formatISODateItaly } from './italianTime';
+import { isAccountAmministratoreTecnico } from './volontariMerge';
 
 export interface StatisticaMensileOdv {
   meseIndex: number; // 0..11
@@ -138,7 +139,9 @@ export function calcolaReportAnnualeDirettivo(params: {
   };
 
   // 1. Volontari & Tesseramento
-  const volAttivi = (volontari || []).filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi);
+  const volAttivi = (volontari || []).filter(
+    (v) => v && v.approvato !== false && !v.bloccatoPerTentativi && !isAccountAmministratoreTecnico(v)
+  );
   let tesseratiAnno = 0;
   for (const v of volAttivi) {
     ensureSez(v.sezioneAppartenenzaNome).volontari += 1;

@@ -7,6 +7,7 @@ import {
 } from './pdfInstitutionalLayout';
 import { Volontario } from '../components/DatabaseVolontariModal';
 import { CorsoFormazione, TurnoSedeOperativa } from '../types/adminTypes';
+import { isAccountAmministratoreTecnico } from './volontariMerge';
 
 export type TipoCertificatoServizio =
   | 'attestato_servizio'
@@ -93,7 +94,7 @@ export function calcolaRiepilogoOreVolontari(params: {
   const { volontari, timbrature, turni, corsi, serviziArchivio, dataDa, dataA } = params;
 
   return (volontari || [])
-    .filter((v) => v && v.approvato !== false)
+    .filter((v) => v && v.approvato !== false && !isAccountAmministratoreTecnico(v))
     .map((v) => {
       const nomeCompleto = `${v.nome || ''} ${v.cognome || ''}`.trim() || v.matricola || 'Volontario';
 

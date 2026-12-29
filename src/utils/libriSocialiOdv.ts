@@ -6,6 +6,7 @@ import {
   sanitizeWinAnsi,
 } from './pdfInstitutionalLayout';
 import { Volontario } from '../components/DatabaseVolontariModal';
+import { isAccountAmministratoreTecnico } from './volontariMerge';
 
 export type TipoOrganoSociale =
   | 'Assemblea Ordinaria dei Soci'
@@ -342,7 +343,7 @@ export function generaPdfVerbaleOrganoSociale(verbale: VerbaleOrganoSociale): vo
 
 export function generaPdfRegistroVolontariRunts(volontari: Volontario[]): void {
   const attivi = (volontari || [])
-    .filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi)
+    .filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi && !isAccountAmministratoreTecnico(v))
     .sort((a, b) => `${a.cognome} ${a.nome}`.localeCompare(`${b.cognome} ${b.nome}`, 'it'));
 
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
@@ -383,14 +384,14 @@ export function generaPdfRegistroVolontariRunts(volontari: Volontario[]): void {
     doc.setFontSize(7.5);
     doc.setTextColor(255, 255, 255);
     doc.text('N.', margin + 2, y + 5);
-    doc.text('MATRICOLA', margin + 11, y + 5);
-    doc.text('COGNOME E NOME', margin + 35, y + 5);
-    doc.text('CODICE FISCALE / P.IVA', margin + 88, y + 5);
-    doc.text('DATA NASCITA', margin + 126, y + 5);
-    doc.text('QUALIFICA / RUOLO', margin + 154, y + 5);
-    doc.text('SEDE / SEZIONE', margin + 202, y + 5);
-    doc.text('ISCRIZIONE', margin + 245, y + 5);
-    doc.text('STATO', margin + 266, y + 5);
+    doc.text('MATRICOLA', margin + 10, y + 5);
+    doc.text('COGNOME E NOME', margin + 30, y + 5);
+    doc.text('CODICE FISCALE / P.IVA', margin + 78, y + 5);
+    doc.text('DATA NASCITA', margin + 114, y + 5);
+    doc.text('QUALIFICA / RUOLO', margin + 139, y + 5);
+    doc.text('SEDE / SEZIONE', margin + 188, y + 5);
+    doc.text('ISCRIZIONE', margin + 236, y + 5);
+    doc.text('STATO', margin + 258, y + 5);
     y += 9;
   };
 
@@ -412,20 +413,20 @@ export function generaPdfRegistroVolontariRunts(volontari: Volontario[]): void {
     doc.line(margin, y + 5.6, margin + contentWidth, y + 5.6);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.3);
+    doc.setFontSize(7.1);
     doc.setTextColor(15, 23, 42);
     doc.text(String(idx + 1), margin + 2, y + 3.8);
-    doc.text(sanitizeWinAnsi(v.matricola || '-').slice(0, 14), margin + 11, y + 3.8);
+    doc.text(sanitizeWinAnsi(v.matricola || '-').slice(0, 12), margin + 10, y + 3.8);
     doc.setFont('helvetica', 'bold');
-    doc.text(sanitizeWinAnsi(`${v.cognome || ''} ${v.nome || ''}`).slice(0, 30), margin + 35, y + 3.8);
+    doc.text(sanitizeWinAnsi(`${v.cognome || ''} ${v.nome || ''}`).slice(0, 28), margin + 30, y + 3.8);
     doc.setFont('helvetica', 'normal');
-    doc.text(sanitizeWinAnsi(v.codiceFiscale || '-').toUpperCase().slice(0, 16), margin + 88, y + 3.8);
-    doc.text(sanitizeWinAnsi(v.dataNascita || '-').slice(0, 12), margin + 126, y + 3.8);
-    doc.text(sanitizeWinAnsi(v.qualifica || 'Volontario').slice(0, 26), margin + 154, y + 3.8);
-    doc.text(sanitizeWinAnsi(v.sezioneAppartenenzaNome || 'Sede Centrale').slice(0, 24), margin + 202, y + 3.8);
-    doc.text(sanitizeWinAnsi(v.dataRegistrazione || '-').slice(0, 12), margin + 245, y + 3.8);
+    doc.text(sanitizeWinAnsi(v.codiceFiscale || '-').toUpperCase().slice(0, 16), margin + 78, y + 3.8);
+    doc.text(sanitizeWinAnsi(v.dataNascita || '-').slice(0, 10), margin + 114, y + 3.8);
+    doc.text(sanitizeWinAnsi(v.qualifica || 'Volontario').slice(0, 27), margin + 139, y + 3.8);
+    doc.text(sanitizeWinAnsi(v.sezioneAppartenenzaNome || 'Sede Centrale').slice(0, 26), margin + 188, y + 3.8);
+    doc.text(sanitizeWinAnsi(v.dataRegistrazione || '-').slice(0, 10), margin + 236, y + 3.8);
     doc.setTextColor(5, 150, 105);
-    doc.text(sanitizeWinAnsi(v.bloccatoPerTentativi ? 'Bloccato' : 'Attivo').slice(0, 10), margin + 266, y + 3.8);
+    doc.text(sanitizeWinAnsi(v.bloccatoPerTentativi ? 'Bloccato' : 'Attivo').slice(0, 8), margin + 258, y + 3.8);
 
     y += 6.8;
   });
@@ -435,7 +436,7 @@ export function generaPdfRegistroVolontariRunts(volontari: Volontario[]): void {
 
 export function esportaRegistroVolontariRuntsCsv(volontari: Volontario[]): void {
   const attivi = (volontari || [])
-    .filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi)
+    .filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi && !isAccountAmministratoreTecnico(v))
     .sort((a, b) => `${a.cognome} ${a.nome}`.localeCompare(`${b.cognome} ${b.nome}`, 'it'));
 
   const headers = [

@@ -7,6 +7,7 @@ import {
   isTimbraturaNfc,
   isTimbraturaNfcScaduta24h,
 } from './raspberryDisplayConfig';
+import { isAccountAmministratoreTecnico } from './volontariMerge';
 
 export type ModalitaPeriodoTimbrature = 'tutto' | 'giornaliero' | 'settimanale' | 'personalizzato';
 
@@ -207,12 +208,23 @@ function trovaVolontarioRecord(t: TimbraturaVolontario, volontari: Volontario[])
   });
 }
 
+function isTimbraturaAdminTecnico(t: TimbraturaVolontario, volontari: Volontario[]): boolean {
+  const vol = trovaVolontarioRecord(t, volontari);
+  if (vol && isAccountAmministratoreTecnico(vol)) return true;
+  const tid = String(t.volontarioId || '').trim();
+  if (tid === 'vol-admin' || tid === 'admin-centrale-root') return true;
+  const nome = String(t.volontarioNome || '').trim().toLowerCase();
+  if (nome === 'amministratore centrale' || nome === 'centrale amministratore') return true;
+  return false;
+}
+
 function calcolaRiepilogoPerVolontario(
   timbrature: TimbraturaVolontario[],
   volontari: Volontario[]
 ): RigaRiepilogoVolontario[] {
   const map = new Map<string, RigaRiepilogoVolontario>();
   for (const t of timbrature) {
+    if (isTimbraturaAdminTecnico(t, volontari)) continue;
     // Le chiusure automatiche NFC >24h e auto-uscite +12h non idonee non entrano nel conteggio ore regolari
     if (isTimbraturaNfcScaduta24h(t) || isTimbraturaAutoChiusa12hNonIdonea(t)) continue;
     const vol = trovaVolontarioRecord(t, volontari);
@@ -300,7 +312,8 @@ function pulisciNotePerExport(note?: string): string {
  * Scarica il report completo delle timbrature filtrate in formato CSV (UTF-8 con BOM, delimitatore ";")
  */
 export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams): string {
-  const { timbrature, volontari, etichettaVolontario, etichettaPeriodo, filtroSede, filtroTesto } = params;
+  const { timbrature: rawTimbrature, volontari, etichettaVolontario, etichettaPeriodo, filtroSede, filtroTesto } = params;
+  const timbrature = rawTimbrature.filter((t) => !isTimbraturaAdminTecnico(t, volontari));
   const timbratureValidePerConteggio = timbrature.filter(
     (t) => !isTimbraturaNfcScaduta24h(t) && !isTimbraturaAutoChiusa12hNonIdonea(t)
   );
@@ -465,7 +478,8 @@ export function esportaReportTimbratureCSV(params: ExportReportTimbratureParams)
  * Scarica il report completo delle timbrature filtrate in formato Excel (.xls nativo HTML SpreadsheetML)
  */
 export function esportaReportTimbratureExcel(params: ExportReportTimbratureParams): string {
-  const { timbrature, volontari, etichettaVolontario, etichettaPeriodo, filtroSede, filtroTesto } = params;
+  const { timbrature: rawTimbrature, volontari, etichettaVolontario, etichettaPeriodo, filtroSede, filtroTesto } = params;
+  const timbrature = rawTimbrature.filter((t) => !isTimbraturaAdminTecnico(t, volontari));
   const timbratureValidePerConteggio = timbrature.filter(
     (t) => !isTimbraturaNfcScaduta24h(t) && !isTimbraturaAutoChiusa12hNonIdonea(t)
   );

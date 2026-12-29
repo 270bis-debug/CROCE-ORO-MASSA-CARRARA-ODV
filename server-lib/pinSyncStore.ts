@@ -237,7 +237,8 @@ function getPgPool(): Pool | null {
   const connStr = getPostgresConnectionString();
   if (!connStr) return null;
   if (!pgPool) {
-    pgPool = new Pool(buildPgPoolConfig(connStr, 5));
+    const isVercel = process.env.VERCEL === '1' || process.env.VERCEL === 'true';
+    pgPool = new Pool(buildPgPoolConfig(connStr, isVercel ? 2 : 5));
     pgPool.on('error', (err) => {
       console.warn('[PinSync] Postgres idle pool error:', err?.message || err);
     });
@@ -291,7 +292,9 @@ function writeLocalShardsFile(all: Record<string, StoredShardRecord>): void {
   fs.renameSync(tmpPath, LOCAL_SHARDS_FILE);
 }
 
-async function readAllShardsFromStore(): Promise<Record<string, StoredShardRecord>> {
+async function readShardVersionsFromStore(): Promise<
+  Record<string, { shardId: PinSyncShardId; version: number; updatedAt: string }>
+> {
   const mode = getPinSyncStorageMode();
   if (mode === 'unconfigured') return {};
   if (mode === 'postgres') {
@@ -300,7 +303,48 @@ async function readAllShardsFromStore(): Promise<Record<string, StoredShardRecor
     await ensurePgSchema(pool);
     const res = await queryPgWithRetry(
       pool,
-      'SELECT shard_id, version, payload, updated_by, updated_at FROM croce_oro_sync_shards'
+      'SELECT shard_id, version, updated_at FROM croce_oro_sync_shards'
+    );
+    const out: Record<string, { shardId: PinSyncShardId; version: number; updatedAt: string }> = {};
+    for (const row of res.rows) {
+      const sid = String(row.shard_id || '');
+      if (!ALLOWED_SHARD_SET.has(sid)) continue;
+      out[sid] = {
+        shardId: sid as PinSyncShardId,
+        version: Number(row.version) || 1,
+        updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+      };
+    }
+    return out;
+  }
+  const local = readLocalShardsFile();
+  const out: Record<string, { shardId: PinSyncShardId; version: number; updatedAt: string }> = {};
+  for (const [sid, rec] of Object.entries(local)) {
+    if (!ALLOWED_SHARD_SET.has(sid) || !rec) continue;
+    out[sid] = {
+      shardId: sid as PinSyncShardId,
+      version: Number(rec.version) || 1,
+      updatedAt: String(rec.updatedAt || new Date().toISOString()),
+    };
+  }
+  return out;
+}
+
+async function readSpecificShardsFromStore(
+  shardIds: PinSyncShardId[]
+): Promise<Record<string, StoredShardRecord>> {
+  const validIds = shardIds.filter((sid) => ALLOWED_SHARD_SET.has(sid));
+  if (validIds.length === 0) return {};
+  const mode = getPinSyncStorageMode();
+  if (mode === 'unconfigured') return {};
+  if (mode === 'postgres') {
+    const pool = getPgPool();
+    if (!pool) return {};
+    await ensurePgSchema(pool);
+    const res = await queryPgWithRetry(
+      pool,
+      'SELECT shard_id, version, payload, updated_by, updated_at FROM croce_oro_sync_shards WHERE shard_id = ANY($1::text[])',
+      [validIds]
     );
     const out: Record<string, StoredShardRecord> = {};
     for (const row of res.rows) {
@@ -316,7 +360,12 @@ async function readAllShardsFromStore(): Promise<Record<string, StoredShardRecor
     }
     return out;
   }
-  return readLocalShardsFile();
+  const local = readLocalShardsFile();
+  const out: Record<string, StoredShardRecord> = {};
+  for (const sid of validIds) {
+    if (local[sid]) out[sid] = local[sid];
+  }
+  return out;
 }
 
 async function readSingleShardFromStore(shardId: PinSyncShardId): Promise<StoredShardRecord | null> {
@@ -1071,17 +1120,27 @@ export async function handlePinSyncHttpRequest(
         }
       }
 
-      const allShards = await readAllShardsFromStore();
+      const versionMeta = await readShardVersionsFromStore();
       const shardsOut: Record<string, { version: number; payload: Record<string, any>; updatedAt: string }> = {};
       const versionsSummary: Record<string, number> = {};
+      const neededShardIds: PinSyncShardId[] = [];
 
       for (const sid of ALLOWED_PIN_SYNC_SHARDS) {
         if (!canAccessShard(authCtx.accessLevel, sid)) continue;
-        const rec = allShards[sid];
-        if (!rec) continue;
-        versionsSummary[sid] = rec.version;
+        const meta = versionMeta[sid];
+        if (!meta) continue;
+        versionsSummary[sid] = meta.version;
         const knownVer = clientVersions[sid] || 0;
-        if (rec.version > knownVer) {
+        if (meta.version > knownVer) {
+          neededShardIds.push(sid);
+        }
+      }
+
+      if (neededShardIds.length > 0) {
+        const fetchedShards = await readSpecificShardsFromStore(neededShardIds);
+        for (const sid of neededShardIds) {
+          const rec = fetchedShards[sid];
+          if (!rec) continue;
           shardsOut[sid] = {
             version: rec.version,
             payload: rec.payload,
@@ -1106,13 +1165,13 @@ export async function handlePinSyncHttpRequest(
     if (req.method === 'POST') {
       const action = String(body?.action || 'write').trim().toLowerCase();
 
-      // Action 1: Authenticate only & return current shard versions + Bearer token
+      // Action 1: Authenticate only & return current shard versions + Bearer token (zero JSONB payload egress)
       if (action === 'auth') {
-        const allShards = await readAllShardsFromStore();
+        const versionMeta = await readShardVersionsFromStore();
         const versionsSummary: Record<string, number> = {};
         for (const sid of ALLOWED_PIN_SYNC_SHARDS) {
-          if (canAccessShard(authCtx.accessLevel, sid) && allShards[sid]) {
-            versionsSummary[sid] = allShards[sid].version;
+          if (canAccessShard(authCtx.accessLevel, sid) && versionMeta[sid]) {
+            versionsSummary[sid] = versionMeta[sid].version;
           }
         }
         send(200, {
@@ -1378,16 +1437,24 @@ export async function handlePinSyncHttpRequest(
     send(405, { ok: false, error: 'Metodo non supportato.' });
   } catch (err: any) {
     console.error('[PinSync] Errore server:', err?.code || '', err?.message || err);
-    const rawDetail = String(err?.code || err?.message || 'Errore sconosciuto')
+    const errCode = typeof err?.code === 'string' ? err.code.trim() : '';
+    const cleanMsg = String(err?.message || '')
       .replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[db-url]')
       .replace(/[\r\n]+/g, ' ')
       .trim()
-      .slice(0, 180);
+      .slice(0, 160);
+    const rawDetail =
+      errCode && cleanMsg && cleanMsg !== errCode
+        ? `${errCode}: ${cleanMsg}`
+        : errCode || cleanMsg || 'Errore sconosciuto';
+    const isResourceLimit = errCode.startsWith('53');
     send(500, {
       ok: false,
       storageMode,
-      errorCode: typeof err?.code === 'string' ? err.code : undefined,
-      error: `Errore di comunicazione con il database di sincronizzazione PIN (${rawDetail}).`,
+      errorCode: errCode || undefined,
+      error: isResourceLimit
+        ? `Limite risorse/quota del database Postgres raggiunto (${rawDetail}). Verifica Vercel → Storage → Neon Postgres.`
+        : `Errore di comunicazione con il database di sincronizzazione PIN (${rawDetail}).`,
     });
   }
 }

@@ -29,6 +29,42 @@ export function normalizeDeletedIds(ids?: any[]): string[] {
   return arr.length > 300 ? arr.slice(-300) : arr;
 }
 
+export const CODICE_FISCALE_ADMIN_TECNICO = 'ADMCTR80A01E625A';
+
+/**
+ * Riconosce l'account tecnico di servizio "Amministratore Centrale" (con CF fittizio ADMCTR80A01E625A)
+ * affinché NON compaia mai nei registri ufficiali, PDF, CSV o Excel destinati a volontari e/o dipendenti.
+ */
+export function isAccountAmministratoreTecnico(
+  v?: {
+    id?: string;
+    pin?: string;
+    matricola?: string;
+    codiceFiscale?: string;
+    nome?: string;
+    cognome?: string;
+  } | null
+): boolean {
+  if (!v) return false;
+  const id = String(v.id || '').trim();
+  if (id === 'vol-admin' || id === 'admin-centrale-root') return true;
+  const cf = String(v.codiceFiscale || '').trim().toUpperCase();
+  if (cf === CODICE_FISCALE_ADMIN_TECNICO) return true;
+  const pin = String(v.pin || '').trim();
+  if (pin === '4451') return true;
+  const matr = String(v.matricola || '').trim().toUpperCase();
+  if (matr === 'ADM-01' || matr === 'ADM-001') return true;
+  const nome = String(v.nome || '').trim().toLowerCase();
+  const cognome = String(v.cognome || '').trim().toLowerCase();
+  if (
+    (nome === 'amministratore' && cognome === 'centrale') ||
+    (nome === 'centrale' && cognome === 'amministratore')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const PUBLIC_ROSTER_PROTECTED_PRIVATE_KEYS = new Set<string>([
   'pin',
   'email',

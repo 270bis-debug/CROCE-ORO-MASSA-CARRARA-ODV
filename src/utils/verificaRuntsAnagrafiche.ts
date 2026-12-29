@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import { Volontario } from '../components/DatabaseVolontariModal';
 import { disegnaHeaderIstituzionale, disegnaFooterIstituzionale, sanitizeWinAnsi } from './pdfInstitutionalLayout';
 import { formatDateTimeItaly, formatISODateItaly, getItalianDateParts } from './italianTime';
+import { isAccountAmministratoreTecnico } from './volontariMerge';
 
 export type GravitaAnomaliaRunts = 'critico' | 'avviso';
 
@@ -38,7 +39,9 @@ const CF_REGEX = /^[A-Z]{6}[0-9LMNPQRSTUV]{2}[A-EHLMPR-T][0-9LMNPQRSTUV]{2}[A-Z]
 export function verificaCompletezzaAnagraficheRunts(volontari: Volontario[]): RiepilogoVerificaRunts {
   const oggiIso = formatISODateItaly();
   const annoCorrente = getItalianDateParts().year;
-  const attivi = (volontari || []).filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi);
+  const attivi = (volontari || []).filter(
+    (v) => v && v.approvato !== false && !v.bloccatoPerTentativi && !isAccountAmministratoreTecnico(v)
+  );
 
   const conteggioPerCampo: Record<string, { etichetta: string; gravita: GravitaAnomaliaRunts; count: number }> = {};
   const registra = (chiave: string, etichetta: string, gravita: GravitaAnomaliaRunts) => {

@@ -99,6 +99,7 @@ import {
   generaPdfVerificaRunts,
   verificaCompletezzaAnagraficheRunts,
 } from '../../utils/verificaRuntsAnagrafiche';
+import { isAccountAmministratoreTecnico } from '../../utils/volontariMerge';
 import {
   GUASTI_MEZZI_UPDATED_EVENT,
   getSegnalazioniGuastiMezzi,
@@ -488,7 +489,7 @@ export const ModalCentroDirettivoOdv: React.FC<ModalCentroDirettivoOdvProps> = (
   const volontariAttivi = useMemo(
     () =>
       (volontari || [])
-        .filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi)
+        .filter((v) => v && v.approvato !== false && !v.bloccatoPerTentativi && !isAccountAmministratoreTecnico(v))
         .sort((a, b) => `${a.cognome} ${a.nome}`.localeCompare(`${b.cognome} ${b.nome}`, 'it')),
     [volontari]
   );
