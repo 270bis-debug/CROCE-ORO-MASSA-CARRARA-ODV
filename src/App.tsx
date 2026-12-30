@@ -543,6 +543,12 @@ import {
   normalizzaCorsiFormazione,
 } from './utils/sediNormalize';
 import {
+  filtraTessereProvaRimosse,
+  filtraTimbratureProvaRimosse,
+  filtraVolontariProvaRimossi,
+  isVolontarioProvaRimosso,
+} from './utils/rimozioneDatiProva';
+import {
   sincronizzaDatiCartaIntestataDaServer,
   applicaDatiCartaIntestataRemoti,
 } from './utils/cartaIntestataStore';
@@ -1697,7 +1703,16 @@ export default function App() {
   const [timbratureVolontari, setTimbratureVolontari] = useState<TimbraturaVolontario[]>(() => {
     try {
       const saved = localStorage.getItem('CROCE_ORO_TIMBRATURE');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const { lista, rimossi } = filtraTimbratureProvaRimosse(parsed);
+          if (rimossi) {
+            try { localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(lista)); } catch {}
+          }
+          return lista;
+        }
+      }
     } catch {}
     return TIMBRATURE_INIZIALI;
   });
@@ -1709,13 +1724,14 @@ export default function App() {
   const syncInTurnoConTimbratureRef = useRef<(timbList: TimbraturaVolontario[], broadcastToServer?: boolean) => void>(() => {});
 
   const handleAggiornaTimbrature = (nuove: TimbraturaVolontario[]) => {
-    timbratureVolontariRef.current = nuove;
-    setTimbratureVolontari(nuove);
+    const { lista: pulite } = filtraTimbratureProvaRimosse(nuove);
+    timbratureVolontariRef.current = pulite;
+    setTimbratureVolontari(pulite);
     try {
-      localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(nuove));
+      localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(pulite));
     } catch {}
-    syncInTurnoConTimbratureRef.current(nuove, true);
-    realtime.syncTimbrature(nuove);
+    syncInTurnoConTimbratureRef.current(pulite, true);
+    realtime.syncTimbrature(pulite);
   };
 
   // Luoghi di Timbratura GPS (a discrezione operatore, effetto immediato)
@@ -2092,16 +2108,26 @@ export default function App() {
   const [tessereAssociative, setTessereAssociative] = useState<TesseraAssociativa[]>(() => {
     try {
       const saved = localStorage.getItem('CROCE_ORO_TESSERE');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const { lista, rimossi } = filtraTessereProvaRimosse(parsed);
+          if (rimossi) {
+            try { localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(lista)); } catch {}
+          }
+          return lista;
+        }
+      }
     } catch {}
     return TESSERE_INIZIALI;
   });
   const handleAggiornaTessere = (nuove: TesseraAssociativa[]) => {
-    setTessereAssociative(nuove);
+    const { lista: pulite } = filtraTessereProvaRimosse(nuove);
+    setTessereAssociative(pulite);
     try {
-      localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(nuove));
+      localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(pulite));
     } catch {}
-    realtime.syncTessere(nuove);
+    realtime.syncTessere(pulite);
   };
 
   // 6. Note di Debito
@@ -5895,10 +5921,12 @@ export default function App() {
         if (Array.isArray(parsed)) {
           const DUMMY_PURGE = [
             'roberto martini', 'marco verdi', 'giulia neri', 'luca bianchi',
-            'mario rossi', 'elena conti', 'marco rossi', 'laura bianchi', 'matteo neri'
+            'mario rossi', 'elena conti', 'marco rossi', 'laura bianchi', 'matteo neri',
+            'sara ferretti', 'alessandro conti'
           ];
           parsed = parsed.filter((v: any) => {
             if (v?.id && deletedSet.has(String(v.id).trim())) return false;
+            if (isVolontarioProvaRimosso(v)) return false;
             const full = `${v.nome || ''} ${v.cognome || ''}`.trim().toLowerCase();
             return !DUMMY_PURGE.includes(full);
           });
@@ -5920,13 +5948,6 @@ export default function App() {
               approvato: true,
               inTurno: false
             });
-          }
-          const hasTesoriere = parsed.some((v: any) => v.caricaConsiglioDirettivo && v.caricaConsiglioDirettivo.toLowerCase().includes('tesorier'));
-          if (!hasTesoriere) {
-            const idxSara = parsed.findIndex((v: any) => v.id === 'vol-4' || v.matricola === 'VOL-104');
-            if (idxSara !== -1) {
-              parsed[idxSara].caricaConsiglioDirettivo = 'Tesoriere';
-            }
           }
           const idxClaudio = parsed.findIndex((v: any) => v.id === 'vol-156' || v.matricola === 'VOL-156' || (v.nome === 'Claudio' && v.cognome === 'Simonini'));
           if (idxClaudio !== -1) {
@@ -6060,21 +6081,6 @@ export default function App() {
         inTurno: false
       },
       {
-        id: 'vol-4',
-        nome: 'Sara',
-        cognome: 'Ferretti',
-        codiceFiscale: 'FRRSRA92D50E625K',
-        indirizzoResidenza: 'Via delle Alpi Apuane 23, 54033 Carrara (MS)',
-        matricola: 'VOL-104',
-        qualifica: 'Soccorritore',
-        caricaConsiglioDirettivo: 'Tesoriere',
-        telefono: '339 4443210',
-        email: 'sara.ferretti@croceoromassacarrara.it',
-        pin: '4321',
-        dataRegistrazione: '15/01/2026',
-        inTurno: false
-      },
-      {
         id: 'vol-quattrini',
         nome: 'Simone',
         cognome: 'Quattrini',
@@ -6161,8 +6167,10 @@ export default function App() {
       } catch {}
     }
 
-    const safeIncoming = Array.isArray(incoming) ? incoming : [];
-    const baseFiltered = volontariRef.current.filter((v) => !v?.id || !mergedDeleted.includes(v.id));
+    const { lista: safeIncoming } = filtraVolontariProvaRimossi(Array.isArray(incoming) ? incoming : []);
+    const baseFiltered = volontariRef.current.filter(
+      (v) => (!v?.id || !mergedDeleted.includes(v.id)) && !isVolontarioProvaRimosso(v)
+    );
     if (safeIncoming.length === 0 && baseFiltered.length === volontariRef.current.length) return;
 
     const merged = mergeVolontariListsSafe(baseFiltered, safeIncoming, mergedDeleted);
@@ -16451,13 +16459,18 @@ KM TOTALI: ${kmTot} KM`;
           } catch {}
         }
         if (s.timbrature && Array.isArray(s.timbrature) && s.timbrature.length > 0) {
-          setTimbratureVolontari(s.timbrature);
+          const { lista: timbPulite, rimossi: timbRimossi } = filtraTimbratureProvaRimosse<TimbraturaVolontario>(s.timbrature);
+          setTimbratureVolontari(timbPulite);
           try {
-            localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(s.timbrature));
+            localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(timbPulite));
           } catch {}
+          if (timbRimossi) {
+            realtime.syncTimbrature(timbPulite);
+          }
         }
         if (Array.isArray(s.timbrature)) {
-          syncInTurnoConTimbratureRef.current(s.timbrature.length > 0 ? s.timbrature : timbratureVolontariRef.current, false);
+          const { lista: timbPulite } = filtraTimbratureProvaRimosse<TimbraturaVolontario>(s.timbrature);
+          syncInTurnoConTimbratureRef.current(timbPulite.length > 0 ? timbPulite : timbratureVolontariRef.current, false);
         }
         if (Array.isArray(s.codiciServiziChiusi) && s.codiciServiziChiusi.length > 0) {
           realtime.addCodiciServiziChiusi(s.codiciServiziChiusi);
@@ -16715,8 +16728,12 @@ KM TOTALI: ${kmTot} KM`;
           try { localStorage.setItem('CROCE_ORO_NOTE_DEBITO', JSON.stringify(s.noteDiDebito)); } catch {}
         }
         if (Array.isArray(s.tessereAssociative) && s.tessereAssociative.length > 0) {
-          setTessereAssociative(s.tessereAssociative);
-          try { localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(s.tessereAssociative)); } catch {}
+          const { lista: tesserePulite, rimossi: tessereRimosse } = filtraTessereProvaRimosse<TesseraAssociativa>(s.tessereAssociative);
+          setTessereAssociative(tesserePulite);
+          try { localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(tesserePulite)); } catch {}
+          if (tessereRimosse) {
+            realtime.syncTessere(tesserePulite);
+          }
         }
         if (Array.isArray(s.costiServizio) && s.costiServizio.length > 0) {
           setCostiServizio(s.costiServizio);
@@ -16956,13 +16973,18 @@ KM TOTALI: ${kmTot} KM`;
           } catch {}
         }
         if (s.timbrature && Array.isArray(s.timbrature) && s.timbrature.length > 0) {
-          setTimbratureVolontari(s.timbrature);
+          const { lista: timbPulite, rimossi: timbRimossi } = filtraTimbratureProvaRimosse<TimbraturaVolontario>(s.timbrature);
+          setTimbratureVolontari(timbPulite);
           try {
-            localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(s.timbrature));
+            localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(timbPulite));
           } catch {}
+          if (timbRimossi) {
+            realtime.syncTimbrature(timbPulite);
+          }
         }
         if (Array.isArray(s.timbrature)) {
-          syncInTurnoConTimbratureRef.current(s.timbrature.length > 0 ? s.timbrature : timbratureVolontariRef.current, false);
+          const { lista: timbPulite } = filtraTimbratureProvaRimosse<TimbraturaVolontario>(s.timbrature);
+          syncInTurnoConTimbratureRef.current(timbPulite.length > 0 ? timbPulite : timbratureVolontariRef.current, false);
         }
         if ((s.bacheca && Array.isArray(s.bacheca)) || Array.isArray(s.bachecaEliminatiIds)) {
           if ((Date.now() - lastBachecaLocalEditRef.current) > 2500) {
@@ -17039,8 +17061,12 @@ KM TOTALI: ${kmTot} KM`;
           try { localStorage.setItem('CROCE_ORO_NOTE_DEBITO', JSON.stringify(s.noteDiDebito)); } catch {}
         }
         if (Array.isArray(s.tessereAssociative) && s.tessereAssociative.length > 0) {
-          setTessereAssociative(s.tessereAssociative);
-          try { localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(s.tessereAssociative)); } catch {}
+          const { lista: tesserePulite, rimossi: tessereRimosse } = filtraTessereProvaRimosse<TesseraAssociativa>(s.tessereAssociative);
+          setTessereAssociative(tesserePulite);
+          try { localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(tesserePulite)); } catch {}
+          if (tessereRimosse) {
+            realtime.syncTessere(tesserePulite);
+          }
         }
         if (Array.isArray(s.costiServizio) && s.costiServizio.length > 0) {
           setCostiServizio(s.costiServizio);
@@ -19507,11 +19533,15 @@ KM TOTALI: ${kmTot} KM`;
       // Sincronizzazione Realtime Registro Timbrature Volontari
       realtime.on('TIMBRATURE_UPDATED', (payload: any) => {
         if (payload && Array.isArray(payload.timbrature)) {
-          setTimbratureVolontari(payload.timbrature);
+          const { lista: timbPulite, rimossi: timbRimossi } = filtraTimbratureProvaRimosse<TimbraturaVolontario>(payload.timbrature);
+          setTimbratureVolontari(timbPulite);
           try {
-            localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(payload.timbrature));
+            localStorage.setItem('CROCE_ORO_TIMBRATURE', JSON.stringify(timbPulite));
           } catch {}
-          syncInTurnoConTimbratureRef.current(payload.timbrature, false);
+          syncInTurnoConTimbratureRef.current(timbPulite, false);
+          if (timbRimossi) {
+            realtime.syncTimbrature(timbPulite);
+          }
         }
       }),
 
@@ -19800,10 +19830,14 @@ KM TOTALI: ${kmTot} KM`;
       }),
       realtime.on('TESSERE_UPDATED', (payload: any) => {
         if (Array.isArray(payload?.tessereAssociative)) {
-          setTessereAssociative(payload.tessereAssociative);
+          const { lista: tesserePulite, rimossi: tessereRimosse } = filtraTessereProvaRimosse<TesseraAssociativa>(payload.tessereAssociative);
+          setTessereAssociative(tesserePulite);
           try {
-            localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(payload.tessereAssociative));
+            localStorage.setItem('CROCE_ORO_TESSERE', JSON.stringify(tesserePulite));
           } catch {}
+          if (tessereRimosse) {
+            realtime.syncTessere(tesserePulite);
+          }
         }
       }),
       realtime.on('COSTI_SERVIZIO_UPDATED', (payload: any) => {

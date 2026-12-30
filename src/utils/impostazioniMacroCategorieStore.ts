@@ -637,9 +637,9 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         id: 'sys-contabilita-regola-email-multi-destinatari',
         macroId: 'contabilita',
         tipo: 'regola',
-        titolo: 'Invio Email Ricevute & Note di Debito: Destinatari Multipli in A:, CC Tesoriere e CCN Fisso',
-        descrizione: 'Durante l\'invio email di una Ricevuta o di una Nota di Debito è possibile inserire facoltativamente più destinatari nel campo A: e ulteriori indirizzi in copia nascosta (CCN:), mantenendo sempre in automatico il Tesoriere in CC e noemiricci@virgilio.it in CCN.',
-        valore: 'A: multipli + CC Tesoriere + CCN fisso noemiricci@virgilio.it',
+        titolo: 'Invio Email Ricevute & Note di Debito: Destinatari Multipli in A:, CC e CCN Fissi',
+        descrizione: 'Durante l\'invio email di qualsiasi Ricevuta o Nota di Debito è possibile inserire facoltativamente più destinatari nel campo A: e ulteriori indirizzi in copia nascosta (CCN:), mantenendo sempre in automatico tesoreria@croceoro.org in CC e noemiricci@virgilio.it in CCN.',
+        valore: 'A: multipli + CC fisso tesoreria@croceoro.org + CCN fisso noemiricci@virgilio.it',
         attiva: true,
         predefinita: true,
         soloAdminOPresidente: true,
@@ -649,9 +649,9 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         id: 'sys-contabilita-regola-reinvio-email-doc',
         macroId: 'contabilita',
         tipo: 'regola',
-        titolo: 'Reinvio Email Singola Nota di Debito / Ricevuta (Email + PEC o Nuovo Indirizzo) & CCN Fisso',
-        descrizione: 'Su ogni singola Nota di Debito e Ricevuta è presente il pulsante dedicato Reinvia Email che permette di scegliere tra: (1) reinvio contestuale agli indirizzi Email e PEC già inseriti sul documento, oppure (2) invio verso un nuovo indirizzo email diverso. In entrambe le modalità viene sempre inserito automaticamente in copia nascosta (CCN) noemiricci@virgilio.it oltre al Tesoriere in CC.',
-        valore: 'Email + PEC salvate oppure Nuovo Indirizzo | CCN fisso: noemiricci@virgilio.it',
+        titolo: 'Reinvio Email Singola Nota di Debito / Ricevuta (Email + PEC o Nuovo Indirizzo) & CC/CCN Fissi',
+        descrizione: 'Su ogni singola Nota di Debito e Ricevuta è presente il pulsante dedicato Reinvia Email che permette di scegliere tra: (1) reinvio contestuale agli indirizzi Email e PEC già inseriti sul documento, oppure (2) invio verso un nuovo indirizzo email diverso. In entrambe le modalità vengono sempre inseriti automaticamente tesoreria@croceoro.org in CC e noemiricci@virgilio.it in CCN.',
+        valore: 'Email + PEC salvate oppure Nuovo Indirizzo | CC fisso: tesoreria@croceoro.org | CCN fisso: noemiricci@virgilio.it',
         attiva: true,
         predefinita: true,
         soloAdminOPresidente: true,
@@ -700,12 +700,12 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         id: 'sys-contabilita-notif-invio-doc-cc-tesoriere',
         macroId: 'contabilita',
         tipo: 'notifica',
-        titolo: 'Invio & Reinvio Email Ricevute & Note di Debito (CC Tesoriere + CCN noemiricci@virgilio.it)',
-        descrizione: 'Ogni invio o reinvio email di una Nota di Debito o Ricevuta Contabile allega il PDF firmato, parte da sistemiautomatizzati@croceoro.org, inserisce automaticamente in copia conoscenza (CC) l\'email del Tesoriere di sistema (fallback tesoreria@croceoro.org) e in copia nascosta (CCN) noemiricci@virgilio.it.',
-        valore: 'CC Tesoriere + CCN noemiricci@virgilio.it + Allegato PDF',
+        titolo: 'Invio & Reinvio Email Ricevute & Note di Debito (CC tesoreria@croceoro.org + CCN noemiricci@virgilio.it)',
+        descrizione: 'Ogni invio o reinvio email di una Nota di Debito o di qualsiasi Ricevuta allega il PDF firmato, parte da sistemiautomatizzati@croceoro.org e inserisce sempre automaticamente in copia conoscenza (CC) tesoreria@croceoro.org e in copia nascosta (CCN) noemiricci@virgilio.it.',
+        valore: 'CC fisso tesoreria@croceoro.org + CCN fisso noemiricci@virgilio.it + Allegato PDF',
         attiva: true,
         canaliNotifica: ['email', 'in_app'],
-        destinatari: 'Destinatario/i (Email/PEC o nuovo indirizzo), Tesoriere (CC), noemiricci@virgilio.it (CCN fisso)',
+        destinatari: 'Destinatario/i (Email/PEC o nuovo indirizzo), tesoreria@croceoro.org (CC fisso), noemiricci@virgilio.it (CCN fisso)',
         predefinita: true,
         soloAdminOPresidente: true,
         updatedAt: BASE_SEED_TS,
@@ -714,12 +714,12 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         id: 'sys-contabilita-notif-stampa-ricevuta-tesseramento',
         macroId: 'contabilita',
         tipo: 'notifica',
-        titolo: 'Email Automatica al Tesoriere & Presidenza su Stampa Ricevuta Tesseramento',
-        descrizione: 'Alla stampa di ogni Ricevuta ufficiale di Quota Associativa recante la firma automatica del Tesoriere, il sistema trasmette automaticamente una copia email al Tesoriere con presidenza@croceoro.org in CC.',
-        valore: 'Automatica su stampa ricevuta tesseramento',
+        titolo: 'Email Automatica su Stampa Ricevuta Tesseramento (CC tesoreria@croceoro.org + CCN noemiricci@virgilio.it)',
+        descrizione: 'Alla stampa di ogni Ricevuta ufficiale di Quota Associativa recante la firma automatica del Tesoriere, il sistema trasmette automaticamente una copia email al Tesoriere inserendo sempre tesoreria@croceoro.org (e presidenza@croceoro.org) in CC e noemiricci@virgilio.it in CCN.',
+        valore: 'Automatica su stampa | CC: tesoreria@croceoro.org, presidenza@croceoro.org | CCN: noemiricci@virgilio.it',
         attiva: true,
         canaliNotifica: ['email', 'in_app'],
-        destinatari: 'Tesoriere (A:) e presidenza@croceoro.org (CC)',
+        destinatari: 'Tesoriere (A:), tesoreria@croceoro.org e presidenza@croceoro.org (CC), noemiricci@virgilio.it (CCN fisso)',
         predefinita: true,
         soloAdminOPresidente: true,
         updatedAt: BASE_SEED_TS,
@@ -1199,12 +1199,37 @@ export function normalizeImpostazioniMacroCategorieStore(raw: any): Impostazioni
     return v;
   });
 
+  const defaultContabById = new Map((defaults.vociPerMacro.contabilita || []).map((d) => [d.id, d]));
+  const idsRegoleCcCcnFissi = new Set([
+    'sys-contabilita-regola-email-multi-destinatari',
+    'sys-contabilita-regola-reinvio-email-doc',
+    'sys-contabilita-notif-invio-doc-cc-tesoriere',
+    'sys-contabilita-notif-stampa-ricevuta-tesseramento',
+  ]);
   vociPerMacro.contabilita = vociPerMacro.contabilita.map((v) => {
     if (v.chiaveSistema === 'contabilita_preavviso_fiscale') {
       return {
         ...v,
         valore: giorniPreavvisoStr,
       };
+    }
+    if (idsRegoleCcCcnFissi.has(v.id)) {
+      const def = defaultContabById.get(v.id);
+      const testoAttuale = `${v.titolo} ${v.descrizione} ${v.valore || ''} ${v.destinatari || ''}`;
+      if (
+        def &&
+        (!testoAttuale.includes('tesoreria@croceoro.org') ||
+          !testoAttuale.includes('noemiricci@virgilio.it') ||
+          /fallback\s+tesoreria@croceoro\.org|CC\s+Tesoriere/i.test(testoAttuale))
+      ) {
+        return {
+          ...v,
+          titolo: def.titolo,
+          descrizione: def.descrizione,
+          valore: def.valore,
+          ...(def.destinatari ? { destinatari: def.destinatari } : {}),
+        };
+      }
     }
     return v;
   });

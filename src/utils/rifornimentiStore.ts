@@ -1,5 +1,6 @@
 import { RifornimentoCarburante } from '../types/consumiTypes';
 import { VoceCostoGestione } from '../types/adminTypes';
+import { filtraRifornimentiProvaRimossi } from './rimozioneDatiProva';
 
 const STORAGE_KEY = 'CROCE_ORO_RIFORNIMENTI_MEZZI';
 const UPDATED_AT_KEY = 'CROCE_ORO_RIFORNIMENTI_UPDATED_AT';
@@ -11,7 +12,13 @@ export function getRifornimentiMezzi(): RifornimentoCarburante[] {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw !== null) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) {
+        const { lista, rimossi } = filtraRifornimentiProvaRimossi(parsed);
+        if (rimossi) {
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(lista)); } catch {}
+        }
+        return lista;
+      }
     }
   } catch {}
   return [];
@@ -71,8 +78,9 @@ export function mergeRifornimentiCloud(
   for (const r of remoti) {
     if (r?.id) dedup.set(r.id, r);
   }
+  const { lista: puliti } = filtraRifornimentiProvaRimossi(Array.from(dedup.values()));
   const nextTs = incomingTs || Date.now();
-  return salvaRifornimentiMezzi(Array.from(dedup.values()), nextTs);
+  return salvaRifornimentiMezzi(puliti, nextTs);
 }
 
 /**

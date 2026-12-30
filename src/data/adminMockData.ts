@@ -119,19 +119,6 @@ export const TIMBRATURE_INIZIALI: TimbraturaVolontario[] = [
     note: 'Turno mattutino completato regolarmente'
   },
   {
-    id: 'timb-002',
-    volontarioId: 'vol-104',
-    volontarioNome: 'Sara Ferretti',
-    qualifica: 'Soccorritore Avanzato (BLSD)',
-    data: OGGI_ISO,
-    orarioIngresso: '07:00',
-    orarioUscita: '13:00',
-    oreTotali: 6.0,
-    sede: 'Sede Operativa Massa (Le Jare)',
-    modificataDaAdmin: false,
-    note: 'Caposervizio equipaggio in servizio'
-  },
-  {
     id: 'timb-003',
     volontarioId: 'vol-318',
     volontarioNome: 'Mattia Vignali',
@@ -143,21 +130,6 @@ export const TIMBRATURE_INIZIALI: TimbraturaVolontario[] = [
     sede: 'Centrale Operativa Massa Ronchi',
     modificataDaAdmin: false,
     note: 'Presidio sala radio e dispatch emergenze'
-  },
-  {
-    id: 'timb-004',
-    volontarioId: 'vol-004',
-    volontarioNome: 'Alessandro Conti',
-    qualifica: 'Autista 4x4 Protezione Civile',
-    data: '2026-10-19',
-    orarioIngresso: '14:00',
-    orarioUscita: '20:30',
-    oreTotali: 6.5,
-    sede: 'Sezione Territoriale Carrara (Fossone / Monteverde)',
-    modificataDaAdmin: true,
-    dataUltimaModifica: '2026-10-19 21:00',
-    operatoreModifica: 'Amministratore',
-    note: 'Orario uscita corretto da amministratore su richiesta del volontario (+30min recupero post-intervento)'
   },
   {
     id: 'timb-005',
@@ -388,36 +360,6 @@ export const TESSERE_INIZIALI: TesseraAssociativa[] = [
     dataScadenza: '2026-12-31',
     stato: 'Rinnovata',
     ricevutaNumero: '02/2026',
-    timbroCartaceo: true
-  },
-  {
-    id: 'tess-003',
-    numeroTessera: 'VOL-104',
-    annoSociale: 2026,
-    socioNome: 'Sara',
-    socioCognome: 'Ferretti',
-    socioCodiceFiscale: 'FRRSRA92D50E625K',
-    qualifica: 'Volontario Soccorritore',
-    quotaVersata: 5.0,
-    dataEmissione: '2026-01-15',
-    dataScadenza: '2026-12-31',
-    stato: 'Rinnovata',
-    ricevutaNumero: '03/2026',
-    timbroCartaceo: true
-  },
-  {
-    id: 'tess-004',
-    numeroTessera: 'VOL-108',
-    annoSociale: 2026,
-    socioNome: 'Alessandro',
-    socioCognome: 'Conti',
-    socioCodiceFiscale: 'CNTLSN88C12E625M',
-    qualifica: 'Volontario Soccorritore',
-    quotaVersata: 5.0,
-    dataEmissione: '2026-02-01',
-    dataScadenza: '2026-12-31',
-    stato: 'Attiva',
-    ricevutaNumero: '04/2026',
     timbroCartaceo: true
   }
 ];
@@ -1067,9 +1009,8 @@ export const TURNI_SEDI_INIZIALI: TurnoSedeOperativa[] = [
     orarioInizio: '08:00',
     orarioFine: '14:00',
     mezzoAssegnato: 'T4609',
-    statoCopertura: 'Coperto',
+    statoCopertura: 'Parziale',
     autista: { id: 'vol-156', nome: 'Claudio Simonini' },
-    caposervizio: { id: 'vol-104', nome: 'Sara Ferretti' },
     soccorritore2: { id: 'vol-005', nome: 'Francesca Esposito' },
     operatoreCentrale: { id: 'vol-318', nome: 'Mattia Vignali' },
     note: 'Equipaggio pronto per emergenze primarie H24'
@@ -1084,7 +1025,7 @@ export const TURNI_SEDI_INIZIALI: TurnoSedeOperativa[] = [
     orarioFine: '20:00',
     mezzoAssegnato: 'T4606',
     statoCopertura: 'Parziale',
-    autista: { id: 'vol-004', nome: 'Alessandro Conti' },
+    autista: undefined,
     caposervizio: { id: 'vol-156', nome: 'Claudio Simonini' },
     soccorritore2: undefined, // Manca secondo soccorritore
     operatoreCentrale: { id: 'vol-318', nome: 'Mattia Vignali' },
@@ -1099,9 +1040,8 @@ export const TURNI_SEDI_INIZIALI: TurnoSedeOperativa[] = [
     orarioInizio: '20:00',
     orarioFine: '08:00',
     mezzoAssegnato: 'T4609',
-    statoCopertura: 'Coperto',
+    statoCopertura: 'Parziale',
     autista: { id: 'vol-156', nome: 'Claudio Simonini' },
-    caposervizio: { id: 'vol-104', nome: 'Sara Ferretti' },
     soccorritore2: { id: 'vol-005', nome: 'Francesca Esposito' },
     note: 'Turno notturno guardia attiva'
   },
@@ -1114,9 +1054,7 @@ export const TURNI_SEDI_INIZIALI: TurnoSedeOperativa[] = [
     orarioInizio: '08:00',
     orarioFine: '14:00',
     mezzoAssegnato: 'T4608',
-    statoCopertura: 'Coperto',
-    autista: { id: 'vol-004', nome: 'Alessandro Conti' },
-    caposervizio: { id: 'vol-104', nome: 'Sara Ferretti' },
+    statoCopertura: 'Scoperto',
     note: 'Presidio e ricognizione territorio di Carrara'
   },
   {

@@ -6,6 +6,7 @@ import {
   ComunicazioneBacheca
 } from '../types/adminTypes';
 import { sortComunicazioniBacheca } from './bachecaSort';
+import { pulisciTurnoDaVolontariProva } from './rimozioneDatiProva';
 
 export type CanonicalSedeKey = 'ronchi' | 'lejare' | 'carrara' | 'pietrasanta' | 'lunigiana';
 
@@ -933,8 +934,9 @@ export function sincronizzaLuoghiTimbraturaDaSedi(
 
 export function normalizzaTurniSedi(turni: TurnoSedeOperativa[]): TurnoSedeOperativa[] {
   if (!Array.isArray(turni)) return [];
-  return turni.map((t) => {
-    if (!t) return t;
+  return turni.map((raw) => {
+    if (!raw) return raw;
+    const t = pulisciTurnoDaVolontariProva(raw);
     const isCarrara =
       t.sedeId === 'sede-carrara-fossone' ||
       (t.sedeNome || '').toLowerCase().includes('carrara');

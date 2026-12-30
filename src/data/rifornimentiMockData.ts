@@ -17,21 +17,6 @@ export const RIFORNIMENTI_INIZIALI: RifornimentoCarburante[] = [
     note: 'Pieno carburante prima del turno emergenza 118'
   },
   {
-    id: 'rif-002',
-    mezzoSigla: 'T4606',
-    data: '2026-10-18',
-    orario: '14:30',
-    litri: 62.0,
-    costoTotale: 110.98,
-    prezzoAlLitro: 1.790,
-    chilometraggio: 113940,
-    distributore: 'Q8 Massa Viale Stazione',
-    volontarioNome: 'Sara Ferretti',
-    metodoPagamento: 'Carta Carburante Q8',
-    tipoCarburante: 'Gasolio / Diesel',
-    note: 'Rifornimento al rientro da trasporto sanitario verso Ospedale Cisanello Pisa'
-  },
-  {
     id: 'rif-003',
     mezzoSigla: 'T4609',
     data: '2026-10-26',

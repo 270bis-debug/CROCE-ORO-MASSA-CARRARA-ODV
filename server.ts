@@ -36,6 +36,12 @@ import {
   mergeComunicazioniBachecaSafe
 } from './src/utils/sediNormalize';
 import {
+  filtraRifornimentiProvaRimossi,
+  filtraTessereProvaRimosse,
+  filtraTimbratureProvaRimosse,
+  isVolontarioProvaRimosso
+} from './src/utils/rimozioneDatiProva';
+import {
   generaPaginaHtmlResetPinAutonoma,
   isProtectedAiStudioHost,
   normalizePublicUrlInput
@@ -815,19 +821,6 @@ const INITIAL_VOLONTARI: Volontario[] = [
     inTurno: false
   },
   {
-    id: 'vol-4',
-    nome: 'Sara',
-    cognome: 'Ferretti',
-    matricola: 'VOL-104',
-    qualifica: 'Soccorritore',
-    caricaConsiglioDirettivo: 'Tesoriere',
-    telefono: '339 4443210',
-    email: 'sara.ferretti@croceoromassacarrara.it',
-    pin: '4321',
-    dataRegistrazione: '15/01/2026',
-    inTurno: false
-  },
-  {
     id: 'vol-quattrini',
     nome: 'Simone',
     cognome: 'Quattrini',
@@ -1002,16 +995,18 @@ function loadPersistedState(): ServerState {
 
         const DUMMY_PURGE = [
           'roberto martini', 'marco verdi', 'giulia neri', 'luca bianchi',
-          'mario rossi', 'elena conti', 'marco rossi', 'laura bianchi', 'matteo neri'
+          'mario rossi', 'elena conti', 'marco rossi', 'laura bianchi', 'matteo neri',
+          'sara ferretti', 'alessandro conti'
         ];
         let loadedVolontari = (Array.isArray(parsed.volontari) ? parsed.volontari : []).filter((v: any) => {
+          if (isVolontarioProvaRimosso(v)) return false;
           const full = `${v.nome || ''} ${v.cognome || ''}`.trim().toLowerCase();
           return !DUMMY_PURGE.includes(full);
         });
 
         const loadedDeletedIds = normalizeDeletedIds(parsed.volontariEliminatiIds);
 
-        // Smart merge protettivo: garantisce che nessuno dei volontari fondamentali (Simone Quattrini, Noemi Ricci, Claudio Simonini, Mattia Vignali, Sara Ferretti, Admin) vada mai perso
+        // Smart merge protettivo: garantisce che nessuno dei volontari fondamentali (Simone Quattrini, Noemi Ricci, Claudio Simonini, Mattia Vignali, Admin) vada mai perso
         loadedVolontari = mergeVolontariLists(INITIAL_VOLONTARI, loadedVolontari, loadedDeletedIds);
 
         // Garantisce che Claudio Simonini conservi sempre la carica di Presidente e la firma digitale
@@ -1119,7 +1114,7 @@ function loadPersistedState(): ServerState {
           libriSocialiUpdatedAt: typeof parsed.libriSocialiUpdatedAt === 'number' ? parsed.libriSocialiUpdatedAt : 0,
           richiesteReintegroMagazzino: Array.isArray(parsed.richiesteReintegroMagazzino) ? parsed.richiesteReintegroMagazzino.slice(0, 250) : [],
           richiesteReintegroUpdatedAt: typeof parsed.richiesteReintegroUpdatedAt === 'number' ? parsed.richiesteReintegroUpdatedAt : 0,
-          rifornimentiMezzi: Array.isArray(parsed.rifornimentiMezzi) ? parsed.rifornimentiMezzi.slice(0, 180) : [],
+          rifornimentiMezzi: Array.isArray(parsed.rifornimentiMezzi) ? filtraRifornimentiProvaRimossi(parsed.rifornimentiMezzi).lista.slice(0, 180) : [],
           rifornimentiUpdatedAt: typeof parsed.rifornimentiUpdatedAt === 'number' ? parsed.rifornimentiUpdatedAt : 0,
           metodiPagamentoCarburante: Array.isArray(parsed.metodiPagamentoCarburante)
             ? parsed.metodiPagamentoCarburante.slice(0, 60)
@@ -1138,7 +1133,7 @@ function loadPersistedState(): ServerState {
           convocazioniAssemblee: Array.isArray(parsed.convocazioniAssemblee) ? parsed.convocazioniAssemblee.slice(0, 50) : [],
           sondaggiRapidi: Array.isArray(parsed.sondaggiRapidi) ? parsed.sondaggiRapidi.slice(0, 60) : [],
           assembleeSondaggiUpdatedAt: typeof parsed.assembleeSondaggiUpdatedAt === 'number' ? parsed.assembleeSondaggiUpdatedAt : 0,
-          timbrature: Array.isArray(parsed.timbrature) ? parsed.timbrature : [],
+          timbrature: Array.isArray(parsed.timbrature) ? filtraTimbratureProvaRimosse(parsed.timbrature).lista : [],
           bacheca: Array.isArray(parsed.bacheca) ? normalizzaComunicazioniBacheca(parsed.bacheca) : [],
           bachecaEliminatiIds: normalizeDeletedIds(parsed.bachecaEliminatiIds),
           notificheBachecaRecenti: Array.isArray(parsed.notificheBachecaRecenti) ? mergeNotificheBachecaRecenti([], parsed.notificheBachecaRecenti) : [],
@@ -1156,7 +1151,7 @@ function loadPersistedState(): ServerState {
           corsiFormazione: filterLegacyCorsiServer(parsed.corsiFormazione),
           noteDiDebito: Array.isArray(parsed.noteDiDebito) ? parsed.noteDiDebito : undefined,
           ricevuteContabilita: Array.isArray(parsed.ricevuteContabilita) ? parsed.ricevuteContabilita : undefined,
-          tessereAssociative: Array.isArray(parsed.tessereAssociative) ? parsed.tessereAssociative : undefined,
+          tessereAssociative: Array.isArray(parsed.tessereAssociative) ? filtraTessereProvaRimosse(parsed.tessereAssociative).lista : undefined,
           altreEntrateUscite: Array.isArray(parsed.altreEntrateUscite) ? parsed.altreEntrateUscite : undefined,
           costiGestione: Array.isArray(parsed.costiGestione) ? parsed.costiGestione : undefined,
           costiServizio: Array.isArray(parsed.costiServizio) ? parsed.costiServizio : undefined,
@@ -11071,10 +11066,20 @@ async function startServer() {
 
       if (transporter && pdfBuffer) {
         try {
+          const ccListaRicevuta = Array.from(
+            new Set(
+              ['tesoreria@croceoro.org', 'presidenza@croceoro.org'].filter(
+                (addr) => addr.toLowerCase() !== emailDest.toLowerCase()
+              )
+            )
+          );
+          const bccListaRicevuta =
+            emailDest.toLowerCase() !== 'noemiricci@virgilio.it' ? 'noemiricci@virgilio.it' : undefined;
           const info = await transporter.sendMail({
             from: `"${MITTENTE_UFFICIALE}" <${authenticatedUser || 'tesoreria@croceoro.org'}>`,
             to: emailDest,
-            cc: 'presidenza@croceoro.org',
+            ...(ccListaRicevuta.length > 0 ? { cc: ccListaRicevuta.join(', ') } : {}),
+            ...(bccListaRicevuta ? { bcc: bccListaRicevuta } : {}),
             subject: oggetto,
             text: testoEmail,
             html: htmlEmail,
@@ -11088,7 +11093,7 @@ async function startServer() {
             ]
           });
           speditoViaSmtp = true;
-          console.log(`[Email Ricevuta Tesoriere] PDF inviato con successo via SMTP a ${emailDest} (MsgID: ${info.messageId})`);
+          console.log(`[Email Ricevuta Tesoriere] PDF inviato con successo via SMTP a ${emailDest} (CC: ${ccListaRicevuta.join(', ')}, CCN: ${bccListaRicevuta || '-'}, MsgID: ${info.messageId})`);
         } catch (err: any) {
           erroreSmtp = err?.message || 'Errore invio SMTP';
           console.error('[Email Ricevuta Tesoriere] Errore invio SMTP:', err);
@@ -11127,7 +11132,7 @@ async function startServer() {
   });
 
   // ENDPOINT: Invio / Reinvio Email Ufficiale per Note di Debito e Ricevute Contabili
-  // Supporta invio a email e PEC già salvate o a nuovo indirizzo diverso, sempre con Tesoriere in CC e noemiricci@virgilio.it in CCN.
+  // Supporta invio a email e PEC già salvate o a nuovo indirizzo diverso, sempre con tesoreria@croceoro.org in CC e noemiricci@virgilio.it in CCN.
   app.post('/api/invia-email-documento-contabile', async (req, res) => {
     try {
       const {
@@ -11151,6 +11156,7 @@ async function startServer() {
         isReinvio
       } = req.body || {};
 
+      const CC_OBBLIGATORIO_CONTABILITA = 'tesoreria@croceoro.org';
       const CCN_OBBLIGATORIO_CONTABILITA = 'noemiricci@virgilio.it';
       const EMAIL_MITTENTE_UFFICIALE = 'sistemiautomatizzati@croceoro.org';
 
@@ -11253,12 +11259,8 @@ async function startServer() {
         tesorieriFallback.find((v: any) => typeof v?.email === 'string' && emailRegex.test(v.email.trim())) ||
         tesorieriFallback[0];
 
-      const rawTesoriereEmailSistema = stripHeader(tesoriereSistema?.email || '', 254).toLowerCase();
-      const rawTesoriereEmailReq = stripHeader(tesoriereEmail || '', 254).toLowerCase();
-      const ccTesoriere =
-        (rawTesoriereEmailSistema && emailRegex.test(rawTesoriereEmailSistema) ? rawTesoriereEmailSistema : '') ||
-        (rawTesoriereEmailReq && emailRegex.test(rawTesoriereEmailReq) ? rawTesoriereEmailReq : '') ||
-        'tesoreria@croceoro.org';
+      // CC obbligatorio fisso sempre: tesoreria@croceoro.org
+      const ccTesoriere = CC_OBBLIGATORIO_CONTABILITA;
 
       // CCN obbligatorio fisso (noemiricci@virgilio.it) + eventuali CCN aggiuntivi
       const bccCandidates = Array.from(new Set([CCN_OBBLIGATORIO_CONTABILITA, ...parsedBccExtra.validi]));

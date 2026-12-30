@@ -349,7 +349,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     return [...base, ...custom];
   }, [bancaCreditAgricole, ibanCreditAgricole, bancaPoste, ibanPoste, ccPostale, intestatarioUfficiale, metodiPerPagamenti]);
 
-  // Destinatari email facoltativi aggiuntivi (A: multipli e CCN:) durante l'invio di Ricevute o Note di Debito
+  // Destinatari email obbligatori fissi e facoltativi aggiuntivi durante l'invio di qualsiasi Ricevuta o Nota di Debito
+  const CC_OBBLIGATORIO_CONTABILITA = 'tesoreria@croceoro.org';
   const CCN_OBBLIGATORIO_CONTABILITA = 'noemiricci@virgilio.it';
   const EMAIL_MITTENTE_CONTABILITA = 'sistemiautomatizzati@croceoro.org';
   const [emailAggiuntiviToInput, setEmailAggiuntiviToInput] = useState('');
@@ -2631,7 +2632,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     );
 
     const tesoriere = getTesoriereAttivo(volontari);
-    const ccEmail = (tesoriere.email || 'tesoreria@croceoro.org').trim();
+    const ccEmail = CC_OBBLIGATORIO_CONTABILITA;
     const tesoriereNomeCompleto = `${tesoriere.nome} ${tesoriere.cognome}`.trim();
 
     const isNota = tipo === 'nota';
@@ -2687,7 +2688,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       }
 
       const etichetta = isNota ? 'Nota di Debito' : 'Ricevuta';
-      const ccEffettivo = data.ccTesoriere || ccEmail;
+      const ccEffettivo = data.ccTesoriere || CC_OBBLIGATORIO_CONTABILITA;
       const toListEff: string[] = Array.isArray(data.toList) && data.toList.length > 0
         ? data.toList
         : toListPreview;
@@ -2707,7 +2708,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           `${prefissoReinvio}${etichetta} ${numeroProgressivo} inviata da ${data.mittente || EMAIL_MITTENTE_CONTABILITA} a ${toStr} (CC: ${ccEffettivo}${bccStr}) con allegato PDF!`
         );
       } else {
-        // Fallback operativo se SMTP non è attivo sul server: scarica il PDF e apre la bozza mailto con tutti i destinatari A:, CC Tesoriere e CCN: (incluso noemiricci@virgilio.it)
+        // Fallback operativo se SMTP non è attivo sul server: scarica il PDF e apre la bozza mailto con tutti i destinatari A:, CC fisso tesoreria@croceoro.org e CCN fisso noemiricci@virgilio.it
         await scaricaBytesPDF(bytes, nomeFile);
         const subject = encodeURIComponent(
           `[${modalita !== 'standard' ? 'REINVIO ' : ''}${etichetta.toUpperCase()} ${numeroProgressivo}] ${destinatarioNome}`
@@ -2733,12 +2734,12 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
         a.click();
         document.body.removeChild(a);
         mostraAvviso(
-          `${prefissoReinvio}${etichetta} ${numeroProgressivo} predisposta! Email pronta verso ${toStr} (CC Tesoriere: ${ccEffettivo}${bccStr}) e PDF scaricato per l'allegato.`
+          `${prefissoReinvio}${etichetta} ${numeroProgressivo} predisposta! Email pronta verso ${toStr} (CC: ${ccEffettivo}${bccStr}) e PDF scaricato per l'allegato.`
         );
       }
 
       onNotificaRadio?.(
-        `📧 ${modalita !== 'standard' ? 'REINVIO ' : ''}${etichetta.toUpperCase()} ${numeroProgressivo}: inviata via email a ${toStr} (CC Tesoriere: ${ccEffettivo}${bccStr})`,
+        `📧 ${modalita !== 'standard' ? 'REINVIO ' : ''}${etichetta.toUpperCase()} ${numeroProgressivo}: inviata via email a ${toStr} (CC: ${ccEffettivo}${bccStr})`,
         'centrale'
       );
       return true;
@@ -8765,7 +8766,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                       </span>
                       <span>•</span>
                       <span>
-                        CC automatico: <strong className="font-mono">{tesoriere.email}</strong>
+                        CC fisso: <strong className="font-mono text-amber-900">{CC_OBBLIGATORIO_CONTABILITA}</strong>
                       </span>
                       <span>•</span>
                       <span>
@@ -8834,7 +8835,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     disabled={inviandoEmailStampa || !hasEmailOrd}
                     title={
                       hasEmailOrd
-                        ? `Invia PDF a ${emailOrd} con CC automatico al Tesoriere e CCN ${CCN_OBBLIGATORIO_CONTABILITA}`
+                        ? `Invia PDF a ${emailOrd} con CC fisso ${CC_OBBLIGATORIO_CONTABILITA} e CCN fisso ${CCN_OBBLIGATORIO_CONTABILITA}`
                         : 'Email ordinaria (non PEC) non presente per questo destinatario'
                     }
                     onClick={async () => {
@@ -8847,7 +8848,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-slate-200 disabled:text-slate-400 text-slate-950 font-black text-xs uppercase flex items-center gap-2 shadow-md cursor-pointer disabled:cursor-not-allowed active:scale-95 transition-all"
                   >
                     <Send className="w-4 h-4" />
-                    <span>{inviandoEmailStampa ? 'Invio in corso...' : 'Invia Email (CC Tesoriere)'}</span>
+                    <span>{inviandoEmailStampa ? 'Invio in corso...' : 'Invia Email (CC + CCN)'}</span>
                   </button>
                 );
               })()}
@@ -8924,8 +8925,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     <span className="font-mono font-bold text-amber-300">{EMAIL_MITTENTE_CONTABILITA}</span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-slate-400">Copia conoscenza (CC Tesoriere):</span>
-                    <span className="font-mono font-bold text-emerald-300">{tesoriere.email}</span>
+                    <span className="text-slate-400">Copia conoscenza obbligatoria (CC):</span>
+                    <span className="font-mono font-bold text-emerald-300">{CC_OBBLIGATORIO_CONTABILITA}</span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="text-slate-400">Copia nascosta obbligatoria (CCN):</span>
@@ -9025,7 +9026,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                           className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 focus:border-amber-400 text-white font-mono text-[11px] focus:outline-none"
                         />
                         <div className="text-[10px] text-amber-200/90">
-                          Verrà inviato al nuovo indirizzo indicato, sempre con <strong className="font-mono">{CCN_OBBLIGATORIO_CONTABILITA}</strong> in CCN e Tesoriere in CC.
+                          Verrà inviato al nuovo indirizzo indicato, sempre con <strong className="font-mono">{CC_OBBLIGATORIO_CONTABILITA}</strong> in CC e <strong className="font-mono">{CCN_OBBLIGATORIO_CONTABILITA}</strong> in CCN.
                         </div>
                       </div>
                     </div>
@@ -9231,7 +9232,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                         A (principale): <strong className="font-mono text-white">{emailDestOrd}</strong>
                       </span>
                       <span className="text-amber-200/90">
-                        • CC Tesoriere (automatico): <strong className="font-mono text-amber-300">{tesoriereAttivo.email}</strong> ({tesoriereAttivo.nome} {tesoriereAttivo.cognome})
+                        • CC fisso: <strong className="font-mono text-amber-300">{CC_OBBLIGATORIO_CONTABILITA}</strong>
                       </span>
                       <span className="text-sky-200/90">
                         • CCN fisso: <strong className="font-mono text-sky-300">{CCN_OBBLIGATORIO_CONTABILITA}</strong>

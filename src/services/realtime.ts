@@ -133,6 +133,10 @@ import {
   mergeComunicazioniBachecaSafe,
 } from '../utils/sediNormalize';
 import {
+  filtraTessereProvaRimosse,
+  filtraTimbratureProvaRimosse,
+} from '../utils/rimozioneDatiProva';
+import {
   capturePublicUrlIfApplicable,
   getConfiguredPublicUrl,
   isProtectedAiStudioHost,
@@ -2788,7 +2792,8 @@ class RealtimeService {
     }
 
     if (!hasPrivateTimbrature && timbratureRaw.length > 0) {
-      this.emit('TIMBRATURE_UPDATED', { timbrature: timbratureRaw });
+      const { lista: timbPulite } = filtraTimbratureProvaRimosse(timbratureRaw);
+      this.emit('TIMBRATURE_UPDATED', { timbrature: timbPulite });
     }
 
     if (cfgRaw && Array.isArray((cfgRaw as any).linkPubblici)) {
@@ -6460,7 +6465,8 @@ class RealtimeService {
     }
     if (shardId === 'timbrature') {
       if (Array.isArray(payload.timbrature)) {
-        this.emit('TIMBRATURE_UPDATED', { timbrature: payload.timbrature });
+        const { lista: timbPulite } = filtraTimbratureProvaRimosse(payload.timbrature);
+        this.emit('TIMBRATURE_UPDATED', { timbrature: timbPulite });
       }
       if (Array.isArray(payload.luoghiTimbratura)) {
         const sediCurr = Array.isArray(this.cloudState.sedi)
@@ -6985,8 +6991,9 @@ class RealtimeService {
         this.emit('RICEVUTE_CONTABILITA_UPDATED', { ricevuteContabilita: payload.ricevuteContabilita });
       }
       if (Array.isArray(payload.tessereAssociative)) {
-        this.cloudState.tessereAssociative = payload.tessereAssociative;
-        this.emit('TESSERE_UPDATED', { tessereAssociative: payload.tessereAssociative });
+        const { lista: tesserePulite } = filtraTessereProvaRimosse(payload.tessereAssociative);
+        this.cloudState.tessereAssociative = tesserePulite;
+        this.emit('TESSERE_UPDATED', { tessereAssociative: tesserePulite });
       }
       if (Array.isArray(payload.altreEntrateUscite)) {
         this.cloudState.altreEntrateUscite = payload.altreEntrateUscite;
