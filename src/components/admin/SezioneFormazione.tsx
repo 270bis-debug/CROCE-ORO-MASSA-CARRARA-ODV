@@ -89,6 +89,7 @@ import {
   getGalleriaLoghiAttestati,
   getAssetGalleriaById,
   salvaGalleriaLoghiAttestati,
+  salvaAssetGalleriaSuServer,
   comprimiImmaginePerAttestato,
   formattaPesoKb
 } from '../../utils/galleriaAttestatiStore';
@@ -3498,6 +3499,7 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                                           };
                                           const saved = salvaGalleriaLoghiAttestati([nuovo, ...getGalleriaLoghiAttestati()]);
                                           realtime.syncGalleriaLoghiAttestati(saved.lista, saved.updatedAt);
+                                          void salvaAssetGalleriaSuServer(nuovo, realtime.getApiBaseUrl());
                                           setEditAttestatoCampiCustom((prev) => ({
                                             ...prev,
                                             [campo.id]: nuovo.id

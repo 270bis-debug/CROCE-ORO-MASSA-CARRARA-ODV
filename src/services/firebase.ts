@@ -958,28 +958,62 @@ function fitPayloadWithinFirestoreLimit(shardId: string, payload: Record<string,
     copy.serviziArchivio = list;
   } else if (shardId === 'checklists' && Array.isArray(copy.checklistsCompilate)) {
     copy.checklistsCompilate = copy.checklistsCompilate.slice(0, 60);
-  } else if (shardId === 'config' && copy.modelliAttestatiCategoria && typeof copy.modelliAttestatiCategoria === 'object') {
-    // Rimuove prima i PDF prestampati inline più pesanti (già archiviati in IndexedDB e sul server file)
-    // per lasciare spazio ai loghi compatti delle sezioni e al resto della configurazione.
-    const entries = Object.entries(copy.modelliAttestatiCategoria as Record<string, any>)
-      .map(([tip, mod]) => ({
-        tip,
-        len: typeof mod?.pdfBase64Inline === 'string' ? mod.pdfBase64Inline.length : 0,
-      }))
-      .filter((item) => item.len > 0)
-      .sort((a, b) => b.len - a.len);
+  } else if (shardId === 'config') {
+    // 1. Rimuove prima i PDF prestampati inline più pesanti (già archiviati in IndexedDB e sul server file)
+    if (copy.modelliAttestatiCategoria && typeof copy.modelliAttestatiCategoria === 'object') {
+      const entries = Object.entries(copy.modelliAttestatiCategoria as Record<string, any>)
+        .map(([tip, mod]) => ({
+          tip,
+          len: typeof mod?.pdfBase64Inline === 'string' ? mod.pdfBase64Inline.length : 0,
+        }))
+        .filter((item) => item.len > 0)
+        .sort((a, b) => b.len - a.len);
 
-    if (entries.length > 0) {
-      const nextModelli: Record<string, any> = { ...copy.modelliAttestatiCategoria };
-      for (const item of entries) {
-        if (getUtf8JsonByteLength(copy) <= MAX_BYTES) break;
-        const curr = nextModelli[item.tip];
-        if (curr && typeof curr === 'object') {
-          const lean = { ...curr };
-          delete lean.pdfBase64Inline;
-          nextModelli[item.tip] = sanitizeForFirestore(lean);
-          copy.modelliAttestatiCategoria = nextModelli;
+      if (entries.length > 0) {
+        const nextModelli: Record<string, any> = { ...copy.modelliAttestatiCategoria };
+        for (const item of entries) {
+          if (getUtf8JsonByteLength(copy) <= MAX_BYTES) break;
+          const curr = nextModelli[item.tip];
+          if (curr && typeof curr === 'object') {
+            const lean = { ...curr };
+            delete lean.pdfBase64Inline;
+            nextModelli[item.tip] = sanitizeForFirestore(lean);
+            copy.modelliAttestatiCategoria = nextModelli;
+          }
         }
+      }
+    }
+
+    // 2. Rimuove eventuali PDF puliti inline dall'archivio prestampatiAttestati (restano su IndexedDB/server)
+    if (getUtf8JsonByteLength(copy) > MAX_BYTES && Array.isArray(copy.prestampatiAttestati)) {
+      const nextPre = copy.prestampatiAttestati.map((item: any) => {
+        if (!item || typeof item !== 'object') return item;
+        const lean = { ...item };
+        delete lean.pdfBase64Inline;
+        return sanitizeForFirestore(lean);
+      });
+      copy.prestampatiAttestati = nextPre;
+    }
+
+    // 3. Se supera ancora il limite, alleggerisce le immagini galleria partendo dalle più pesanti/meno recenti
+    // mantenendo INTATTI i metadati della galleria e tutti i loghi delle sezioni (sedi).
+    if (getUtf8JsonByteLength(copy) > MAX_BYTES && Array.isArray(copy.galleriaLoghiAttestati)) {
+      const gal = copy.galleriaLoghiAttestati.map((item: any) =>
+        item && typeof item === 'object' ? { ...item } : item
+      );
+      const idxs = gal
+        .map((item: any, idx: number) => ({
+          idx,
+          len: typeof item?.dataUrl === 'string' ? item.dataUrl.length : 0,
+          createdAt: Number(item?.createdAt) || 0,
+        }))
+        .filter((x) => x.len > 0)
+        .sort((a, b) => a.createdAt - b.createdAt || b.len - a.len);
+
+      for (const entry of idxs) {
+        if (getUtf8JsonByteLength(copy) <= MAX_BYTES) break;
+        gal[entry.idx] = sanitizeForFirestore({ ...gal[entry.idx], dataUrl: '' });
+        copy.galleriaLoghiAttestati = gal;
       }
     }
   }

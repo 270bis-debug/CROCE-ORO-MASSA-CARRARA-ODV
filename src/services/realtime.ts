@@ -364,7 +364,8 @@ import {
   getGalleriaLoghiAttestati,
   getGalleriaLoghiAttestatiUpdatedAt,
   preservaDataUrlGalleriaLocali,
-  sanitizzaGalleriaPerCloud
+  sanitizzaGalleriaPerCloud,
+  unisciListeGalleria
 } from '../utils/galleriaAttestatiStore';
 import {
   applicaPrestampatiAttestatiDaSync,
@@ -6735,9 +6736,10 @@ class RealtimeService {
         });
       }
       if (Array.isArray(payload.galleriaLoghiAttestati)) {
-        const localGal = Array.isArray(this.cloudState.galleriaLoghiAttestati)
+        const memGal = Array.isArray(this.cloudState.galleriaLoghiAttestati)
           ? this.cloudState.galleriaLoghiAttestati
-          : getGalleriaLoghiAttestati();
+          : [];
+        const localGal = unisciListeGalleria(getGalleriaLoghiAttestati(), memGal);
         const preserved = preservaDataUrlGalleriaLocali(payload.galleriaLoghiAttestati, localGal);
         const applied = applicaGalleriaLoghiAttestatiDaSync(preserved, payload.galleriaLoghiAttestatiUpdatedAt);
         this.cloudState.galleriaLoghiAttestati = applied;
@@ -13973,7 +13975,10 @@ class RealtimeService {
   public syncGalleriaLoghiAttestati(galleriaLoghiAttestati: any[], updatedAt?: number) {
     const clean = sanitizzaGalleriaPerCloud(galleriaLoghiAttestati);
     const ts = updatedAt || Date.now();
-    this.cloudState.galleriaLoghiAttestati = clean;
+    // Conserva la lista completa con immagini in memoria locale per i merge successivi
+    this.cloudState.galleriaLoghiAttestati = Array.isArray(galleriaLoghiAttestati)
+      ? galleriaLoghiAttestati
+      : clean;
     this.cloudState.galleriaLoghiAttestatiUpdatedAt = ts;
     this.send('UPDATE_GALLERIA_ATTESTATI', {
       galleriaLoghiAttestati: clean,

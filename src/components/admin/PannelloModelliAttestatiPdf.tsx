@@ -62,8 +62,11 @@ import {
 import {
   EVENTO_GALLERIA_ATTESTATI_UPDATED,
   getGalleriaLoghiAttestati,
-  caricaGalleriaLoghiAttestatiDaIndexedDB,
+  idrataGalleriaLoghiAttestati,
   salvaGalleriaLoghiAttestati,
+  salvaAssetGalleriaSuServer,
+  eliminaAssetGalleriaSuServer,
+  unisciListeGalleria,
   comprimiImmaginePerAttestato,
   formattaPesoKb,
   getAssetGalleriaById
@@ -224,20 +227,22 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     return () => window.removeEventListener(EVENTO_MODELLI_ATTESTATI_UPDATED, onUpdated);
   }, [categoriaSelezionata, dirty]);
 
-  // Idrata e sincronizza la Galleria Loghi & Foto (IndexedDB + eventi live/cloud)
+  // Idrata e sincronizza la Galleria Loghi & Foto (memoria + IndexedDB per-asset + server disco + eventi live/cloud)
   useEffect(() => {
     let active = true;
-    const initialLs = getGalleriaLoghiAttestati();
-    if (initialLs.length === 0) {
-      caricaGalleriaLoghiAttestatiDaIndexedDB().then((fromIdb) => {
-        if (active && fromIdb.length > 0) {
-          setGalleria(fromIdb);
-          salvaGalleriaLoghiAttestati(fromIdb);
-        }
-      });
-    }
-    const onGalleriaUpdated = () => {
-      setGalleria(getGalleriaLoghiAttestati());
+    void idrataGalleriaLoghiAttestati(realtime.getApiBaseUrl()).then((idratata) => {
+      if (active && idratata.length > 0) {
+        setGalleria((prev) => unisciListeGalleria(idratata, prev).filter((a) => Boolean(a.dataUrl)));
+      }
+    });
+    const onGalleriaUpdated = (ev: Event) => {
+      const detailLista = (ev as CustomEvent)?.detail?.lista;
+      if (Array.isArray(detailLista)) {
+        const valide = detailLista.filter((a: AssetGalleriaAttestati) => Boolean(a?.dataUrl));
+        setGalleria(valide);
+      } else {
+        setGalleria(getGalleriaLoghiAttestati());
+      }
     };
     window.addEventListener(EVENTO_GALLERIA_ATTESTATI_UPDATED, onGalleriaUpdated);
     return () => {
@@ -481,11 +486,18 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
         }
       }
       if (nuoviAssets.length > 0) {
-        const corrente = getGalleriaLoghiAttestati();
-        const aggiornata = [...nuoviAssets, ...corrente];
+        // Unisce lo stato React corrente con la cache memoria/localStorage così anche caricamenti multipli o localStorage pieno non perdono file
+        const corrente = unisciListeGalleria(galleria, getGalleriaLoghiAttestati());
+        const aggiornata = unisciListeGalleria(nuoviAssets, corrente);
         const saved = salvaGalleriaLoghiAttestati(aggiornata);
         setGalleria(saved.lista);
         realtime.syncGalleriaLoghiAttestati(saved.lista, saved.updatedAt);
+
+        // Salva ogni immagine singolarmente anche su disco server (fuori dal limite 620 KB di Firestore)
+        const baseUrl = realtime.getApiBaseUrl();
+        for (const asset of nuoviAssets) {
+          void salvaAssetGalleriaSuServer(asset, baseUrl);
+        }
 
         if (assignToCampoId) {
           const primo = nuoviAssets[0];
@@ -523,6 +535,10 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     const saved = salvaGalleriaLoghiAttestati(next, now);
     setGalleria(saved.lista);
     realtime.syncGalleriaLoghiAttestati(saved.lista, saved.updatedAt);
+    const updatedItem = saved.lista.find((x) => x.id === id);
+    if (updatedItem) {
+      void salvaAssetGalleriaSuServer(updatedItem, realtime.getApiBaseUrl());
+    }
     setRenameAssetId(null);
     setRenameAssetVal('');
   };
@@ -532,6 +548,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     const saved = salvaGalleriaLoghiAttestati(next);
     setGalleria(saved.lista);
     realtime.syncGalleriaLoghiAttestati(saved.lista, saved.updatedAt);
+    void eliminaAssetGalleriaSuServer(id, realtime.getApiBaseUrl());
     setDeleteConfirmId(null);
     if ((draft.campiPersonalizzati || []).some((c) => c.galleriaAssetId === id)) {
       setDraft((prev) => ({

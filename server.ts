@@ -6086,7 +6086,18 @@ async function startServer() {
 
           case 'UPDATE_GALLERIA_ATTESTATI': {
             if (Array.isArray(data?.galleriaLoghiAttestati)) {
-              state.galleriaLoghiAttestati = data.galleriaLoghiAttestati;
+              const prevById = new Map<string, any>();
+              for (const p of state.galleriaLoghiAttestati || []) {
+                if (p?.id && p.dataUrl) prevById.set(p.id, p);
+              }
+              const merged = data.galleriaLoghiAttestati.map((item: any) => {
+                if (!item || typeof item !== 'object') return item;
+                if (!item.dataUrl && prevById.has(item.id)) {
+                  return { ...prevById.get(item.id), ...item, dataUrl: prevById.get(item.id).dataUrl };
+                }
+                return item;
+              });
+              state.galleriaLoghiAttestati = merged;
               state.galleriaLoghiAttestatiUpdatedAt = Number(data.updatedAt) || Date.now();
               persistState();
               broadcast({
@@ -10223,6 +10234,78 @@ async function startServer() {
       return res.json({ success: true, slug });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Errore eliminazione PDF' });
+    }
+  });
+
+  // Archivio persistente su disco per Galleria Loghi & Foto Attestati (evita limiti quota Firestore/localStorage)
+  const GALLERIA_ATTESTATI_DIR = path.join(path.dirname(DB_PATH), 'galleria_attestati');
+  const sanitizeAssetId = (raw: string) =>
+    String(raw || '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 80);
+
+  app.get('/api/galleria-attestati', (_req, res) => {
+    try {
+      if (!fs.existsSync(GALLERIA_ATTESTATI_DIR)) {
+        return res.json({ success: true, items: [] });
+      }
+      const files = fs.readdirSync(GALLERIA_ATTESTATI_DIR).filter((f) => f.endsWith('.json'));
+      const items: any[] = [];
+      for (const f of files) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(GALLERIA_ATTESTATI_DIR, f), 'utf8'));
+          if (parsed && parsed.id && parsed.dataUrl) items.push(parsed);
+        } catch {}
+      }
+      items.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+      return res.json({ success: true, items });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore lettura galleria' });
+    }
+  });
+
+  app.post('/api/galleria-attestati/:id', (req, res) => {
+    try {
+      const id = sanitizeAssetId(req.params.id);
+      const asset = req.body;
+      if (!id || !asset || typeof asset.dataUrl !== 'string' || !asset.dataUrl.startsWith('data:image/')) {
+        return res.status(400).json({ success: false, error: 'Immagine non valida' });
+      }
+      if (asset.dataUrl.length > 200_000) {
+        return res.status(413).json({ success: false, error: 'Immagine troppo pesante' });
+      }
+      if (!fs.existsSync(GALLERIA_ATTESTATI_DIR)) {
+        fs.mkdirSync(GALLERIA_ATTESTATI_DIR, { recursive: true });
+      }
+      const record = {
+        id,
+        nome: typeof asset.nome === 'string' && asset.nome.trim() ? asset.nome.trim() : 'Logo / Foto',
+        dataUrl: asset.dataUrl,
+        mimeType: typeof asset.mimeType === 'string' ? asset.mimeType : 'image/png',
+        sizeBytes: Number(asset.sizeBytes) || Math.round(asset.dataUrl.length * 0.75),
+        width: Number(asset.width) || 1,
+        height: Number(asset.height) || 1,
+        createdAt: Number(asset.createdAt) || Date.now(),
+        updatedAt: Number(asset.updatedAt) || Date.now(),
+        ...(typeof asset.updatedBy === 'string' ? { updatedBy: asset.updatedBy } : {})
+      };
+      fs.writeFileSync(path.join(GALLERIA_ATTESTATI_DIR, `${id}.json`), JSON.stringify(record), 'utf8');
+      return res.json({ success: true, id });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore salvataggio immagine' });
+    }
+  });
+
+  app.delete('/api/galleria-attestati/:id', (req, res) => {
+    try {
+      const id = sanitizeAssetId(req.params.id);
+      const targetPath = path.join(GALLERIA_ATTESTATI_DIR, `${id}.json`);
+      if (id && fs.existsSync(targetPath)) {
+        fs.unlinkSync(targetPath);
+      }
+      return res.json({ success: true, id });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore eliminazione immagine' });
     }
   });
 
