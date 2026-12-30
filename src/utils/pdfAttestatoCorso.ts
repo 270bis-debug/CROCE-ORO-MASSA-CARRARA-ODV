@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import {
+  AssetGalleriaAttestati,
   CampoPersonalizzatoAttestato,
   CorsoFormazione,
   FormatoDataCampoAttestato,
@@ -15,6 +16,7 @@ import { formatDateItaly, formatISODateItaly, getCurrentYearItaly, getItalianDat
 import { LOGO_IPOTESI_SEMITRASP_BASE64 as LOGO_CROCE_ORO_BASE64 } from '../assets/logoBase64';
 import { TEMPLATE_ATTESTATO_PSV_BASE64 } from '../assets/templateAttestatoPSVBase64';
 import { FIRMA_PRESIDENTE_SIMONINI_BASE64 } from '../assets/firmaPresidenteBase64';
+import { getAssetGalleriaById, getGalleriaLoghiAttestati } from './galleriaAttestatiStore';
 import {
   caricaPdfPrestampatoBytes,
   formattaMatricolaDaModello,
@@ -35,6 +37,7 @@ export interface OpzioniAttestato {
   sedi?: SedeAssociativaCompleta[];
   logoSezioneBase64?: string;
   logoSezioneNome?: string;
+  galleriaLoghiAttestati?: AssetGalleriaAttestati[];
 }
 
 const MM_TO_PT = 72 / 25.4;
@@ -414,6 +417,24 @@ export function risolviValoreCampoPersonalizzato(
   overrideMap?: Record<string, string>,
   opzioni?: { perStampa?: boolean }
 ): string {
+  if (campo.tipoInput === 'immagine') {
+    const ov = overrideMap?.[campo.id];
+    if (typeof ov === 'string' && ov.trim()) {
+      return ov.trim();
+    }
+    const salvato = partecipante?.valoriCampiAttestato?.[campo.id];
+    if (typeof salvato === 'string' && salvato.trim()) {
+      return salvato.trim();
+    }
+    if (campo.galleriaAssetId && campo.galleriaAssetId.trim()) {
+      return campo.galleriaAssetId.trim();
+    }
+    if (typeof campo.valorePredefinito === 'string' && campo.valorePredefinito.trim()) {
+      return campo.valorePredefinito.trim();
+    }
+    return '';
+  }
+
   const isData =
     campo.tipoInput === 'data' ||
     campo.sorgente === 'data_inizio_corso' ||
@@ -547,6 +568,7 @@ export async function compilaPdfPrestampatoCategoria(
     matricola: string;
     valoriCampiPersonalizzati?: Record<string, string>;
     logoSezioneBase64?: string;
+    galleriaLoghiAttestati?: AssetGalleriaAttestati[];
   }
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
@@ -626,10 +648,64 @@ export async function compilaPdfPrestampatoCategoria(
   disegnaCampo(dati.matricola || '', modello.campoMatricola);
 
   const campiCustom = modello.campiPersonalizzati || [];
-  if (campiCustom.length > 0 && dati.valoriCampiPersonalizzati) {
-    campiCustom.forEach((campo) => {
+  if (campiCustom.length > 0) {
+    const galleriaAttiva = Array.isArray(dati.galleriaLoghiAttestati)
+      ? dati.galleriaLoghiAttestati
+      : getGalleriaLoghiAttestati();
+
+    for (const campo of campiCustom) {
+      if (campo.tipoInput === 'immagine') {
+        const rawOverride = String(dati.valoriCampiPersonalizzati?.[campo.id] ?? '').trim();
+        let imgDataUrl = '';
+        if (/^data:image\//i.test(rawOverride)) {
+          imgDataUrl = rawOverride;
+        } else if (rawOverride) {
+          imgDataUrl = getAssetGalleriaById(rawOverride, galleriaAttiva)?.dataUrl || '';
+        }
+        if (!imgDataUrl && campo.galleriaAssetId) {
+          imgDataUrl = getAssetGalleriaById(campo.galleriaAssetId, galleriaAttiva)?.dataUrl || '';
+        }
+        if (!imgDataUrl && typeof campo.valorePredefinito === 'string' && /^data:image\//i.test(campo.valorePredefinito.trim())) {
+          imgDataUrl = campo.valorePredefinito.trim();
+        }
+        if (!imgDataUrl) continue;
+
+        const imgEmbedded = await embedLogoSezioneInPdfDoc(pdfDoc, imgDataUrl);
+        if (!imgEmbedded) continue;
+        const maxW = Math.max(16, Math.min(width * 0.9, (Number(campo.larghezzaMm) || 32) * MM_TO_PT));
+        const maxH = Math.max(12, Math.min(height * 0.85, (Number(campo.altezzaMm) || 22) * MM_TO_PT));
+        const scale = Math.min(maxW / imgEmbedded.width, maxH / imgEmbedded.height);
+        const drawW = imgEmbedded.width * scale;
+        const drawH = imgEmbedded.height * scale;
+
+        const xAnchor = width * (Math.max(0, Math.min(100, Number(campo.xPercent) || 50)) / 100);
+        const yFromTop = Math.max(0, Math.min(100, Number(campo.yPercent) || 50)) / 100;
+        const xPdf = Math.max(6, Math.min(width - drawW - 6, xAnchor - drawW / 2));
+        const yPdf = Math.max(6, Math.min(height - drawH - 6, height * (1 - yFromTop) - drawH / 2));
+
+        if (campo.sfondoBianco) {
+          const pad = 4;
+          page.drawRectangle({
+            x: Math.max(2, xPdf - pad),
+            y: Math.max(2, yPdf - pad),
+            width: Math.min(width - 4, drawW + pad * 2),
+            height: Math.min(height - 4, drawH + pad * 2),
+            color: rgb(1, 1, 1)
+          });
+        }
+
+        page.drawImage(imgEmbedded, {
+          x: xPdf,
+          y: yPdf,
+          width: drawW,
+          height: drawH
+        });
+        continue;
+      }
+
+      if (!dati.valoriCampiPersonalizzati) continue;
       const raw = dati.valoriCampiPersonalizzati?.[campo.id] ?? '';
-      if (!String(raw).trim()) return;
+      if (!String(raw).trim()) continue;
       const isDataInizio = campo.sorgente === 'data_inizio_corso';
       const isDataFine = campo.sorgente === 'data_fine_corso';
       const isData = campo.tipoInput === 'data' || isDataInizio || isDataFine;
@@ -649,7 +725,7 @@ export async function compilaPdfPrestampatoCategoria(
         cfgEffettivo = { ...campo, prefisso: 'al ' };
       }
       disegnaCampo(valFinale, cfgEffettivo);
-    });
+    }
   }
 
   // Logo automatico della sezione prevalente del corso (se abilitato e disponibile)
@@ -709,7 +785,8 @@ export async function avviaDownloadAttestatoUniversale(
   const opzioniComplete: OpzioniAttestato = {
     ...(opzioni || {}),
     modelloPrestampato: modelloCat?.attivo && modelloCat?.hasPdfFile ? modelloCat : undefined,
-    logoSezioneBase64: logoRisolto
+    logoSezioneBase64: logoRisolto,
+    galleriaLoghiAttestati: opzioni?.galleriaLoghiAttestati || getGalleriaLoghiAttestati()
   };
 
   try {
@@ -1633,7 +1710,8 @@ export async function scaricaAttestatoPDF(
           dataRilascio,
           matricola,
           valoriCampiPersonalizzati,
-          logoSezioneBase64
+          logoSezioneBase64,
+          galleriaLoghiAttestati: opzioni?.galleriaLoghiAttestati || getGalleriaLoghiAttestati()
         });
 
         if (opzioni?.downloadImmediato !== false && typeof window !== 'undefined' && typeof document !== 'undefined') {

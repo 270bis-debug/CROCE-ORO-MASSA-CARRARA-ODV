@@ -992,7 +992,7 @@ function fitPayloadWithinFirestoreLimit(shardId: string, payload: Record<string,
         copy,
         4000,
         shardId === 'config'
-          ? { preserveKeyPattern: /^logoSezioneBase64$/i, maxPreservedLen: 55000 }
+          ? { preserveKeyPattern: /^(logoSezioneBase64|dataUrl)$/i, maxPreservedLen: 55000 }
           : undefined
       )
     );

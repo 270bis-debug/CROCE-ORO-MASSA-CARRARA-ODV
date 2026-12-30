@@ -163,6 +163,7 @@ export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezion
     { id: 'scadenziario', numero: '3', titoloDefault: 'Scadenziario Brevetti & Attestati' },
     { id: 'modelli_pdf', numero: '4', titoloDefault: 'Modelli PDF Prestampati & Matricole' },
     { id: 'aule', numero: '5', titoloDefault: 'Aule Formazione' },
+    { id: 'prestampati_attestati', numero: '6', titoloDefault: 'Prestampati Attestati' },
   ],
   magazzino: [
     { id: 'vestiario', numero: '1', titoloDefault: 'Magazzino Vestiario & DPI' },

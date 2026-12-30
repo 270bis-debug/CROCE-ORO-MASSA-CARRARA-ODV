@@ -85,9 +85,23 @@ import {
   getModelloPerTipologia,
   EVENTO_MODELLI_ATTESTATI_UPDATED
 } from '../../utils/modelliAttestatiStore';
+import {
+  getGalleriaLoghiAttestati,
+  getAssetGalleriaById,
+  salvaGalleriaLoghiAttestati,
+  comprimiImmaginePerAttestato,
+  formattaPesoKb
+} from '../../utils/galleriaAttestatiStore';
 import { realtime } from '../../services/realtime';
 import { PannelloModelliAttestatiPdf } from './PannelloModelliAttestatiPdf';
 import { PannelloAuleFormazione } from './PannelloAuleFormazione';
+import { PannelloPrestampatiAttestati } from './PannelloPrestampatiAttestati';
+import {
+  EVENTO_PRESTAMPATI_ATTESTATI_UPDATED,
+  getPrestampatiAttestati,
+  sincronizzaPrestampatiDaModelli
+} from '../../utils/prestampatiAttestatiStore';
+import { getModelliAttestatiCategoria } from '../../utils/modelliAttestatiStore';
 import {
   useAuleFormazione,
   generaTokenLinkTimbraturaEsterni,
@@ -176,24 +190,46 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
   const nomiSubCustom = useNomiSottosezioniCustom();
   const auleFormazione = useAuleFormazione();
   const auleFormazioneAttive = auleFormazione.filter((a) => a.attiva);
-  const [sottoTab, setSottoTab] = useState<'corsi' | 'iscritti' | 'scadenziario' | 'modelli_pdf' | 'aule'>('corsi');
+  const [sottoTab, setSottoTab] = useState<'corsi' | 'iscritti' | 'scadenziario' | 'modelli_pdf' | 'aule' | 'prestampati_attestati'>('corsi');
   // Chiunque abbia accesso al database Corsi & Formazione può gestire PDF prestampati, matricole e Aule Formazione
   const canShowSubtab = (id: string) => {
     if (!allowedSubtabs) return true;
-    if (id === 'modelli_pdf' || id === 'aule') return allowedSubtabs.includes(id) || allowedSubtabs.length > 0;
+    if (id === 'modelli_pdf' || id === 'aule' || id === 'prestampati_attestati') return allowedSubtabs.includes(id) || allowedSubtabs.length > 0;
     return allowedSubtabs.includes(id);
   };
   const [, setModelliVersionTick] = useState(0);
+  const [countPrestampati, setCountPrestampati] = useState<number>(() => getPrestampatiAttestati().length);
 
   useEffect(() => {
-    const onModelliUpdated = () => setModelliVersionTick((v) => v + 1);
+    const syncArchivio = () => {
+      void sincronizzaPrestampatiDaModelli(
+        getModelliAttestatiCategoria(),
+        realtime.getApiBaseUrl(),
+        operatoreCorrente
+      ).then((res) => {
+        setCountPrestampati(res.lista.length);
+        if (res.aggiunti > 0) {
+          realtime.syncPrestampatiAttestati(res.lista, res.updatedAt);
+        }
+      });
+    };
+    const onModelliUpdated = () => {
+      setModelliVersionTick((v) => v + 1);
+      syncArchivio();
+    };
+    const onPrestampatiUpdated = () => setCountPrestampati(getPrestampatiAttestati().length);
+    syncArchivio();
     window.addEventListener(EVENTO_MODELLI_ATTESTATI_UPDATED, onModelliUpdated);
-    return () => window.removeEventListener(EVENTO_MODELLI_ATTESTATI_UPDATED, onModelliUpdated);
-  }, []);
+    window.addEventListener(EVENTO_PRESTAMPATI_ATTESTATI_UPDATED, onPrestampatiUpdated);
+    return () => {
+      window.removeEventListener(EVENTO_MODELLI_ATTESTATI_UPDATED, onModelliUpdated);
+      window.removeEventListener(EVENTO_PRESTAMPATI_ATTESTATI_UPDATED, onPrestampatiUpdated);
+    };
+  }, [operatoreCorrente]);
 
   useEffect(() => {
     if (!canShowSubtab(sottoTab)) {
-      const ordine = ['corsi', 'iscritti', 'scadenziario', 'modelli_pdf', 'aule'] as const;
+      const ordine = ['corsi', 'iscritti', 'scadenziario', 'modelli_pdf', 'aule', 'prestampati_attestati'] as const;
       const prima = ordine.find((t) => canShowSubtab(t));
       if (prima) setSottoTab(prima);
     }
@@ -1264,7 +1300,7 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
       )}
 
       {/* Barra Navigazione Sotto-Categorie (a griglia adattiva, senza scroll orizzontale) */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2 pb-2 border-b border-slate-800">
         {canShowSubtab('corsi') && (
         <button
           type="button"
@@ -1337,6 +1373,21 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
         >
           <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span className="break-words">5. {getTitoloSottosezione('formazione', 'aule', 'Aule Formazione', nomiSubCustom)} ({auleFormazioneAttive.length})</span>
+        </button>
+        )}
+
+        {canShowSubtab('prestampati_attestati') && (
+        <button
+          type="button"
+          onClick={() => setSottoTab('prestampati_attestati')}
+          className={`w-full px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center gap-1.5 text-center leading-tight transition-all cursor-pointer ${
+            sottoTab === 'prestampati_attestati'
+              ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/30 border border-cyan-400'
+              : 'bg-slate-900 text-cyan-300 hover:text-cyan-200 border border-cyan-500/30'
+          }`}
+        >
+          <FileCheck2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="break-words">6. {getTitoloSottosezione('formazione', 'prestampati_attestati', 'Prestampati Attestati', nomiSubCustom)} ({countPrestampati})</span>
         </button>
         )}
       </div>
@@ -2325,6 +2376,16 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
           sedi={sedi}
           isAdmin={isAdmin}
           operatoreNome={operatoreCorrente}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* 6. SOTTO-TAB: PRESTAMPATI ATTESTATI (ARCHIVIO PDF PULITI)             */}
+      {/* ===================================================================== */}
+      {sottoTab === 'prestampati_attestati' && canShowSubtab('prestampati_attestati') && (
+        <PannelloPrestampatiAttestati
+          operatoreCorrente={operatoreCorrente}
+          onAvviso={mostraAvviso}
         />
       )}
 
@@ -3344,6 +3405,115 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                       {campiCustomModello.map((campo) => {
+                        if (campo.tipoInput === 'immagine') {
+                          const galleriaCorrente = getGalleriaLoghiAttestati();
+                          const rawIdOrData = (editAttestatoCampiCustom[campo.id] || campo.galleriaAssetId || '').trim();
+                          const assetSel = /^data:image\//i.test(rawIdOrData)
+                            ? null
+                            : getAssetGalleriaById(rawIdOrData, galleriaCorrente);
+                          const thumbSrc = /^data:image\//i.test(rawIdOrData)
+                            ? rawIdOrData
+                            : assetSel?.dataUrl || '';
+                          const mancante = campo.obbligatorio && !thumbSrc;
+                          return (
+                            <div
+                              key={campo.id}
+                              className={`sm:col-span-2 p-2 rounded-lg border bg-white ${
+                                mancante ? 'border-red-400 ring-1 ring-red-300' : 'border-indigo-200'
+                              } space-y-2`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-bold uppercase text-slate-700 truncate">
+                                  {campo.etichetta} (Logo / Foto)
+                                </span>
+                                <span
+                                  className={`shrink-0 px-1.5 py-0.2 rounded text-[9px] font-black ${
+                                    campo.obbligatorio
+                                      ? mancante
+                                        ? 'bg-red-100 text-red-700 border border-red-300'
+                                        : 'bg-amber-100 text-amber-800 border border-amber-300'
+                                      : 'bg-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  {campo.obbligatorio ? 'Obbl.' : 'Opz.'}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <div className="w-12 h-12 rounded-lg border border-slate-300 bg-slate-50 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                                  {thumbSrc ? (
+                                    <img
+                                      src={thumbSrc}
+                                      alt={campo.etichetta}
+                                      className="max-w-full max-h-full object-contain"
+                                    />
+                                  ) : (
+                                    <span className="text-[9px] font-bold text-slate-400 text-center leading-tight">
+                                      Nessuno
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex-1 min-w-[140px] space-y-1">
+                                  <select
+                                    value={assetSel ? assetSel.id : ''}
+                                    onChange={(e) =>
+                                      setEditAttestatoCampiCustom((prev) => ({
+                                        ...prev,
+                                        [campo.id]: e.target.value
+                                      }))
+                                    }
+                                    className="w-full px-2 py-1 rounded-md border border-indigo-200 text-[11px] font-semibold text-slate-800 bg-white"
+                                  >
+                                    <option value="">-- Seleziona dalla Galleria --</option>
+                                    {galleriaCorrente.map((g) => (
+                                      <option key={g.id} value={g.id}>
+                                        {g.nome} ({formattaPesoKb(g.sizeBytes)})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer">
+                                    <span>Carica nuova (in Galleria)</span>
+                                    <input
+                                      type="file"
+                                      accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                                      className="hidden"
+                                      onChange={async (e) => {
+                                        const file = e.target.files?.[0];
+                                        e.target.value = '';
+                                        if (!file) return;
+                                        try {
+                                          const comp = await comprimiImmaginePerAttestato(file);
+                                          const now = Date.now();
+                                          const nomePulito = (file.name || 'logo').replace(/\.[^.]+$/, '').trim() || 'Logo / Foto';
+                                          const nuovo = {
+                                            id: `img_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+                                            nome: nomePulito,
+                                            dataUrl: comp.dataUrl,
+                                            mimeType: comp.mimeType,
+                                            sizeBytes: comp.sizeBytes,
+                                            width: comp.width,
+                                            height: comp.height,
+                                            createdAt: now,
+                                            updatedAt: now,
+                                            updatedBy: operatoreCorrente
+                                          };
+                                          const saved = salvaGalleriaLoghiAttestati([nuovo, ...getGalleriaLoghiAttestati()]);
+                                          realtime.syncGalleriaLoghiAttestati(saved.lista, saved.updatedAt);
+                                          setEditAttestatoCampiCustom((prev) => ({
+                                            ...prev,
+                                            [campo.id]: nuovo.id
+                                          }));
+                                          mostraAvviso(`"${nuovo.nome}" compresso (${formattaPesoKb(nuovo.sizeBytes)}) e salvato nella Galleria Attestati.`);
+                                        } catch (err: any) {
+                                          mostraAvviso(err?.message || 'Errore durante la compressione dell\'immagine.');
+                                        }
+                                      }}
+                                    />
+                                  </label>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        }
                         const isData =
                           campo.tipoInput === 'data' ||
                           campo.sorgente === 'data_inizio_corso' ||

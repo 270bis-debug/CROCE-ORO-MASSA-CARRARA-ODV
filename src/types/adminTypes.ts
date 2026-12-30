@@ -599,13 +599,42 @@ export interface PosizioneCampoPdfPrestampato {
 
 export type FormatoDataCampoAttestato = 'gg_mm_aaaa' | 'gg_mm' | 'gg';
 
+export interface AssetGalleriaAttestati {
+  id: string;
+  nome: string;
+  dataUrl: string; // immagine compressa automaticamente per attestati PDF
+  mimeType: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  createdAt: number;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export interface PrestampatoAttestatoArchivio {
+  id: string;
+  fileName: string; // nome originale del file PDF pulito (senza personalizzazioni)
+  nomeNormalizzato: string; // fileName.trim().toLowerCase() per deduplica automatica
+  slug: string; // chiave file su server / IndexedDB
+  fileSize: number;
+  tipologiaOrigine?: TipologiaCorso | string;
+  pdfBase64Inline?: string; // solo se compatto per fallback/cloud
+  createdAt: number;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
 export interface CampoPersonalizzatoAttestato extends PosizioneCampoPdfPrestampato {
   id: string;
-  etichetta: string; // es. 'Data Inizio Corso', 'Data Fine Corso', 'Sede Operativa'
+  etichetta: string; // es. 'Data Inizio Corso', 'Data Fine Corso', 'Sede Operativa', 'Logo Ente'
   obbligatorio: boolean;
   sorgente: SorgenteCampoAttestato;
-  tipoInput?: 'testo' | 'data';
+  tipoInput?: 'testo' | 'data' | 'immagine';
   formatoData?: FormatoDataCampoAttestato; // solo giorno, giorno+mese, giorno+mese+anno
+  galleriaAssetId?: string; // ID immagine selezionata dalla Galleria Loghi & Foto Attestati
+  larghezzaMm?: number; // larghezza massima in mm (per campi immagine)
+  altezzaMm?: number; // altezza massima in mm (per campi immagine)
   valorePredefinito?: string; // valore di fallback se il dato non è presente sul corso/partecipante
   valoreAnteprima?: string; // valore di prova visualizzato nell'editor
 }

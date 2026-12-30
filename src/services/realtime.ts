@@ -360,6 +360,20 @@ import {
   sanitizzaModelliPerCloud
 } from '../utils/modelliAttestatiStore';
 import {
+  applicaGalleriaLoghiAttestatiDaSync,
+  getGalleriaLoghiAttestati,
+  getGalleriaLoghiAttestatiUpdatedAt,
+  preservaDataUrlGalleriaLocali,
+  sanitizzaGalleriaPerCloud
+} from '../utils/galleriaAttestatiStore';
+import {
+  applicaPrestampatiAttestatiDaSync,
+  getPrestampatiAttestati,
+  getPrestampatiAttestatiUpdatedAt,
+  preservaPdfInlinePrestampatiLocali,
+  sanitizzaPrestampatiPerCloud
+} from '../utils/prestampatiAttestatiStore';
+import {
   AuditLogEntry,
   applicaAuditLogDaSync,
   getAuditLogEntries,
@@ -6720,6 +6734,36 @@ class RealtimeService {
           updatedAt: payload.modelliAttestatiUpdatedAt,
         });
       }
+      if (Array.isArray(payload.galleriaLoghiAttestati)) {
+        const localGal = Array.isArray(this.cloudState.galleriaLoghiAttestati)
+          ? this.cloudState.galleriaLoghiAttestati
+          : getGalleriaLoghiAttestati();
+        const preserved = preservaDataUrlGalleriaLocali(payload.galleriaLoghiAttestati, localGal);
+        const applied = applicaGalleriaLoghiAttestatiDaSync(preserved, payload.galleriaLoghiAttestatiUpdatedAt);
+        this.cloudState.galleriaLoghiAttestati = applied;
+        if (payload.galleriaLoghiAttestatiUpdatedAt) {
+          this.cloudState.galleriaLoghiAttestatiUpdatedAt = payload.galleriaLoghiAttestatiUpdatedAt;
+        }
+        this.emit('GALLERIA_ATTESTATI_UPDATED', {
+          galleriaLoghiAttestati: applied,
+          updatedAt: payload.galleriaLoghiAttestatiUpdatedAt,
+        });
+      }
+      if (Array.isArray(payload.prestampatiAttestati)) {
+        const localPre = Array.isArray(this.cloudState.prestampatiAttestati)
+          ? this.cloudState.prestampatiAttestati
+          : getPrestampatiAttestati();
+        const preservedPre = preservaPdfInlinePrestampatiLocali(payload.prestampatiAttestati, localPre);
+        const appliedPre = applicaPrestampatiAttestatiDaSync(preservedPre, payload.prestampatiAttestatiUpdatedAt);
+        this.cloudState.prestampatiAttestati = appliedPre;
+        if (payload.prestampatiAttestatiUpdatedAt) {
+          this.cloudState.prestampatiAttestatiUpdatedAt = payload.prestampatiAttestatiUpdatedAt;
+        }
+        this.emit('PRESTAMPATI_ATTESTATI_UPDATED', {
+          prestampatiAttestati: appliedPre,
+          updatedAt: payload.prestampatiAttestatiUpdatedAt,
+        });
+      }
       if (payload.promemoriaCompleanniInviati && typeof payload.promemoriaCompleanniInviati === 'object' && !Array.isArray(payload.promemoriaCompleanniInviati)) {
         const merged = this.mergePromemoriaCompleanniMap(payload.promemoriaCompleanniInviati);
         this.cloudState.promemoriaCompleanniInviati = merged;
@@ -8185,6 +8229,14 @@ class RealtimeService {
               ? sanitizzaModelliPerCloud(this.cloudState.modelliAttestatiCategoria)
               : undefined,
           modelliAttestatiUpdatedAt: this.cloudState.modelliAttestatiUpdatedAt || undefined,
+          galleriaLoghiAttestati: Array.isArray(this.cloudState.galleriaLoghiAttestati)
+            ? sanitizzaGalleriaPerCloud(this.cloudState.galleriaLoghiAttestati)
+            : undefined,
+          galleriaLoghiAttestatiUpdatedAt: this.cloudState.galleriaLoghiAttestatiUpdatedAt || undefined,
+          prestampatiAttestati: Array.isArray(this.cloudState.prestampatiAttestati)
+            ? sanitizzaPrestampatiPerCloud(this.cloudState.prestampatiAttestati)
+            : undefined,
+          prestampatiAttestatiUpdatedAt: this.cloudState.prestampatiAttestatiUpdatedAt || undefined,
           promemoriaCompleanniInviati:
             this.cloudState.promemoriaCompleanniInviati && typeof this.cloudState.promemoriaCompleanniInviati === 'object'
               ? this.cloudState.promemoriaCompleanniInviati
@@ -9277,6 +9329,14 @@ class RealtimeService {
               this.cloudState.modelliAttestatiCategoria = payload.modelliAttestatiCategoria;
               if (payload.updatedAt) this.cloudState.modelliAttestatiUpdatedAt = payload.updatedAt;
               applicaModelliAttestatiDaSync(payload.modelliAttestatiCategoria, payload.updatedAt);
+            } else if (payload.type === 'GALLERIA_ATTESTATI_UPDATED' && Array.isArray(payload.galleriaLoghiAttestati)) {
+              const applied = applicaGalleriaLoghiAttestatiDaSync(payload.galleriaLoghiAttestati, payload.updatedAt);
+              this.cloudState.galleriaLoghiAttestati = applied;
+              if (payload.updatedAt) this.cloudState.galleriaLoghiAttestatiUpdatedAt = payload.updatedAt;
+            } else if (payload.type === 'PRESTAMPATI_ATTESTATI_UPDATED' && Array.isArray(payload.prestampatiAttestati)) {
+              const applied = applicaPrestampatiAttestatiDaSync(payload.prestampatiAttestati, payload.updatedAt);
+              this.cloudState.prestampatiAttestati = applied;
+              if (payload.updatedAt) this.cloudState.prestampatiAttestatiUpdatedAt = payload.updatedAt;
             }
             this.emit(payload.type, payload);
           }
@@ -11133,6 +11193,22 @@ class RealtimeService {
           this.scheduleShardWrite('config', {
             modelliAttestatiCategoria: sanitizzaModelliPerCloud(data.modelliAttestatiCategoria),
             modelliAttestatiUpdatedAt: Number(data.updatedAt) || getModelliAttestatiUpdatedAt() || Date.now()
+          });
+        }
+        break;
+      case 'UPDATE_GALLERIA_ATTESTATI':
+        if (Array.isArray(data?.galleriaLoghiAttestati)) {
+          this.scheduleShardWrite('config', {
+            galleriaLoghiAttestati: sanitizzaGalleriaPerCloud(data.galleriaLoghiAttestati),
+            galleriaLoghiAttestatiUpdatedAt: Number(data.updatedAt) || getGalleriaLoghiAttestatiUpdatedAt() || Date.now()
+          });
+        }
+        break;
+      case 'UPDATE_PRESTAMPATI_ATTESTATI':
+        if (Array.isArray(data?.prestampatiAttestati)) {
+          this.scheduleShardWrite('config', {
+            prestampatiAttestati: sanitizzaPrestampatiPerCloud(data.prestampatiAttestati),
+            prestampatiAttestatiUpdatedAt: Number(data.updatedAt) || getPrestampatiAttestatiUpdatedAt() || Date.now()
           });
         }
         break;
@@ -13890,6 +13966,28 @@ class RealtimeService {
     this.cloudState.modelliAttestatiUpdatedAt = ts;
     this.send('UPDATE_MODELLI_ATTESTATI', {
       modelliAttestatiCategoria: clean,
+      updatedAt: ts
+    });
+  }
+
+  public syncGalleriaLoghiAttestati(galleriaLoghiAttestati: any[], updatedAt?: number) {
+    const clean = sanitizzaGalleriaPerCloud(galleriaLoghiAttestati);
+    const ts = updatedAt || Date.now();
+    this.cloudState.galleriaLoghiAttestati = clean;
+    this.cloudState.galleriaLoghiAttestatiUpdatedAt = ts;
+    this.send('UPDATE_GALLERIA_ATTESTATI', {
+      galleriaLoghiAttestati: clean,
+      updatedAt: ts
+    });
+  }
+
+  public syncPrestampatiAttestati(prestampatiAttestati: any[], updatedAt?: number) {
+    const clean = sanitizzaPrestampatiPerCloud(prestampatiAttestati);
+    const ts = updatedAt || Date.now();
+    this.cloudState.prestampatiAttestati = clean;
+    this.cloudState.prestampatiAttestatiUpdatedAt = ts;
+    this.send('UPDATE_PRESTAMPATI_ATTESTATI', {
+      prestampatiAttestati: clean,
       updatedAt: ts
     });
   }

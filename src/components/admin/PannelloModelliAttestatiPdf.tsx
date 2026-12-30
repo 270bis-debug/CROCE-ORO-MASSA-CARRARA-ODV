@@ -18,10 +18,14 @@ import {
   Sparkles,
   RefreshCw,
   FileCheck2,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Pencil,
+  Check,
+  X
 } from 'lucide-react';
 import { PdfCanvasViewer } from '../common/PdfCanvasViewer';
 import {
+  AssetGalleriaAttestati,
   CampoPersonalizzatoAttestato,
   CorsoFormazione,
   ModelloAttestatoCategoria,
@@ -55,6 +59,16 @@ import {
   eseguiDownloadSicuroPDF,
   formattaDataCampoAttestato
 } from '../../utils/pdfAttestatoCorso';
+import {
+  EVENTO_GALLERIA_ATTESTATI_UPDATED,
+  getGalleriaLoghiAttestati,
+  caricaGalleriaLoghiAttestatiDaIndexedDB,
+  salvaGalleriaLoghiAttestati,
+  comprimiImmaginePerAttestato,
+  formattaPesoKb,
+  getAssetGalleriaById
+} from '../../utils/galleriaAttestatiStore';
+import { archiviaPrestampatoSeNuovo } from '../../utils/prestampatiAttestatiStore';
 import { formatISODateItaly } from '../../utils/italianTime';
 import { realtime } from '../../services/realtime';
 
@@ -178,7 +192,23 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
   const [compilingPreview, setCompilingPreview] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleriaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const campoImgFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+
+  // Galleria riutilizzabile Loghi & Foto per i modelli attestato PDF
+  const [galleria, setGalleria] = useState<AssetGalleriaAttestati[]>(() => getGalleriaLoghiAttestati());
+  const [uploadingGalleria, setUploadingGalleria] = useState(false);
+  const [galleriaErrore, setGalleriaErrore] = useState<string | null>(null);
+  const [renameAssetId, setRenameAssetId] = useState<string | null>(null);
+  const [renameAssetVal, setRenameAssetVal] = useState('');
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [previewAsset, setPreviewAsset] = useState<AssetGalleriaAttestati | null>(null);
+
+  const galleriaTotaleBytes = useMemo(
+    () => galleria.reduce((acc, item) => acc + (Number(item.sizeBytes) || 0), 0),
+    [galleria]
+  );
 
   // Ascolta aggiornamenti remoti o emissioni attestati da altri tab/operatori
   useEffect(() => {
@@ -193,6 +223,38 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     window.addEventListener(EVENTO_MODELLI_ATTESTATI_UPDATED, onUpdated);
     return () => window.removeEventListener(EVENTO_MODELLI_ATTESTATI_UPDATED, onUpdated);
   }, [categoriaSelezionata, dirty]);
+
+  // Idrata e sincronizza la Galleria Loghi & Foto (IndexedDB + eventi live/cloud)
+  useEffect(() => {
+    let active = true;
+    const initialLs = getGalleriaLoghiAttestati();
+    if (initialLs.length === 0) {
+      caricaGalleriaLoghiAttestatiDaIndexedDB().then((fromIdb) => {
+        if (active && fromIdb.length > 0) {
+          setGalleria(fromIdb);
+          salvaGalleriaLoghiAttestati(fromIdb);
+        }
+      });
+    }
+    const onGalleriaUpdated = () => {
+      setGalleria(getGalleriaLoghiAttestati());
+    };
+    window.addEventListener(EVENTO_GALLERIA_ATTESTATI_UPDATED, onGalleriaUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener(EVENTO_GALLERIA_ATTESTATI_UPDATED, onGalleriaUpdated);
+    };
+  }, []);
+
+  // Chiudi anteprima immagine Galleria con tasto Esc
+  useEffect(() => {
+    if (!previewAsset) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewAsset(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewAsset]);
 
   // Quando cambia la categoria selezionata, carica il relativo modello e i byte PDF
   useEffect(() => {
@@ -288,7 +350,8 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
           dataRilascio: testData || formatISODateItaly(),
           matricola: prossimaMatricolaPreview,
           valoriCampiPersonalizzati,
-          logoSezioneBase64: logoAnteprima
+          logoSezioneBase64: logoAnteprima,
+          galleriaLoghiAttestati: galleria
         });
         if (cancelled) return;
         const blob = new Blob([compiled as any], { type: 'application/pdf' });
@@ -312,7 +375,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [pdfBytesOriginali, draft, testNome, testLuogo, testData, prossimaMatricolaPreview, sedeAnteprimaSelezionata, logoPlaceholderAnteprima]);
+  }, [pdfBytesOriginali, draft, testNome, testLuogo, testData, prossimaMatricolaPreview, sedeAnteprimaSelezionata, logoPlaceholderAnteprima, galleria]);
 
   useEffect(() => {
     return () => {
@@ -386,6 +449,102 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
     setDirty(true);
   };
 
+  const handleCaricaImmaginiGalleria = async (
+    files: FileList | null,
+    assignToCampoId?: string
+  ) => {
+    if (!files || files.length === 0) return;
+    setUploadingGalleria(true);
+    setGalleriaErrore(null);
+    const nuoviAssets: AssetGalleriaAttestati[] = [];
+    const errori: string[] = [];
+    try {
+      for (const file of Array.from(files)) {
+        try {
+          const comp = await comprimiImmaginePerAttestato(file);
+          const nomePulito = (file.name || 'logo').replace(/\.[^.]+$/, '').trim() || 'Logo / Foto';
+          const now = Date.now();
+          nuoviAssets.push({
+            id: `img_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+            nome: nomePulito,
+            dataUrl: comp.dataUrl,
+            mimeType: comp.mimeType,
+            sizeBytes: comp.sizeBytes,
+            width: comp.width,
+            height: comp.height,
+            createdAt: now,
+            updatedAt: now,
+            updatedBy: operatoreCorrente
+          });
+        } catch (err: any) {
+          errori.push(`${file.name}: ${err?.message || 'errore compressione'}`);
+        }
+      }
+      if (nuoviAssets.length > 0) {
+        const corrente = getGalleriaLoghiAttestati();
+        const aggiornata = [...nuoviAssets, ...corrente];
+        const saved = salvaGalleriaLoghiAttestati(aggiornata);
+        setGalleria(saved.lista);
+        realtime.syncGalleriaLoghiAttestati(saved.lista, saved.updatedAt);
+
+        if (assignToCampoId) {
+          const primo = nuoviAssets[0];
+          aggiornaMetaCampoCustom(assignToCampoId, {
+            tipoInput: 'immagine',
+            galleriaAssetId: primo.id
+          });
+        }
+
+        const kbTot = formattaPesoKb(nuoviAssets.reduce((a, b) => a + b.sizeBytes, 0));
+        onAvviso?.(
+          nuoviAssets.length === 1
+            ? `"${nuoviAssets[0].nome}" compresso (${kbTot}) e salvato nella Galleria Loghi & Foto.`
+            : `${nuoviAssets.length} immagini compresse (${kbTot} totali) e salvate nella Galleria Loghi & Foto.`
+        );
+      }
+      if (errori.length > 0) {
+        setGalleriaErrore(errori.join(' • '));
+      }
+    } finally {
+      setUploadingGalleria(false);
+    }
+  };
+
+  const handleRinominaAssetGalleria = (id: string) => {
+    const trimmed = renameAssetVal.trim();
+    if (!trimmed) {
+      setRenameAssetId(null);
+      return;
+    }
+    const now = Date.now();
+    const next = galleria.map((item) =>
+      item.id === id ? { ...item, nome: trimmed, updatedAt: now, updatedBy: operatoreCorrente } : item
+    );
+    const saved = salvaGalleriaLoghiAttestati(next, now);
+    setGalleria(saved.lista);
+    realtime.syncGalleriaLoghiAttestati(saved.lista, saved.updatedAt);
+    setRenameAssetId(null);
+    setRenameAssetVal('');
+  };
+
+  const handleEliminaAssetGalleria = (id: string) => {
+    const next = galleria.filter((item) => item.id !== id);
+    const saved = salvaGalleriaLoghiAttestati(next);
+    setGalleria(saved.lista);
+    realtime.syncGalleriaLoghiAttestati(saved.lista, saved.updatedAt);
+    setDeleteConfirmId(null);
+    if ((draft.campiPersonalizzati || []).some((c) => c.galleriaAssetId === id)) {
+      setDraft((prev) => ({
+        ...prev,
+        campiPersonalizzati: (prev.campiPersonalizzati || []).map((c) =>
+          c.galleriaAssetId === id ? { ...c, galleriaAssetId: undefined } : c
+        )
+      }));
+      setDirty(true);
+    }
+    onAvviso?.('Immagine rimossa dalla Galleria Loghi & Foto.');
+  };
+
   const salvaModelloCorrente = (
     override?: Partial<ModelloAttestatoCategoria>,
     messaggioCustom?: string
@@ -456,6 +615,20 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
       setPdfBytesOriginali(res.pdfBytes);
       setDirty(false);
       realtime.syncModelliAttestatiCategoria(saved.mappa, saved.updatedAt);
+
+      // Archivia automaticamente il PDF prestampato PULITO (senza personalizzazioni) solo se il nome non è già in elenco
+      try {
+        const resArch = await archiviaPrestampatoSeNuovo({
+          fileName: file.name,
+          pdfBytes: res.pdfBytes,
+          tipologiaOrigine: categoriaSelezionata,
+          apiBaseUrl: realtime.getApiBaseUrl(),
+          operatore: operatoreCorrente
+        });
+        if (resArch.aggiunto) {
+          realtime.syncPrestampatiAttestati(resArch.lista, resArch.updatedAt);
+        }
+      } catch {}
 
       onAvviso?.(
         `PDF prestampato "${file.name}" caricato e attivato per la categoria "${categoriaSelezionata}".`
@@ -1005,8 +1178,11 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                             : 'bg-slate-950 text-slate-200 hover:border-slate-600 border-slate-700'
                         }`}
                       >
-                        <span>
-                          {idx + 4}. {c.etichetta}
+                        <span className="flex items-center gap-1">
+                          {c.tipoInput === 'immagine' && <ImageIcon className="w-3 h-3 text-emerald-300 shrink-0" />}
+                          <span>
+                            {idx + 4}. {c.etichetta}
+                          </span>
                         </span>
                         <span
                           className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md ${
@@ -1069,98 +1245,275 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                           etichetta: e.target.value
                         })
                       }
-                      placeholder="es. Data Inizio Corso"
+                      placeholder={campoCustomAttivo.tipoInput === 'immagine' ? 'es. Logo Ente Collaboratore' : 'es. Data Inizio Corso'}
                       className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold text-xs focus:outline-none focus:border-amber-400"
                     />
                   </div>
-                  <div>
-                    <label className="block text-slate-300 font-bold mb-1">
-                      Origine del Dato
-                    </label>
-                    <select
-                      value={campoCustomAttivo.sorgente}
-                      onChange={(e) => {
-                        const sorg = e.target.value as SorgenteCampoAttestato;
-                        const isData = sorg === 'data_inizio_corso' || sorg === 'data_fine_corso';
-                        const currPref = campoCustomAttivo.prefisso || '';
-                        const shouldAutoPref =
-                          !currPref.trim() ||
-                          /^(dal|al)$/i.test(currPref.trim());
-                        const nextPref =
-                          sorg === 'data_inizio_corso'
-                            ? 'dal '
-                            : sorg === 'data_fine_corso'
-                              ? 'al '
-                              : shouldAutoPref && /^(dal|al)$/i.test(currPref.trim())
-                                ? ''
-                                : currPref;
-                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
-                          sorgente: sorg,
-                          tipoInput: isData ? 'data' : 'testo',
-                          ...(shouldAutoPref ? { prefisso: nextPref } : {})
-                        });
-                      }}
-                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs focus:outline-none focus:border-amber-400"
-                    >
-                      {OPZIONI_SORGENTE_CAMPO_ATTESTATO.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {campoCustomAttivo.tipoInput !== 'immagine' ? (
+                    <div>
+                      <label className="block text-slate-300 font-bold mb-1">
+                        Origine del Dato
+                      </label>
+                      <select
+                        value={campoCustomAttivo.sorgente}
+                        onChange={(e) => {
+                          const sorg = e.target.value as SorgenteCampoAttestato;
+                          const isData = sorg === 'data_inizio_corso' || sorg === 'data_fine_corso';
+                          const currPref = campoCustomAttivo.prefisso || '';
+                          const shouldAutoPref =
+                            !currPref.trim() ||
+                            /^(dal|al)$/i.test(currPref.trim());
+                          const nextPref =
+                            sorg === 'data_inizio_corso'
+                              ? 'dal '
+                              : sorg === 'data_fine_corso'
+                                ? 'al '
+                                : shouldAutoPref && /^(dal|al)$/i.test(currPref.trim())
+                                  ? ''
+                                  : currPref;
+                          aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                            sorgente: sorg,
+                            tipoInput: isData ? 'data' : 'testo',
+                            ...(shouldAutoPref ? { prefisso: nextPref } : {})
+                          });
+                        }}
+                        className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs focus:outline-none focus:border-amber-400"
+                      >
+                        {OPZIONI_SORGENTE_CAMPO_ATTESTATO.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-slate-300 font-bold mb-1">
+                        Tipo Campo
+                      </label>
+                      <select
+                        value={campoCustomAttivo.tipoInput || 'testo'}
+                        onChange={(e) => {
+                          const nextTipo = e.target.value as 'testo' | 'data' | 'immagine';
+                          aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                            tipoInput: nextTipo,
+                            ...(nextTipo === 'immagine'
+                              ? {
+                                  larghezzaMm: campoCustomAttivo.larghezzaMm ?? 32,
+                                  altezzaMm: campoCustomAttivo.altezzaMm ?? 22
+                                }
+                              : {})
+                          });
+                        }}
+                        className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs"
+                      >
+                        <option value="testo">Testo</option>
+                        <option value="data">Data</option>
+                        <option value="immagine">Logo / Foto (Immagine)</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                  <div>
-                    <label className="block text-slate-300 font-bold mb-1">Tipo Campo</label>
-                    <select
-                      value={campoCustomAttivo.tipoInput || 'testo'}
-                      onChange={(e) =>
-                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
-                          tipoInput: e.target.value === 'data' ? 'data' : 'testo'
-                        })
-                      }
-                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs"
-                    >
-                      <option value="testo">Testo</option>
-                      <option value="data">Data</option>
-                    </select>
-                  </div>
+                {campoCustomAttivo.tipoInput !== 'immagine' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                    <div>
+                      <label className="block text-slate-300 font-bold mb-1">Tipo Campo</label>
+                      <select
+                        value={campoCustomAttivo.tipoInput || 'testo'}
+                        onChange={(e) => {
+                          const nextTipo = e.target.value as 'testo' | 'data' | 'immagine';
+                          aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                            tipoInput: nextTipo,
+                            ...(nextTipo === 'immagine'
+                              ? {
+                                  larghezzaMm: campoCustomAttivo.larghezzaMm ?? 32,
+                                  altezzaMm: campoCustomAttivo.altezzaMm ?? 22
+                                }
+                              : {})
+                          });
+                        }}
+                        className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs"
+                      >
+                        <option value="testo">Testo</option>
+                        <option value="data">Data</option>
+                        <option value="immagine">Logo / Foto (Immagine)</option>
+                      </select>
+                    </div>
 
-                  <div>
-                    <label className="block text-slate-300 font-bold mb-1">
-                      Valore Predefinito (opz.)
+                    <div>
+                      <label className="block text-slate-300 font-bold mb-1">
+                        Valore Predefinito (opz.)
+                      </label>
+                      <input
+                        type={campoCustomAttivo.tipoInput === 'data' ? 'date' : 'text'}
+                        value={campoCustomAttivo.valorePredefinito || ''}
+                        onChange={(e) =>
+                          aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                            valorePredefinito: e.target.value
+                          })
+                        }
+                        placeholder="Vuoto = usa dato corso"
+                        className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs"
+                      />
+                    </div>
+
+                    <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(campoCustomAttivo.obbligatorio)}
+                        onChange={(e) =>
+                          aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                            obbligatorio: e.target.checked
+                          })
+                        }
+                        className="w-4 h-4 accent-amber-500"
+                      />
+                      <span className={campoCustomAttivo.obbligatorio ? 'text-amber-300' : 'text-slate-300'}>
+                        {campoCustomAttivo.obbligatorio ? 'Campo Obbligatorio' : 'Campo Opzionale'}
+                      </span>
                     </label>
-                    <input
-                      type={campoCustomAttivo.tipoInput === 'data' ? 'date' : 'text'}
-                      value={campoCustomAttivo.valorePredefinito || ''}
-                      onChange={(e) =>
-                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
-                          valorePredefinito: e.target.value
-                        })
-                      }
-                      placeholder="Vuoto = usa dato corso"
-                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs"
-                    />
                   </div>
+                ) : (() => {
+                  const assetAttivo = getAssetGalleriaById(campoCustomAttivo.galleriaAssetId, galleria);
+                  return (
+                    <div className="space-y-3 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
+                          <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Logo / Foto Collegato (Galleria Attestati)</span>
+                        </span>
+                        <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] font-bold cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(campoCustomAttivo.obbligatorio)}
+                            onChange={(e) =>
+                              aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                                obbligatorio: e.target.checked
+                              })
+                            }
+                            className="w-3.5 h-3.5 accent-amber-500"
+                          />
+                          <span className={campoCustomAttivo.obbligatorio ? 'text-amber-300' : 'text-slate-300'}>
+                            {campoCustomAttivo.obbligatorio ? 'Obbligatorio' : 'Opzionale'}
+                          </span>
+                        </label>
+                      </div>
 
-                  <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(campoCustomAttivo.obbligatorio)}
-                      onChange={(e) =>
-                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
-                          obbligatorio: e.target.checked
-                        })
-                      }
-                      className="w-4 h-4 accent-amber-500"
-                    />
-                    <span className={campoCustomAttivo.obbligatorio ? 'text-amber-300' : 'text-slate-300'}>
-                      {campoCustomAttivo.obbligatorio ? 'Campo Obbligatorio' : 'Campo Opzionale'}
-                    </span>
-                  </label>
-                </div>
+                      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-slate-950/90 border border-slate-700 rounded-xl p-2.5">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-16 h-16 rounded-lg bg-white border border-slate-600 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                            {assetAttivo ? (
+                              <img
+                                src={assetAttivo.dataUrl}
+                                alt={assetAttivo.nome}
+                                className="max-w-full max-h-full object-contain"
+                              />
+                            ) : (
+                              <ImageIcon className="w-6 h-6 text-slate-400" />
+                            )}
+                          </div>
+                          <div className="min-w-0 space-y-0.5">
+                            {assetAttivo ? (
+                              <>
+                                <div className="text-xs font-bold text-emerald-300 truncate max-w-[220px]">
+                                  {assetAttivo.nome}
+                                </div>
+                                <div className="text-[10px] text-slate-400 font-mono">
+                                  {formattaPesoKb(assetAttivo.sizeBytes)} • {assetAttivo.width}×{assetAttivo.height}px
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="text-xs font-bold text-slate-200">
+                                  Nessuna immagine assegnata
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  Carica un logo/foto (compresso automaticamente) o sceglilo dalla Galleria qui sotto.
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <input
+                            ref={campoImgFileInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                            className="hidden"
+                            onChange={(e) => {
+                              void handleCaricaImmaginiGalleria(e.target.files, campoCustomAttivo.id);
+                              e.target.value = '';
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={uploadingGalleria}
+                            onClick={() => campoImgFileInputRef.current?.click()}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {uploadingGalleria ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                            <span>{assetAttivo ? 'Carica Nuova' : 'Carica Logo / Foto'}</span>
+                          </button>
+                          {assetAttivo && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                                  galleriaAssetId: undefined
+                                })
+                              }
+                              className="px-2 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-300 border border-red-800/60 text-[11px] font-bold cursor-pointer"
+                              title="Rimuovi dal campo (resta salvato in Galleria)"
+                            >
+                              Rimuovi
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {galleria.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[10px] font-bold uppercase text-slate-400">
+                            Scegli rapidamente dalla Galleria ({galleria.length}):
+                          </span>
+                          <div className="flex flex-wrap gap-2">
+                            {galleria.map((asset) => {
+                              const selected = campoCustomAttivo.galleriaAssetId === asset.id;
+                              return (
+                                <button
+                                  key={asset.id}
+                                  type="button"
+                                  onClick={() =>
+                                    aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                                      galleriaAssetId: asset.id
+                                    })
+                                  }
+                                  title={`${asset.nome} (${formattaPesoKb(asset.sizeBytes)})`}
+                                  className={`p-1 rounded-lg bg-white border-2 transition-all cursor-pointer flex flex-col items-center w-14 ${
+                                    selected
+                                      ? 'border-emerald-400 ring-2 ring-emerald-400/50 scale-105'
+                                      : 'border-slate-700 hover:border-indigo-400'
+                                  }`}
+                                >
+                                  <img
+                                    src={asset.dataUrl}
+                                    alt={asset.nome}
+                                    className="w-11 h-9 object-contain"
+                                  />
+                                  <span className="text-[8px] font-bold text-slate-800 truncate w-full text-center mt-0.5">
+                                    {asset.nome}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {(campoCustomAttivo.tipoInput === 'data' ||
                   campoCustomAttivo.sorgente === 'data_inizio_corso' ||
@@ -1345,7 +1698,123 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                   )}
                 </div>
               );
-            })() : (
+            })() : campoCustomAttivo?.tipoInput === 'immagine' ? (
+              <div className="bg-slate-900/80 p-3.5 rounded-xl border border-emerald-500/35 space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-300 font-bold">Posizione Orizzontale X (%)</label>
+                      <span className="font-mono text-emerald-300 font-black">{campoCustomAttivo.xPercent}%</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={campoCustomAttivo.xPercent}
+                        onChange={(e) =>
+                          aggiornaCampo(campoAttivo, { xPercent: parseFloat(e.target.value) })
+                        }
+                        className="flex-1 accent-emerald-500"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={campoCustomAttivo.xPercent}
+                        onChange={(e) =>
+                          aggiornaCampo(campoAttivo, {
+                            xPercent: Math.max(0, Math.min(100, parseFloat(e.target.value) || 0))
+                          })
+                        }
+                        className="w-16 p-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-center text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-300 font-bold">Posizione Verticale Y (% dall&apos;alto)</label>
+                      <span className="font-mono text-emerald-300 font-black">{campoCustomAttivo.yPercent}%</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={campoCustomAttivo.yPercent}
+                        onChange={(e) =>
+                          aggiornaCampo(campoAttivo, { yPercent: parseFloat(e.target.value) })
+                        }
+                        className="flex-1 accent-emerald-500"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={campoCustomAttivo.yPercent}
+                        onChange={(e) =>
+                          aggiornaCampo(campoAttivo, {
+                            yPercent: Math.max(0, Math.min(100, parseFloat(e.target.value) || 0))
+                          })
+                        }
+                        className="w-16 p-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-center text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Larghezza max (mm)</label>
+                    <input
+                      type="number"
+                      min={8}
+                      max={180}
+                      step={1}
+                      value={campoCustomAttivo.larghezzaMm ?? 32}
+                      onChange={(e) =>
+                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                          larghezzaMm: Math.max(8, Math.min(180, Number(e.target.value) || 32))
+                        })
+                      }
+                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-bold mb-1">Altezza max (mm)</label>
+                    <input
+                      type="number"
+                      min={8}
+                      max={180}
+                      step={1}
+                      value={campoCustomAttivo.altezzaMm ?? 22}
+                      onChange={(e) =>
+                        aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                          altezzaMm: Math.max(8, Math.min(180, Number(e.target.value) || 22))
+                        })
+                      }
+                      className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono font-bold text-xs"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(campoCustomAttivo.sfondoBianco)}
+                      onChange={(e) =>
+                        aggiornaCampo(campoAttivo, { sfondoBianco: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                    <span>Sfondo bianco</span>
+                  </label>
+                </div>
+              </div>
+            ) : (
             <div className="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1616,33 +2085,35 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                 </div>
               </div>
 
-              {campiCustom.length > 0 && (
+              {campiCustom.some((c) => c.tipoInput !== 'immagine') && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-1">
-                  {campiCustom.map((c) => {
-                    const isData =
-                      c.tipoInput === 'data' ||
-                      c.sorgente === 'data_inizio_corso' ||
-                      c.sorgente === 'data_fine_corso';
-                    return (
-                      <div key={c.id}>
-                        <label className="block text-slate-400 font-bold mb-0.5 truncate">
-                          {c.etichetta} (prova)
-                          {c.obbligatorio ? (
-                            <span className="text-amber-400 ml-1">*</span>
-                          ) : null}
-                        </label>
-                        <input
-                          type={isData ? 'date' : 'text'}
-                          value={c.valoreAnteprima || ''}
-                          onChange={(e) =>
-                            aggiornaMetaCampoCustom(c.id, { valoreAnteprima: e.target.value })
-                          }
-                          placeholder={c.valorePredefinito || 'Valore di prova'}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-semibold"
-                        />
-                      </div>
-                    );
-                  })}
+                  {campiCustom
+                    .filter((c) => c.tipoInput !== 'immagine')
+                    .map((c) => {
+                      const isData =
+                        c.tipoInput === 'data' ||
+                        c.sorgente === 'data_inizio_corso' ||
+                        c.sorgente === 'data_fine_corso';
+                      return (
+                        <div key={c.id}>
+                          <label className="block text-slate-400 font-bold mb-0.5 truncate">
+                            {c.etichetta} (prova)
+                            {c.obbligatorio ? (
+                              <span className="text-amber-400 ml-1">*</span>
+                            ) : null}
+                          </label>
+                          <input
+                            type={isData ? 'date' : 'text'}
+                            value={c.valoreAnteprima || ''}
+                            onChange={(e) =>
+                              aggiornaMetaCampoCustom(c.id, { valoreAnteprima: e.target.value })
+                            }
+                            placeholder={c.valorePredefinito || 'Valore di prova'}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-semibold"
+                          />
+                        </div>
+                      );
+                    })}
                 </div>
               )}
 
@@ -1724,6 +2195,288 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
           )}
         </div>
       </div>
+
+      {/* GALLERIA RIUTILIZZABILE LOGHI & FOTO PER I MODELLI PDF ATTESTATO */}
+      <div className="bg-slate-950 rounded-2xl border border-slate-800 p-4 space-y-3 shadow-xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-emerald-400 shrink-0" />
+              <h4 className="text-sm font-black uppercase tracking-wide text-white">
+                Galleria Loghi &amp; Foto Attestati
+              </h4>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-300">
+                {galleria.length} {galleria.length === 1 ? 'file' : 'file'}
+                {galleria.length > 0 ? ` • ${formattaPesoKb(galleriaTotaleBytes)} totali` : ''}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Tutti i loghi e le foto caricati nei campi personalizzati vengono compressi automaticamente (leggeri ma nitidi per i PDF) e raccolti qui per essere riutilizzati in qualsiasi modello attestato.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              ref={galleriaFileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                void handleCaricaImmaginiGalleria(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={uploadingGalleria}
+              onClick={() => galleriaFileInputRef.current?.click()}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase flex items-center gap-1.5 shadow cursor-pointer"
+            >
+              {uploadingGalleria ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Upload className="w-3.5 h-3.5" />
+              )}
+              <span>{uploadingGalleria ? 'Compressione...' : 'Carica Logo / Foto'}</span>
+            </button>
+          </div>
+        </div>
+
+        {galleriaErrore && (
+          <div className="bg-red-950/60 border border-red-700/60 text-red-200 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{galleriaErrore}</span>
+          </div>
+        )}
+
+        {galleria.length === 0 ? (
+          <div className="border-2 border-dashed border-slate-800 rounded-xl p-6 text-center space-y-1.5">
+            <ImageIcon className="w-7 h-7 mx-auto text-slate-600" />
+            <div className="text-xs font-bold text-slate-300">
+              Nessun logo o foto nella galleria
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Carica qui un logo o una foto (PNG, JPG o WEBP), oppure aggiungi un campo <strong className="text-slate-300">Logo / Foto</strong> nel modello sopra.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {galleria.map((asset) => {
+              const isAssigned = campoCustomAttivo?.tipoInput === 'immagine' && campoCustomAttivo.galleriaAssetId === asset.id;
+              const isRenaming = renameAssetId === asset.id;
+              const isConfirmDelete = deleteConfirmId === asset.id;
+              return (
+                <div
+                  key={asset.id}
+                  className={`rounded-xl border p-2.5 bg-slate-900/90 flex flex-col justify-between gap-2 transition-all ${
+                    isAssigned ? 'border-emerald-400 ring-1 ring-emerald-400/40' : 'border-slate-800 hover:border-slate-600'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPreviewAsset(asset)}
+                    title={`Anteprima "${asset.nome}"`}
+                    className="aspect-[4/3] w-full rounded-lg bg-white border border-slate-700 hover:border-emerald-400 p-1.5 flex items-center justify-center overflow-hidden relative group cursor-pointer transition-colors"
+                  >
+                    <img
+                      src={asset.dataUrl}
+                      alt={asset.nome}
+                      className="max-w-full max-h-full object-contain"
+                    />
+                    <span className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/45 flex items-center justify-center transition-colors">
+                      <span className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-full bg-slate-950/85 text-emerald-300 border border-emerald-400/50">
+                        <Eye className="w-4 h-4" />
+                      </span>
+                    </span>
+                  </button>
+
+                  <div className="space-y-1 min-w-0">
+                    {isRenaming ? (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={renameAssetVal}
+                          onChange={(e) => setRenameAssetVal(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleRinominaAssetGalleria(asset.id);
+                            if (e.key === 'Escape') setRenameAssetId(null);
+                          }}
+                          autoFocus
+                          className="w-full px-1.5 py-1 rounded bg-slate-950 border border-indigo-400 text-[11px] text-white font-semibold"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRinominaAssetGalleria(asset.id)}
+                          className="p-1 rounded bg-emerald-600 text-white cursor-pointer"
+                          title="Conferma nome"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRenameAssetId(null)}
+                          className="p-1 rounded bg-slate-800 text-slate-300 cursor-pointer"
+                          title="Annulla"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] font-bold text-white truncate" title={asset.nome}>
+                        {asset.nome}
+                      </div>
+                    )}
+                    <div className="text-[10px] font-mono text-slate-400">
+                      {formattaPesoKb(asset.sizeBytes)} • {asset.width}×{asset.height}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    {campoCustomAttivo?.tipoInput === 'immagine' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                            galleriaAssetId: asset.id
+                          })
+                        }
+                        className={`flex-1 px-2 py-1 rounded-lg text-[10px] font-black cursor-pointer transition-colors ${
+                          isAssigned
+                            ? 'bg-emerald-600/30 text-emerald-200 border border-emerald-400/50'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                        }`}
+                      >
+                        {isAssigned ? 'In uso' : 'Usa'}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setPreviewAsset(asset)}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-emerald-700 text-emerald-300 hover:text-white cursor-pointer transition-colors"
+                      title="Anteprima immagine"
+                    >
+                      <Eye className="w-3 h-3" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameAssetId(asset.id);
+                        setRenameAssetVal(asset.nome);
+                        setDeleteConfirmId(null);
+                      }}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      title="Rinomina"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+
+                    {isConfirmDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => handleEliminaAssetGalleria(asset.id)}
+                        className="px-2 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[10px] font-black cursor-pointer"
+                        title="Conferma eliminazione definitiva"
+                      >
+                        Conferma
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteConfirmId(asset.id);
+                          setRenameAssetId(null);
+                        }}
+                        className="p-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-300 border border-red-800/50 cursor-pointer"
+                        title="Elimina dalla galleria"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Modale Anteprima Immagine Galleria */}
+      {previewAsset && (
+        <div
+          className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewAsset(null)}
+        >
+          <div
+            className="bg-slate-950 border border-slate-700 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-800 bg-slate-900/90">
+              <div className="min-w-0 flex items-center gap-2.5">
+                <ImageIcon className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <h4 className="text-sm font-black text-white truncate">{previewAsset.nome}</h4>
+                  <div className="text-[11px] text-slate-400 font-mono">
+                    {previewAsset.mimeType === 'image/jpeg' ? 'JPEG' : 'PNG'} • {previewAsset.width}×{previewAsset.height}px • {formattaPesoKb(previewAsset.sizeBytes)}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewAsset(null)}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                aria-label="Chiudi anteprima"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 bg-slate-900 flex items-center justify-center min-h-[260px] max-h-[65vh] overflow-auto">
+              <div className="rounded-xl bg-white border border-slate-700 p-4 shadow-inner flex items-center justify-center max-w-full">
+                <img
+                  src={previewAsset.dataUrl}
+                  alt={previewAsset.nome}
+                  className="max-w-full max-h-[55vh] object-contain"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 border-t border-slate-800 bg-slate-950">
+              {campoCustomAttivo?.tipoInput === 'immagine' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    aggiornaMetaCampoCustom(campoCustomAttivo.id, {
+                      galleriaAssetId: previewAsset.id
+                    });
+                    setPreviewAsset(null);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black uppercase cursor-pointer"
+                >
+                  Usa nel campo attivo
+                </button>
+              )}
+              <a
+                href={previewAsset.dataUrl}
+                download={`${previewAsset.nome.replace(/[^a-zA-Z0-9._-]+/g, '_')}.${previewAsset.mimeType === 'image/jpeg' ? 'jpg' : 'png'}`}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Scarica</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setPreviewAsset(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold uppercase cursor-pointer"
+              >
+                Chiudi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

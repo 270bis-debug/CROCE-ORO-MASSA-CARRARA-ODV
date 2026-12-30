@@ -606,6 +606,10 @@ export interface ServerState {
   regolaScadenzeMezzi?: any;
   modelliAttestatiCategoria?: Record<string, any>;
   modelliAttestatiUpdatedAt?: number;
+  galleriaLoghiAttestati?: any[];
+  galleriaLoghiAttestatiUpdatedAt?: number;
+  prestampatiAttestati?: any[];
+  prestampatiAttestatiUpdatedAt?: number;
   rubricaNumeriUtili?: any[];
   rubricaNumeriUtiliUpdatedAt?: number;
   indirizziCollezionati?: any[];
@@ -6080,6 +6084,34 @@ async function startServer() {
             break;
           }
 
+          case 'UPDATE_GALLERIA_ATTESTATI': {
+            if (Array.isArray(data?.galleriaLoghiAttestati)) {
+              state.galleriaLoghiAttestati = data.galleriaLoghiAttestati;
+              state.galleriaLoghiAttestatiUpdatedAt = Number(data.updatedAt) || Date.now();
+              persistState();
+              broadcast({
+                type: 'GALLERIA_ATTESTATI_UPDATED',
+                galleriaLoghiAttestati: state.galleriaLoghiAttestati,
+                updatedAt: state.galleriaLoghiAttestatiUpdatedAt
+              });
+            }
+            break;
+          }
+
+          case 'UPDATE_PRESTAMPATI_ATTESTATI': {
+            if (Array.isArray(data?.prestampatiAttestati)) {
+              state.prestampatiAttestati = data.prestampatiAttestati;
+              state.prestampatiAttestatiUpdatedAt = Number(data.updatedAt) || Date.now();
+              persistState();
+              broadcast({
+                type: 'PRESTAMPATI_ATTESTATI_UPDATED',
+                prestampatiAttestati: state.prestampatiAttestati,
+                updatedAt: state.prestampatiAttestatiUpdatedAt
+              });
+            }
+            break;
+          }
+
           case 'UPDATE_COSTI_SERVIZIO': {
             if (Array.isArray(data?.costiServizio)) {
               state.costiServizio = data.costiServizio;
@@ -10125,6 +10157,75 @@ async function startServer() {
     }
   });
 
+  // Archivio PDF Prestampati puliti (senza personalizzazioni) deduped per nome file
+  const PRESTAMPATI_ARCHIVIO_DIR = path.join(path.dirname(DB_PATH), 'prestampati_attestati');
+
+  app.post('/api/prestampati-archivio/:slug', (req, res) => {
+    try {
+      const slug = sanitizePdfSlug(req.params.slug);
+      const { pdfBase64 } = req.body || {};
+      if (!pdfBase64 || typeof pdfBase64 !== 'string') {
+        return res.status(400).json({ success: false, error: 'Contenuto PDF mancante' });
+      }
+      const clean = pdfBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s/g, '');
+      const buf = Buffer.from(clean, 'base64');
+      if (buf.length < 100 || buf.subarray(0, 4).toString('ascii') !== '%PDF') {
+        return res.status(400).json({ success: false, error: 'Il file non è un PDF valido' });
+      }
+      if (buf.length > 15 * 1024 * 1024) {
+        return res.status(413).json({ success: false, error: 'Il file PDF supera il limite di 15 MB' });
+      }
+      if (!fs.existsSync(PRESTAMPATI_ARCHIVIO_DIR)) {
+        fs.mkdirSync(PRESTAMPATI_ARCHIVIO_DIR, { recursive: true });
+      }
+      const targetPath = path.join(PRESTAMPATI_ARCHIVIO_DIR, `${slug}.pdf`);
+      fs.writeFileSync(targetPath, buf);
+      return res.json({ success: true, slug, fileSize: buf.length });
+    } catch (err: any) {
+      console.error('[Prestampati Archivio] Errore salvataggio PDF:', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Errore salvataggio file PDF' });
+    }
+  });
+
+  app.get('/api/prestampati-archivio/:slug', (req, res) => {
+    try {
+      const slug = sanitizePdfSlug(req.params.slug);
+      const targetPath = path.join(PRESTAMPATI_ARCHIVIO_DIR, `${slug}.pdf`);
+      if (!fs.existsSync(targetPath)) {
+        return res.status(404).json({ success: false, error: 'File prestampato non trovato sul server' });
+      }
+      const buf = fs.readFileSync(targetPath);
+      if (req.query.raw === '1') {
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${slug}.pdf"`);
+        res.setHeader('Content-Length', buf.length);
+        return res.send(buf);
+      }
+      return res.json({
+        success: true,
+        slug,
+        fileSize: buf.length,
+        pdfBase64: buf.toString('base64')
+      });
+    } catch (err: any) {
+      console.error('[Prestampati Archivio] Errore lettura PDF:', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Errore lettura file PDF' });
+    }
+  });
+
+  app.delete('/api/prestampati-archivio/:slug', (req, res) => {
+    try {
+      const slug = sanitizePdfSlug(req.params.slug);
+      const targetPath = path.join(PRESTAMPATI_ARCHIVIO_DIR, `${slug}.pdf`);
+      if (fs.existsSync(targetPath)) {
+        fs.unlinkSync(targetPath);
+      }
+      return res.json({ success: true, slug });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore eliminazione PDF' });
+    }
+  });
+
   // Prepara l'attestato PDF sul server in modo asincrono, evitando blocchi e crash sul device client
   app.post('/api/prepara-attestato-pdf', async (req, res) => {
     try {
@@ -10152,6 +10253,11 @@ async function startServer() {
       const pdfResult = await scaricaAttestatoPDF(corso, partecipante, {
         ...(opzioni || {}),
         sedi: Array.isArray(state.sedi) ? state.sedi : [],
+        galleriaLoghiAttestati: Array.isArray(opzioni?.galleriaLoghiAttestati)
+          ? opzioni.galleriaLoghiAttestati
+          : Array.isArray(state.galleriaLoghiAttestati)
+            ? state.galleriaLoghiAttestati
+            : [],
         modelloPrestampato: modelloServer,
         pdfPrestampatoBytes,
         downloadImmediato: false

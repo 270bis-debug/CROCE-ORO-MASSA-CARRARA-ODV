@@ -159,15 +159,18 @@ export type PresetCampoAttestatoKey =
   | 'data_fine_corso'
   | 'ore_corso'
   | 'titolo_corso'
-  | 'manuale';
+  | 'manuale'
+  | 'immagine';
 
 export const PRESET_CAMPI_ATTESTATO: Array<{
   key: PresetCampoAttestatoKey;
   labelBreve: string;
   etichetta: string;
   sorgente: SorgenteCampoAttestato;
-  tipoInput: 'testo' | 'data';
+  tipoInput: 'testo' | 'data' | 'immagine';
   formatoData?: FormatoDataCampoAttestato;
+  larghezzaMm?: number;
+  altezzaMm?: number;
   obbligatorio: boolean;
   valoreAnteprima: string;
   posizione: Partial<PosizioneCampoPdfPrestampato>;
@@ -233,6 +236,18 @@ export const PRESET_CAMPI_ATTESTATO: Array<{
     obbligatorio: false,
     valoreAnteprima: 'Testo personalizzato',
     posizione: { xPercent: 50, yPercent: 60, fontSize: 13, align: 'center', bold: false, uppercase: false, prefisso: '' }
+  },
+  {
+    key: 'immagine',
+    labelBreve: 'Logo / Foto',
+    etichetta: 'Logo / Foto',
+    sorgente: 'manuale',
+    tipoInput: 'immagine',
+    larghezzaMm: 32,
+    altezzaMm: 22,
+    obbligatorio: false,
+    valoreAnteprima: '',
+    posizione: { xPercent: 50, yPercent: 20, fontSize: 12, align: 'center', bold: false, uppercase: false, prefisso: '', sfondoBianco: false }
   }
 ];
 
@@ -247,13 +262,19 @@ export function creaCampoPersonalizzatoDaPreset(
   return {
     id: uid,
     etichetta:
-      preset.key === 'manuale' && indiceEsistenti > 0
+      (preset.key === 'manuale' || preset.key === 'immagine') && indiceEsistenti > 0
         ? `${preset.etichetta} ${indiceEsistenti + 1}`
         : preset.etichetta,
     obbligatorio: preset.obbligatorio,
     sorgente: preset.sorgente,
     tipoInput: preset.tipoInput,
     ...(preset.formatoData ? { formatoData: preset.formatoData } : {}),
+    ...(preset.tipoInput === 'immagine'
+      ? {
+          larghezzaMm: preset.larghezzaMm ?? 32,
+          altezzaMm: preset.altezzaMm ?? 22
+        }
+      : {}),
     valorePredefinito: '',
     valoreAnteprima: preset.valoreAnteprima,
     xPercent: preset.posizione.xPercent ?? 50,
@@ -291,18 +312,36 @@ function normalizzaCampoPersonalizzato(raw: any): CampoPersonalizzatoAttestato |
   const yNum = Number(raw.yPercent);
   const fsNum = Number(raw.fontSize);
 
+  const tipoInputNorm: 'testo' | 'data' | 'immagine' =
+    raw.tipoInput === 'immagine'
+      ? 'immagine'
+      : raw.tipoInput === 'data' || sorgente === 'data_inizio_corso' || sorgente === 'data_fine_corso'
+        ? 'data'
+        : 'testo';
+  const largNum = Number(raw.larghezzaMm);
+  const altNum = Number(raw.altezzaMm);
+
   return {
     id,
     etichetta: typeof raw.etichetta === 'string' && raw.etichetta.trim() ? raw.etichetta.trim() : 'Campo',
     obbligatorio: Boolean(raw.obbligatorio),
     sorgente,
-    tipoInput: raw.tipoInput === 'data' || sorgente === 'data_inizio_corso' || sorgente === 'data_fine_corso' ? 'data' : 'testo',
-    ...(raw.tipoInput === 'data' || sorgente === 'data_inizio_corso' || sorgente === 'data_fine_corso'
+    tipoInput: tipoInputNorm,
+    ...(tipoInputNorm === 'data'
       ? {
           formatoData:
             raw.formatoData === 'gg' || raw.formatoData === 'gg_mm' || raw.formatoData === 'gg_mm_aaaa'
               ? raw.formatoData
               : 'gg_mm_aaaa'
+        }
+      : {}),
+    ...(tipoInputNorm === 'immagine'
+      ? {
+          ...(typeof raw.galleriaAssetId === 'string' && raw.galleriaAssetId.trim()
+            ? { galleriaAssetId: raw.galleriaAssetId.trim() }
+            : {}),
+          larghezzaMm: Number.isFinite(largNum) ? Math.max(8, Math.min(180, largNum)) : 32,
+          altezzaMm: Number.isFinite(altNum) ? Math.max(8, Math.min(180, altNum)) : 22
         }
       : {}),
     valorePredefinito: typeof raw.valorePredefinito === 'string' ? raw.valorePredefinito : '',
