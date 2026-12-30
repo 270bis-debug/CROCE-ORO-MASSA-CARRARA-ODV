@@ -3,6 +3,7 @@ import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import {
   CampoPersonalizzatoAttestato,
   CorsoFormazione,
+  FormatoDataCampoAttestato,
   ModelloAttestatoCategoria,
   PartecipanteCorso,
   PosizioneCampoPdfPrestampato,
@@ -94,6 +95,26 @@ export function formattaDataSlash(dStr?: string): string {
     return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
   }
   return dStr;
+}
+
+/**
+ * Formatta una data ISO (YYYY-MM-DD) o italiana (DD/MM/YYYY) secondo la precisione richiesta
+ * dall'attestato: solo giorno (gg), giorno + mese (gg/mm), oppure giorno + mese + anno (gg/mm/aaaa).
+ */
+export function formattaDataCampoAttestato(
+  dStr?: string,
+  formato?: FormatoDataCampoAttestato
+): string {
+  const full = formattaDataSlash(dStr);
+  if (!full) return '';
+  const parts = full.split('/');
+  if (parts.length !== 3) return full;
+  const gg = parts[0].padStart(2, '0');
+  const mm = parts[1].padStart(2, '0');
+  const aaaa = parts[2];
+  if (formato === 'gg') return gg;
+  if (formato === 'gg_mm') return `${gg}/${mm}`;
+  return `${gg}/${mm}/${aaaa}`;
 }
 
 /**
@@ -402,7 +423,7 @@ export function risolviValoreCampoPersonalizzato(
     const pulito = val.trim();
     if (!pulito) return '';
     if (opzioni?.perStampa && isData) {
-      return formattaDataSlash(pulito);
+      return formattaDataCampoAttestato(pulito, campo.formatoData);
     }
     return pulito;
   };
@@ -612,7 +633,9 @@ export async function compilaPdfPrestampatoCategoria(
       const isDataInizio = campo.sorgente === 'data_inizio_corso';
       const isDataFine = campo.sorgente === 'data_fine_corso';
       const isData = campo.tipoInput === 'data' || isDataInizio || isDataFine;
-      const valFinale = isData ? formattaDataSlash(String(raw).trim()) : String(raw).trim();
+      const valFinale = isData
+        ? formattaDataCampoAttestato(String(raw).trim(), campo.formatoData)
+        : String(raw).trim();
       const etichettaNorm = (campo.etichetta || '').trim();
       const needsDal =
         isDataInizio || (isData && /^data\s*inizio\b/i.test(etichettaNorm));

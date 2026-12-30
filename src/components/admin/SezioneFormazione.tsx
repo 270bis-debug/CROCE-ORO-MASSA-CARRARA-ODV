@@ -3353,7 +3353,20 @@ export const SezioneFormazione: React.FC<SezioneFormazioneProps> = ({
                         return (
                           <div key={campo.id}>
                             <label className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase text-slate-700 mb-0.5">
-                              <span className="truncate">{campo.etichetta}</span>
+                              <span className="truncate">
+                                {campo.etichetta}
+                                {isData && (
+                                  <span className="ml-1 font-normal text-indigo-600 normal-case">
+                                    (
+                                    {campo.formatoData === 'gg'
+                                      ? 'solo giorno'
+                                      : campo.formatoData === 'gg_mm'
+                                        ? 'gg/mm'
+                                        : 'gg/mm/aaaa'}
+                                    )
+                                  </span>
+                                )}
+                              </span>
                               <span
                                 className={`shrink-0 px-1.5 py-0.2 rounded text-[9px] font-black ${
                                   campo.obbligatorio

@@ -53,7 +53,7 @@ import {
 import {
   compilaPdfPrestampatoCategoria,
   eseguiDownloadSicuroPDF,
-  formattaDataSlash
+  formattaDataCampoAttestato
 } from '../../utils/pdfAttestatoCorso';
 import { formatISODateItaly } from '../../utils/italianTime';
 import { realtime } from '../../services/realtime';
@@ -273,7 +273,9 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
             campo.tipoInput === 'data' ||
             campo.sorgente === 'data_inizio_corso' ||
             campo.sorgente === 'data_fine_corso';
-          valoriCampiPersonalizzati[campo.id] = isData ? formattaDataSlash(rawVal) : rawVal;
+          valoriCampiPersonalizzati[campo.id] = isData
+            ? formattaDataCampoAttestato(rawVal, campo.formatoData)
+            : rawVal;
         });
 
         const logoAnteprima = draft.campoLogoSezione?.abilitato
@@ -1122,7 +1124,7 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                       className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs"
                     >
                       <option value="testo">Testo</option>
-                      <option value="data">Data (GG/MM/AAAA)</option>
+                      <option value="data">Data</option>
                     </select>
                   </div>
 
@@ -1159,6 +1161,44 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                     </span>
                   </label>
                 </div>
+
+                {(campoCustomAttivo.tipoInput === 'data' ||
+                  campoCustomAttivo.sorgente === 'data_inizio_corso' ||
+                  campoCustomAttivo.sorgente === 'data_fine_corso') && (
+                  <div className="pt-1">
+                    <label className="block text-slate-300 font-bold mb-1.5">
+                      Formato Data da Stampare
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'gg', label: 'Solo giorno', esempio: 'es. 10' },
+                          { id: 'gg_mm', label: 'Giorno + mese', esempio: 'es. 10/11' },
+                          { id: 'gg_mm_aaaa', label: 'Giorno + mese + anno', esempio: 'es. 10/11/2026' }
+                        ] as const
+                      ).map((opt) => {
+                        const attivo = (campoCustomAttivo.formatoData || 'gg_mm_aaaa') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              aggiornaMetaCampoCustom(campoCustomAttivo.id, { formatoData: opt.id })
+                            }
+                            className={`px-2.5 py-2 rounded-xl border text-left cursor-pointer transition-all ${
+                              attivo
+                                ? 'bg-amber-500/20 border-amber-400 text-amber-200 ring-1 ring-amber-400/50'
+                                : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            <div className="text-[11px] font-black leading-tight">{opt.label}</div>
+                            <div className="text-[10px] opacity-80">{opt.esempio}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

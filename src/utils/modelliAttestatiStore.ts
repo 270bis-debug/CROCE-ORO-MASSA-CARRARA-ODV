@@ -1,6 +1,7 @@
 import {
   CampoPersonalizzatoAttestato,
   CorsoFormazione,
+  FormatoDataCampoAttestato,
   ModelloAttestatoCategoria,
   PosizioneCampoPdfPrestampato,
   PosizioneLogoPdfPrestampato,
@@ -166,6 +167,7 @@ export const PRESET_CAMPI_ATTESTATO: Array<{
   etichetta: string;
   sorgente: SorgenteCampoAttestato;
   tipoInput: 'testo' | 'data';
+  formatoData?: FormatoDataCampoAttestato;
   obbligatorio: boolean;
   valoreAnteprima: string;
   posizione: Partial<PosizioneCampoPdfPrestampato>;
@@ -186,6 +188,7 @@ export const PRESET_CAMPI_ATTESTATO: Array<{
     etichetta: 'Data Inizio Corso',
     sorgente: 'data_inizio_corso',
     tipoInput: 'data',
+    formatoData: 'gg_mm_aaaa',
     obbligatorio: true,
     valoreAnteprima: '2026-11-10',
     posizione: { xPercent: 58, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: 'dal ' }
@@ -196,6 +199,7 @@ export const PRESET_CAMPI_ATTESTATO: Array<{
     etichetta: 'Data Fine Corso',
     sorgente: 'data_fine_corso',
     tipoInput: 'data',
+    formatoData: 'gg_mm_aaaa',
     obbligatorio: true,
     valoreAnteprima: '2026-11-20',
     posizione: { xPercent: 72, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: 'al ' }
@@ -249,6 +253,7 @@ export function creaCampoPersonalizzatoDaPreset(
     obbligatorio: preset.obbligatorio,
     sorgente: preset.sorgente,
     tipoInput: preset.tipoInput,
+    ...(preset.formatoData ? { formatoData: preset.formatoData } : {}),
     valorePredefinito: '',
     valoreAnteprima: preset.valoreAnteprima,
     xPercent: preset.posizione.xPercent ?? 50,
@@ -292,6 +297,14 @@ function normalizzaCampoPersonalizzato(raw: any): CampoPersonalizzatoAttestato |
     obbligatorio: Boolean(raw.obbligatorio),
     sorgente,
     tipoInput: raw.tipoInput === 'data' || sorgente === 'data_inizio_corso' || sorgente === 'data_fine_corso' ? 'data' : 'testo',
+    ...(raw.tipoInput === 'data' || sorgente === 'data_inizio_corso' || sorgente === 'data_fine_corso'
+      ? {
+          formatoData:
+            raw.formatoData === 'gg' || raw.formatoData === 'gg_mm' || raw.formatoData === 'gg_mm_aaaa'
+              ? raw.formatoData
+              : 'gg_mm_aaaa'
+        }
+      : {}),
     valorePredefinito: typeof raw.valorePredefinito === 'string' ? raw.valorePredefinito : '',
     valoreAnteprima: typeof raw.valoreAnteprima === 'string' ? raw.valoreAnteprima : '',
     xPercent: Number.isFinite(xNum) ? Math.max(0, Math.min(100, xNum)) : 50,

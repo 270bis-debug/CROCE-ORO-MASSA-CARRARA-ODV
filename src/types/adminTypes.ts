@@ -597,12 +597,15 @@ export interface PosizioneCampoPdfPrestampato {
   sfondoBianco?: boolean; // opzionale: rettangolo bianco dietro al testo se il prestampato ha un segnaposto
 }
 
+export type FormatoDataCampoAttestato = 'gg_mm_aaaa' | 'gg_mm' | 'gg';
+
 export interface CampoPersonalizzatoAttestato extends PosizioneCampoPdfPrestampato {
   id: string;
   etichetta: string; // es. 'Data Inizio Corso', 'Data Fine Corso', 'Sede Operativa'
   obbligatorio: boolean;
   sorgente: SorgenteCampoAttestato;
   tipoInput?: 'testo' | 'data';
+  formatoData?: FormatoDataCampoAttestato; // solo giorno, giorno+mese, giorno+mese+anno
   valorePredefinito?: string; // valore di fallback se il dato non è presente sul corso/partecipante
   valoreAnteprima?: string; // valore di prova visualizzato nell'editor
 }
