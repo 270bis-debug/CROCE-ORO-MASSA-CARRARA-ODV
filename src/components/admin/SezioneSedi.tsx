@@ -704,28 +704,47 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         el.onerror = () => reject(new Error('Immagine non valida o danneggiata.'));
         el.src = dataUrl;
       });
-      const maxDim = 420;
-      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-      const targetW = Math.max(1, Math.round(img.width * scale));
-      const targetH = Math.max(1, Math.round(img.height * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas non disponibile.');
-      ctx.clearRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const compressToDataUrl = (maxDim: number, forceJpegQuality?: number): string => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const targetW = Math.max(1, Math.round((img.width || 1) * scale));
+        const targetH = Math.max(1, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas non disponibile.');
+        if (typeof forceJpegQuality === 'number') {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          return canvas.toDataURL('image/jpeg', forceJpegQuality);
+        }
+        ctx.clearRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        return canvas.toDataURL('image/png');
+      };
+
+      const TARGET_MAX_CHARS = 42_000;
       const isJpeg = /image\/jpe?g/i.test(file.type);
-      const compressed = isJpeg
-        ? canvas.toDataURL('image/jpeg', 0.85)
-        : canvas.toDataURL('image/png');
-      if (compressed.length > 260_000) {
-        // Seconda compressione JPEG leggera se il PNG è ancora pesante
-        const fallbackJpg = canvas.toDataURL('image/jpeg', 0.78);
-        setFormLogoBase64(fallbackJpg);
-      } else {
-        setFormLogoBase64(compressed);
+      let compressed = isJpeg ? compressToDataUrl(260, 0.82) : compressToDataUrl(260);
+      if (compressed.length > TARGET_MAX_CHARS) {
+        const attempts: Array<[number, number]> = [
+          [260, 0.82],
+          [260, 0.72],
+          [220, 0.75],
+          [200, 0.68],
+          [160, 0.65],
+        ];
+        for (const [dim, q] of attempts) {
+          compressed = compressToDataUrl(dim, q);
+          if (compressed.length <= TARGET_MAX_CHARS) break;
+        }
       }
+      if (compressed.length > 52_000) {
+        setFormLogoErrore('Immagine troppo pesante anche dopo compressione: prova con un logo più semplice o ritagliato.');
+        return;
+      }
+      setFormLogoBase64(compressed);
       setFormLogoNome(file.name);
     } catch (err: any) {
       setFormLogoErrore(err?.message || 'Errore durante il caricamento del logo.');
@@ -785,8 +804,17 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
             coordinate: { lat: Number(formLat), lng: Number(formLng) },
             raggioMetri: raggioSafe,
             note: formNote.trim(),
-            logoSezioneBase64: formLogoBase64 || undefined,
-            logoSezioneNome: formLogoBase64 ? formLogoNome || 'logo-sezione.png' : undefined,
+            ...((formLogoBase64 || '') !== (s.logoSezioneBase64 || '')
+              ? {
+                  logoSezioneBase64: formLogoBase64 ? formLogoBase64 : '',
+                  logoSezioneNome: formLogoBase64 ? formLogoNome || 'logo-sezione.png' : '',
+                  logoSezioneUpdatedAt: Date.now(),
+                }
+              : {
+                  logoSezioneBase64: s.logoSezioneBase64,
+                  logoSezioneNome: s.logoSezioneNome,
+                  logoSezioneUpdatedAt: s.logoSezioneUpdatedAt,
+                }),
             intestatarioConti: formIntestatarioConti.trim() || 'CROCE ORO MASSA CARRARA ODV',
             bancaPoste: formBancaPoste.trim() || 'POSTE ITALIANE',
             ibanPoste: formIbanPoste.trim().toUpperCase() || 'IT40P0760113600001007035676',
@@ -842,6 +870,7 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
         note: formNote.trim(),
         logoSezioneBase64: formLogoBase64 || undefined,
         logoSezioneNome: formLogoBase64 ? formLogoNome || 'logo-sezione.png' : undefined,
+        logoSezioneUpdatedAt: formLogoBase64 ? Date.now() : undefined,
         intestatarioConti: formIntestatarioConti.trim() || 'CROCE ORO MASSA CARRARA ODV',
         bancaPoste: formBancaPoste.trim() || 'POSTE ITALIANE',
         ibanPoste: formIbanPoste.trim().toUpperCase() || 'IT40P0760113600001007035676',
@@ -3443,7 +3472,10 @@ export const SezioneSedi: React.FC<SezioneSediProps> = ({
                       {formLogoBase64 ? (
                         <>
                           <div className="text-xs font-bold text-emerald-300 truncate max-w-[240px]">
-                            {formLogoNome || 'Logo caricato'}
+                            {formLogoNome || 'Logo caricato'}{' '}
+                            <span className="font-normal text-slate-400">
+                              ({Math.max(1, Math.round((formLogoBase64.length * 0.75) / 1024))} KB)
+                            </span>
                           </div>
                           <div className="text-[11px] text-slate-400">
                             Verrà mostrato automaticamente sugli attestati dei corsi con maggioranza di lezioni in questa sezione.

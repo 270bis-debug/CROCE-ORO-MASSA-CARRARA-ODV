@@ -775,6 +775,7 @@ export interface SedeAssociativaCompleta {
   // Logo grafico della singola sezione (usato automaticamente negli attestati PDF)
   logoSezioneBase64?: string;
   logoSezioneNome?: string;
+  logoSezioneUpdatedAt?: number;
 }
 
 // ---------------------------------------------------------------------------

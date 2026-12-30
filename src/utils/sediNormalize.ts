@@ -419,12 +419,98 @@ export function mergeSediPubblicheConEsistenti(
       wifiPassword: pub.wifiPassword ?? prev.wifiPassword,
       wifiSicurezza: pub.wifiSicurezza ?? prev.wifiSicurezza,
       wifiCountry: pub.wifiCountry ?? prev.wifiCountry,
-      logoSezioneBase64: pub.logoSezioneBase64 ?? prev.logoSezioneBase64,
-      logoSezioneNome: pub.logoSezioneNome ?? prev.logoSezioneNome,
+      logoSezioneBase64: pub.logoSezioneBase64 === undefined ? prev.logoSezioneBase64 : pub.logoSezioneBase64,
+      logoSezioneNome: pub.logoSezioneNome === undefined ? prev.logoSezioneNome : pub.logoSezioneNome,
+      logoSezioneUpdatedAt: pub.logoSezioneUpdatedAt ?? prev.logoSezioneUpdatedAt,
     } as SedeAssociativaCompleta;
   });
 
   return normalizzaListaSediAssociative(merged);
+}
+
+/**
+ * Evita che uno snapshot cloud/locale privo del campo `logoSezioneBase64` (es. alleggerito per limiti dimensione)
+ * cancelli automaticamente i loghi delle sezioni già caricati. Se invece il logo è stato rimosso esplicitamente
+ * dall'utente (`logoSezioneBase64: ''`), la rimozione viene rispettata tramite `logoSezioneUpdatedAt`.
+ */
+export function preservaLoghiSezioniLocali(
+  incomingSedi: SedeAssociativaCompleta[],
+  existingSedi: SedeAssociativaCompleta[]
+): SedeAssociativaCompleta[] {
+  if (!Array.isArray(incomingSedi) || incomingSedi.length === 0) return incomingSedi || [];
+  if (!Array.isArray(existingSedi) || existingSedi.length === 0) return incomingSedi;
+
+  const findExisting = (inc: SedeAssociativaCompleta): SedeAssociativaCompleta | undefined => {
+    if (!inc) return undefined;
+    const byId = existingSedi.find((e) => e && e.id && inc.id && e.id === inc.id);
+    if (byId) return byId;
+    const incKey = detectCanonicalSedeKey({
+      id: inc.id,
+      codice: inc.codice,
+      nome: inc.nome,
+      indirizzo: inc.indirizzoCompleto,
+      coordinate: inc.coordinate,
+    });
+    if (incKey) {
+      return existingSedi.find(
+        (e) =>
+          e &&
+          detectCanonicalSedeKey({
+            id: e.id,
+            codice: e.codice,
+            nome: e.nome,
+            indirizzo: e.indirizzoCompleto,
+            coordinate: e.coordinate,
+          }) === incKey
+      );
+    }
+    return undefined;
+  };
+
+  return incomingSedi.map((inc) => {
+    const prev = findExisting(inc);
+    if (!prev) return inc;
+    const prevLogo = typeof prev.logoSezioneBase64 === 'string' && prev.logoSezioneBase64.trim()
+      ? prev.logoSezioneBase64
+      : '';
+    const incTs = Number(inc.logoSezioneUpdatedAt || 0) || 0;
+    const prevTs = Number(prev.logoSezioneUpdatedAt || 0) || 0;
+
+    // Rimozione esplicita (stringa vuota) più recente o pari: rispetta la cancellazione
+    if (inc.logoSezioneBase64 === '') {
+      if (incTs >= prevTs) {
+        return inc;
+      }
+      return {
+        ...inc,
+        logoSezioneBase64: prevLogo || undefined,
+        logoSezioneNome: prevLogo ? prev.logoSezioneNome : undefined,
+        logoSezioneUpdatedAt: prevTs || undefined,
+      };
+    }
+
+    // Campo assente (undefined): preserva il logo locale esistente se presente
+    if (inc.logoSezioneBase64 === undefined && prevLogo) {
+      return {
+        ...inc,
+        logoSezioneBase64: prevLogo,
+        logoSezioneNome: prev.logoSezioneNome,
+        logoSezioneUpdatedAt: prevTs || undefined,
+      };
+    }
+
+    // Entrambi presenti ma il locale è stato aggiornato più di recente
+    if (prevLogo && prevTs > incTs) {
+      return {
+        ...inc,
+        logoSezioneBase64: prevLogo,
+        logoSezioneNome: prev.logoSezioneNome,
+        logoSezioneUpdatedAt: prevTs,
+      };
+    }
+
+    return inc;
+  });
 }
 
 export function normalizzaListaSediAssociative(

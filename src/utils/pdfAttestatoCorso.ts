@@ -609,12 +609,23 @@ export async function compilaPdfPrestampatoCategoria(
     campiCustom.forEach((campo) => {
       const raw = dati.valoriCampiPersonalizzati?.[campo.id] ?? '';
       if (!String(raw).trim()) return;
-      const isData =
-        campo.tipoInput === 'data' ||
-        campo.sorgente === 'data_inizio_corso' ||
-        campo.sorgente === 'data_fine_corso';
+      const isDataInizio = campo.sorgente === 'data_inizio_corso';
+      const isDataFine = campo.sorgente === 'data_fine_corso';
+      const isData = campo.tipoInput === 'data' || isDataInizio || isDataFine;
       const valFinale = isData ? formattaDataSlash(String(raw).trim()) : String(raw).trim();
-      disegnaCampo(valFinale, campo);
+      const etichettaNorm = (campo.etichetta || '').trim();
+      const needsDal =
+        isDataInizio || (isData && /^data\s*inizio\b/i.test(etichettaNorm));
+      const needsAl =
+        isDataFine || (isData && /^data\s*fine\b/i.test(etichettaNorm));
+      let cfgEffettivo: PosizioneCampoPdfPrestampato = campo;
+      const prefCurr = campo.prefisso || '';
+      if (needsDal && !prefCurr.trim() && !/^dal\b/i.test(valFinale)) {
+        cfgEffettivo = { ...campo, prefisso: 'dal ' };
+      } else if (needsAl && !prefCurr.trim() && !/^al\b/i.test(valFinale)) {
+        cfgEffettivo = { ...campo, prefisso: 'al ' };
+      }
+      disegnaCampo(valFinale, cfgEffettivo);
     });
   }
 

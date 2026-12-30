@@ -809,7 +809,11 @@ function getUtf8JsonByteLength(obj: any): number {
   }
 }
 
-function stripHeavyMediaRecursive(value: any, maxDataUrlLen: number): any {
+function stripHeavyMediaRecursive(
+  value: any,
+  maxDataUrlLen: number,
+  options?: { preserveKeyPattern?: RegExp; maxPreservedLen?: number }
+): any {
   if (value === undefined || value === null) return value;
   if (typeof value === 'string') {
     if (value.length > maxDataUrlLen) {
@@ -825,17 +829,27 @@ function stripHeavyMediaRecursive(value: any, maxDataUrlLen: number): any {
   if (typeof value !== 'object') return value;
   if (Array.isArray(value)) {
     return value
-      .map((item) => stripHeavyMediaRecursive(item, maxDataUrlLen))
+      .map((item) => stripHeavyMediaRecursive(item, maxDataUrlLen, options))
       .filter((item) => item !== undefined);
   }
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(value)) {
     if (v === undefined) continue;
+    const isPreserved = Boolean(
+      options?.preserveKeyPattern &&
+      options.preserveKeyPattern.test(k) &&
+      typeof v === 'string' &&
+      v.length <= (options.maxPreservedLen ?? 55000)
+    );
+    if (isPreserved) {
+      out[k] = v;
+      continue;
+    }
     const isMediaKey = /(base64|fotofronte|fotoretro|filebase64|firmabase64|allegatobase64|pdffirmato|pdfbase64)/i.test(k);
     if (isMediaKey && typeof v === 'string' && v.length > maxDataUrlLen) {
       continue;
     }
-    const cleaned = stripHeavyMediaRecursive(v, maxDataUrlLen);
+    const cleaned = stripHeavyMediaRecursive(v, maxDataUrlLen, options);
     if (cleaned !== undefined) {
       out[k] = cleaned;
     }
@@ -944,15 +958,49 @@ function fitPayloadWithinFirestoreLimit(shardId: string, payload: Record<string,
     copy.serviziArchivio = list;
   } else if (shardId === 'checklists' && Array.isArray(copy.checklistsCompilate)) {
     copy.checklistsCompilate = copy.checklistsCompilate.slice(0, 60);
+  } else if (shardId === 'config' && copy.modelliAttestatiCategoria && typeof copy.modelliAttestatiCategoria === 'object') {
+    // Rimuove prima i PDF prestampati inline più pesanti (già archiviati in IndexedDB e sul server file)
+    // per lasciare spazio ai loghi compatti delle sezioni e al resto della configurazione.
+    const entries = Object.entries(copy.modelliAttestatiCategoria as Record<string, any>)
+      .map(([tip, mod]) => ({
+        tip,
+        len: typeof mod?.pdfBase64Inline === 'string' ? mod.pdfBase64Inline.length : 0,
+      }))
+      .filter((item) => item.len > 0)
+      .sort((a, b) => b.len - a.len);
+
+    if (entries.length > 0) {
+      const nextModelli: Record<string, any> = { ...copy.modelliAttestatiCategoria };
+      for (const item of entries) {
+        if (getUtf8JsonByteLength(copy) <= MAX_BYTES) break;
+        const curr = nextModelli[item.tip];
+        if (curr && typeof curr === 'object') {
+          const lean = { ...curr };
+          delete lean.pdfBase64Inline;
+          nextModelli[item.tip] = sanitizeForFirestore(lean);
+          copy.modelliAttestatiCategoria = nextModelli;
+        }
+      }
+    }
   }
 
   // 4. Passaggio universale su qualsiasi shard/campo annidato: rimuove eventuali altri allegati base64/dataURL > 4KB
+  // preservando i loghi delle sezioni già ottimizzati (<= 55KB) sullo shard config
   if (getUtf8JsonByteLength(copy) > MAX_BYTES) {
-    copy = sanitizeForFirestore(stripHeavyMediaRecursive(copy, 4000));
+    copy = sanitizeForFirestore(
+      stripHeavyMediaRecursive(
+        copy,
+        4000,
+        shardId === 'config'
+          ? { preserveKeyPattern: /^logoSezioneBase64$/i, maxPreservedLen: 55000 }
+          : undefined
+      )
+    );
   }
 
   // 5. Salvaguardia estrema: rimuove qualunque base64/dataURL > 512B (anche se sommati tra decine di schede)
   if (getUtf8JsonByteLength(copy) > MAX_BYTES) {
+    console.warn(`[Firebase] Shard "${shardId}" supera ancora ${MAX_BYTES} byte: alleggerimento estremo allegati media.`);
     copy = sanitizeForFirestore(stripHeavyMediaRecursive(copy, 512));
   }
 

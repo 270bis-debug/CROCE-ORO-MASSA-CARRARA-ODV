@@ -126,6 +126,7 @@ import { mergeNotificheBachecaRecenti, NotificaBachecaRecord } from '../utils/ba
 import {
   normalizzaListaSediAssociative,
   mergeSediPubblicheConEsistenti,
+  preservaLoghiSezioniLocali,
   normalizzaListaLuoghiTimbratura,
   normalizzaTurniSedi,
   normalizzaComunicazioniBacheca,
@@ -6467,7 +6468,10 @@ class RealtimeService {
     }
     if (shardId === 'config') {
       if (Array.isArray(payload.sedi)) {
-        const sediNorm = normalizzaListaSediAssociative(payload.sedi);
+        const existingSedi = this.getExistingSediForPublicMerge();
+        const sediNorm = normalizzaListaSediAssociative(
+          preservaLoghiSezioniLocali(normalizzaListaSediAssociative(payload.sedi), existingSedi)
+        );
         this.cloudState.sedi = sediNorm;
         this.emit('SEDI_UPDATED', { sedi: sediNorm });
         try {

@@ -1080,9 +1080,22 @@ export const PannelloModelliAttestatiPdf: React.FC<PannelloModelliAttestatiPdfPr
                       onChange={(e) => {
                         const sorg = e.target.value as SorgenteCampoAttestato;
                         const isData = sorg === 'data_inizio_corso' || sorg === 'data_fine_corso';
+                        const currPref = campoCustomAttivo.prefisso || '';
+                        const shouldAutoPref =
+                          !currPref.trim() ||
+                          /^(dal|al)$/i.test(currPref.trim());
+                        const nextPref =
+                          sorg === 'data_inizio_corso'
+                            ? 'dal '
+                            : sorg === 'data_fine_corso'
+                              ? 'al '
+                              : shouldAutoPref && /^(dal|al)$/i.test(currPref.trim())
+                                ? ''
+                                : currPref;
                         aggiornaMetaCampoCustom(campoCustomAttivo.id, {
                           sorgente: sorg,
-                          tipoInput: isData ? 'data' : 'testo'
+                          tipoInput: isData ? 'data' : 'testo',
+                          ...(shouldAutoPref ? { prefisso: nextPref } : {})
                         });
                       }}
                       className="w-full p-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold text-xs focus:outline-none focus:border-amber-400"

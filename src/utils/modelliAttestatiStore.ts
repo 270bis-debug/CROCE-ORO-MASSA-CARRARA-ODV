@@ -188,7 +188,7 @@ export const PRESET_CAMPI_ATTESTATO: Array<{
     tipoInput: 'data',
     obbligatorio: true,
     valoreAnteprima: '2026-11-10',
-    posizione: { xPercent: 58, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: '' }
+    posizione: { xPercent: 58, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: 'dal ' }
   },
   {
     key: 'data_fine_corso',
@@ -198,7 +198,7 @@ export const PRESET_CAMPI_ATTESTATO: Array<{
     tipoInput: 'data',
     obbligatorio: true,
     valoreAnteprima: '2026-11-20',
-    posizione: { xPercent: 72, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: '' }
+    posizione: { xPercent: 72, yPercent: 68, fontSize: 13, align: 'center', bold: true, uppercase: false, prefisso: 'al ' }
   },
   {
     key: 'ore_corso',
@@ -301,7 +301,16 @@ function normalizzaCampoPersonalizzato(raw: any): CampoPersonalizzatoAttestato |
     bold: Boolean(raw.bold),
     uppercase: Boolean(raw.uppercase),
     colorHex: typeof raw.colorHex === 'string' && raw.colorHex.trim() ? raw.colorHex.trim() : '#000000',
-    prefisso: typeof raw.prefisso === 'string' ? raw.prefisso : '',
+    prefisso:
+      typeof raw.prefisso === 'string' && raw.prefisso.trim()
+        ? raw.prefisso
+        : sorgente === 'data_inizio_corso'
+          ? 'dal '
+          : sorgente === 'data_fine_corso'
+            ? 'al '
+            : typeof raw.prefisso === 'string'
+              ? raw.prefisso
+              : '',
     sfondoBianco: Boolean(raw.sfondoBianco)
   };
 }
