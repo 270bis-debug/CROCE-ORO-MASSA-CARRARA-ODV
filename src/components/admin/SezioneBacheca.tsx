@@ -80,6 +80,12 @@ import {
   buildBachecaSezioneUrl,
   VistaBachecaSezioneDisplay
 } from '../VistaBachecaSezione';
+import { galleriaBachecaStore } from '../../utils/galleriaMediaStore';
+import {
+  PannelloGalleriaMedia,
+  ModalSelettoreGalleriaMedia,
+  useGalleriaMedia
+} from './PannelloGalleriaMedia';
 
 interface SezioneBachecaProps {
   comunicazioni: ComunicazioneBacheca[];
@@ -115,8 +121,11 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
   const canPubblicaBacheca = canShowSubtab('pubblica');
   const canVediElencoBacheca = canShowSubtab('elenco');
   const canVediLinkSezioni = canShowSubtab('bacheche_sezione');
-  const [sottoTabAttivo, setSottoTabAttivo] = useState<'elenco' | 'bacheche_sezione'>(() =>
-    canVediElencoBacheca ? 'elenco' : 'bacheche_sezione'
+  const canVediGalleriaBacheca = canShowSubtab('galleriaBacheca');
+  const { items: galleriaBachecaItems } = useGalleriaMedia(galleriaBachecaStore);
+  const [selettoreGalleriaAperto, setSelettoreGalleriaAperto] = useState(false);
+  const [sottoTabAttivo, setSottoTabAttivo] = useState<'elenco' | 'bacheche_sezione' | 'galleriaBacheca'>(() =>
+    canVediElencoBacheca ? 'elenco' : canVediLinkSezioni ? 'bacheche_sezione' : 'galleriaBacheca'
   );
   const [linkCopiatoSedeId, setLinkCopiatoSedeId] = useState<string | null>(null);
   const [anteprimaBachecaSedeId, setAnteprimaBachecaSedeId] = useState<string | null>(null);
@@ -296,6 +305,15 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
       const res = await elaboraImmaginePostBacheca(file);
       setFormImmaginePostDataUrl(res.dataUrl);
       setFormImmaginePostNome(res.nome);
+      // Salvataggio automatico nella Galleria Immagini Bacheca (completamente distinta da Mezzi e Formazione)
+      void galleriaBachecaStore
+        .saveDataUrlIfNew({
+          dataUrl: res.dataUrl,
+          nome: res.nome || file.name,
+          mimeType: file.type || 'image/jpeg',
+          updatedBy: operatoreCorrente
+        })
+        .catch(() => {});
     } catch (err: any) {
       setErroreMediaForm(err?.message || 'Errore nel caricamento dell\'immagine del post.');
     } finally {
@@ -791,7 +809,39 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
             <span>3. {getTitoloSottosezione('bacheca', 'bacheche_sezione', 'Link Bacheche di Sezione', nomiSubCustom)} ({sedi.length})</span>
           </button>
         )}
+        {canVediGalleriaBacheca && (
+          <button
+            type="button"
+            onClick={() => setSottoTabAttivo('galleriaBacheca')}
+            className={`px-3.5 py-2 rounded-xl border text-xs font-black uppercase transition-all cursor-pointer flex items-center gap-1.5 ${
+              sottoTabAttivo === 'galleriaBacheca'
+                ? 'bg-violet-500 border-violet-300 text-white shadow-lg shadow-violet-950/50'
+                : 'bg-violet-950/70 border-violet-500/40 text-violet-200 hover:bg-violet-900/70'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span>4. {getTitoloSottosezione('bacheca', 'galleriaBacheca', 'Galleria Immagini Bacheca', nomiSubCustom)} ({galleriaBachecaItems.length})</span>
+          </button>
+        )}
       </div>
+
+      {/* ------------------------------------------------------------- */}
+      {/* SOTTOSEZIONE 4: GALLERIA IMMAGINI BACHECA (ARCHIVIO ISOLATO)   */}
+      {/* ------------------------------------------------------------- */}
+      {sottoTabAttivo === 'galleriaBacheca' && canVediGalleriaBacheca && (
+        <PannelloGalleriaMedia
+          store={galleriaBachecaStore}
+          titolo="Galleria Immagini Bacheca"
+          descrizione="Archivio dedicato esclusivamente alle immagini dei post in Bacheca (completamente separato da Mezzi & Flotta e Formazione). Ogni immagine caricata in un post viene salvata qui automaticamente per essere riutilizzata rapidamente."
+          etichettaCarica="Carica Immagine"
+          testoVuoto="Carica qui una grafica o una foto (PNG, JPG, WEBP o BMP), oppure carica direttamente un’immagine durante la creazione di un post in Bacheca."
+          tema="violet"
+          operatoreCorrente={operatoreCorrente}
+          canUpload={canPubblicaBacheca || isAdmin || isPresidente}
+          canDelete={canPubblicaBacheca || isAdmin || isPresidente}
+          onNotifica={mostraAvviso}
+        />
+      )}
 
       {/* ------------------------------------------------------------- */}
       {/* SOTTOSEZIONE 3: LINK BACHECHE DI SEZIONE (SCHERMO DIVISO 20s) */}
@@ -1704,16 +1754,26 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
                     <p className="text-[10px] text-slate-400 leading-snug">
                       Si adatta automaticamente a PC, tablet e smartphone senza ingombrare tutto lo schermo. Visione protetta senza download.
                     </p>
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/50 text-sky-200 font-bold text-[11px] cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{formImmaginePostDataUrl ? 'Sostituisci Immagine' : 'Carica Immagine'}</span>
-                      <input
-                        type="file"
-                        accept={ACCEPT_IMMAGINE_POST_BACHECA}
-                        onChange={handleCaricaImmaginePost}
-                        className="hidden"
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/50 text-sky-200 font-bold text-[11px] cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{formImmaginePostDataUrl ? 'Sostituisci da Dispositivo' : 'Carica Immagine'}</span>
+                        <input
+                          type="file"
+                          accept={ACCEPT_IMMAGINE_POST_BACHECA}
+                          onChange={handleCaricaImmaginePost}
+                          className="hidden"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setSelettoreGalleriaAperto(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600/25 hover:bg-violet-600/40 border border-violet-400/50 text-violet-100 font-bold text-[11px] cursor-pointer transition-colors"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>Scegli dalla Galleria ({galleriaBachecaItems.length})</span>
+                      </button>
+                    </div>
                     {formImmaginePostDataUrl && (
                       <div className="p-2 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5">
                         <img
@@ -1889,6 +1949,20 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
           </div>
         </div>
       )}
+
+      {/* Selettore Immagini dalla Galleria Bacheca (solo account avanzati macro Bacheca) */}
+      <ModalSelettoreGalleriaMedia
+        open={selettoreGalleriaAperto}
+        onClose={() => setSelettoreGalleriaAperto(false)}
+        store={galleriaBachecaStore}
+        titolo="Scegli dalla Galleria Immagini Bacheca"
+        tema="violet"
+        operatoreCorrente={operatoreCorrente}
+        onSelect={(asset) => {
+          setFormImmaginePostDataUrl(asset.dataUrl);
+          setFormImmaginePostNome(asset.nome);
+        }}
+      />
 
     </div>
   );

@@ -10308,6 +10308,104 @@ async function startServer() {
     }
   });
 
+  // Gallerie completamente separate per Mezzi & Flotta e Bacheca (directory e route indipendenti)
+  const registerGalleriaRoutes = (
+    basePath: string,
+    dirPath: string,
+    defaultLabel: string,
+    maxDataUrlChars: number
+  ) => {
+    app.get(basePath, (_req, res) => {
+      try {
+        if (!fs.existsSync(dirPath)) {
+          return res.json({ success: true, items: [] });
+        }
+        const files = fs.readdirSync(dirPath).filter((f) => f.endsWith('.json'));
+        const items: any[] = [];
+        for (const f of files) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(path.join(dirPath, f), 'utf8'));
+            if (parsed && parsed.id && typeof parsed.dataUrl === 'string' && parsed.dataUrl.startsWith('data:image/')) {
+              items.push(parsed);
+            }
+          } catch {}
+        }
+        items.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+        return res.json({ success: true, items });
+      } catch (err: any) {
+        return res.status(500).json({ success: false, error: err?.message || 'Errore lettura galleria' });
+      }
+    });
+
+    app.post(`${basePath}/:id`, (req, res) => {
+      try {
+        const id = sanitizeAssetId(req.params.id);
+        const asset = req.body;
+        if (!id || !asset || typeof asset.dataUrl !== 'string' || !/^data:image\/(png|jpeg|jpg|webp|bmp);base64,/i.test(asset.dataUrl)) {
+          return res.status(400).json({ success: false, error: 'Immagine non valida' });
+        }
+        if (asset.dataUrl.length > maxDataUrlChars) {
+          return res.status(413).json({ success: false, error: 'Immagine troppo pesante' });
+        }
+        if (!fs.existsSync(dirPath)) {
+          fs.mkdirSync(dirPath, { recursive: true });
+        }
+        const resolvedPath = path.resolve(dirPath, `${id}.json`);
+        if (!resolvedPath.startsWith(path.resolve(dirPath) + path.sep)) {
+          return res.status(400).json({ success: false, error: 'ID immagine non valido' });
+        }
+        const record = {
+          id,
+          nome: typeof asset.nome === 'string' && asset.nome.trim() ? asset.nome.trim().slice(0, 140) : defaultLabel,
+          dataUrl: asset.dataUrl,
+          mimeType: typeof asset.mimeType === 'string' ? asset.mimeType.slice(0, 40) : 'image/jpeg',
+          sizeBytes: Number(asset.sizeBytes) || Math.round(asset.dataUrl.length * 0.75),
+          width: Number(asset.width) || 1,
+          height: Number(asset.height) || 1,
+          createdAt: Number(asset.createdAt) || Date.now(),
+          updatedAt: Number(asset.updatedAt) || Date.now(),
+          ...(typeof asset.updatedBy === 'string' && asset.updatedBy.trim() ? { updatedBy: asset.updatedBy.trim().slice(0, 100) } : {})
+        };
+        fs.writeFileSync(resolvedPath, JSON.stringify(record), 'utf8');
+        return res.json({ success: true, id });
+      } catch (err: any) {
+        return res.status(500).json({ success: false, error: err?.message || 'Errore salvataggio immagine' });
+      }
+    });
+
+    app.delete(`${basePath}/:id`, (req, res) => {
+      try {
+        const id = sanitizeAssetId(req.params.id);
+        if (!id) {
+          return res.status(400).json({ success: false, error: 'ID immagine non valido' });
+        }
+        const resolvedPath = path.resolve(dirPath, `${id}.json`);
+        if (!resolvedPath.startsWith(path.resolve(dirPath) + path.sep)) {
+          return res.status(400).json({ success: false, error: 'ID immagine non valido' });
+        }
+        if (fs.existsSync(resolvedPath)) {
+          fs.unlinkSync(resolvedPath);
+        }
+        return res.json({ success: true, id });
+      } catch (err: any) {
+        return res.status(500).json({ success: false, error: err?.message || 'Errore eliminazione immagine' });
+      }
+    });
+  };
+
+  registerGalleriaRoutes(
+    '/api/galleria-mezzi',
+    path.join(path.dirname(DB_PATH), 'galleria_mezzi'),
+    'Foto Mezzo',
+    260_000
+  );
+  registerGalleriaRoutes(
+    '/api/galleria-bacheca',
+    path.join(path.dirname(DB_PATH), 'galleria_bacheca'),
+    'Immagine Bacheca',
+    280_000
+  );
+
   // Prepara l'attestato PDF sul server in modo asincrono, evitando blocchi e crash sul device client
   app.post('/api/prepara-attestato-pdf', async (req, res) => {
     try {

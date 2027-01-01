@@ -34,7 +34,11 @@ import {
   ClipboardCheck,
   Tags,
   Lock,
-  CreditCard
+  CreditCard,
+  Image as ImageIcon,
+  Upload,
+  Eye,
+  Loader2
 } from 'lucide-react';
 import { MezzoFlotta, InterventoManutenzione, RicambioUtilizzatoManutenzione, DotazioneMagazzinoMezzo, SedeAssociativaCompleta, ArticoloMagazzinoMezzi, ContattoEsterno, TipologiaMezzoItem } from '../../types/adminTypes';
 import { SEDI_ASSOCIATIVE_INIZIALI } from '../../data/adminMockData';
@@ -64,6 +68,12 @@ import { GestioneChecklistMezzi } from './GestioneChecklistMezzi';
 import { SezioneTipologieMezzo } from './SezioneTipologieMezzo';
 import { SezionePagamentiCarburante } from './SezionePagamentiCarburante';
 import { useMetodiPagamentoCarburante } from '../../utils/metodiPagamentoCarburanteStore';
+import { galleriaMezziStore } from '../../utils/galleriaMediaStore';
+import {
+  PannelloGalleriaMedia,
+  ModalSelettoreGalleriaMedia,
+  useGalleriaMedia
+} from './PannelloGalleriaMedia';
 import { ChecklistTemplate, ChecklistCompilataTurno } from '../../types/checklistTypes';
 import { CHECKLIST_TEMPLATES_INIZIALI, CHECKLIST_COMPILATE_INIZIALI } from '../../data/checklistMockData';
 import { formatDateTimeItaly, formatISODateItaly, formatTimeItaly, getCurrentYearItaly } from '../../utils/italianTime';
@@ -188,13 +198,13 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   const listaSedi = (sedi && sedi.length > 0) ? sedi : SEDI_ASSOCIATIVE_INIZIALI;
 
   const nomiSubCustom = useNomiSottosezioniCustom();
-  const [sottoTab, setSottoTab] = useState<'flotta' | 'manutenzione' | 'consumi' | 'dotazione' | 'magazzinoMezzi' | 'monitoraggio' | 'checklist' | 'tipologie' | 'guasti' | 'pagamentiCarburante'>('flotta');
+  const [sottoTab, setSottoTab] = useState<'flotta' | 'manutenzione' | 'consumi' | 'dotazione' | 'magazzinoMezzi' | 'monitoraggio' | 'checklist' | 'tipologie' | 'guasti' | 'pagamentiCarburante' | 'galleriaMezzi'>('flotta');
 
   const canShowSubtab = (id: string) => !allowedSubtabs || allowedSubtabs.includes(id);
 
   useEffect(() => {
     if (!canShowSubtab(sottoTab)) {
-      const ordine = ['flotta', 'manutenzione', 'dotazione', 'magazzinoMezzi', 'consumi', 'checklist', 'tipologie', 'guasti', 'pagamentiCarburante', 'monitoraggio'] as const;
+      const ordine = ['flotta', 'manutenzione', 'dotazione', 'magazzinoMezzi', 'consumi', 'checklist', 'tipologie', 'guasti', 'pagamentiCarburante', 'monitoraggio', 'galleriaMezzi'] as const;
       const prima = ordine.find((t) => canShowSubtab(t));
       if (prima) setSottoTab(prima);
     }
@@ -1011,6 +1021,45 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   const [formScadAssicurazione, setFormScadAssicurazione] = useState('2027-01-31');
   const [formScadBollo, setFormScadBollo] = useState('2027-04-30');
   const [formNoteMezzo, setFormNoteMezzo] = useState('');
+  const [formFotoDataUrl, setFormFotoDataUrl] = useState<string | undefined>(undefined);
+  const [formFotoNome, setFormFotoNome] = useState<string | undefined>(undefined);
+  const [formFotoGalleriaAssetId, setFormFotoGalleriaAssetId] = useState<string | undefined>(undefined);
+  const [caricamentoFotoMezzo, setCaricamentoFotoMezzo] = useState(false);
+  const [erroreFotoMezzo, setErroreFotoMezzo] = useState<string | null>(null);
+  const [selettoreGalleriaMezziAperto, setSelettoreGalleriaMezziAperto] = useState(false);
+  const [anteprimaFotoMezzo, setAnteprimaFotoMezzo] = useState<{ src: string; titolo: string; sottotitolo?: string } | null>(null);
+  const { items: galleriaMezziItems } = useGalleriaMedia(galleriaMezziStore);
+
+  useEffect(() => {
+    if (!anteprimaFotoMezzo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAnteprimaFotoMezzo(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [anteprimaFotoMezzo]);
+
+  const handleCaricaFotoMezzo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErroreFotoMezzo(null);
+    setCaricamentoFotoMezzo(true);
+    try {
+      // Comprime e salva automaticamente nella Galleria Foto Mezzi & Flotta (isolata)
+      const res = await galleriaMezziStore.addFromFile(file, {
+        updatedBy: operatoreCorrente,
+        nomeOverride: formSigla.trim() ? `${formSigla.trim().toUpperCase()} - ${file.name.replace(/\.[^.]+$/, '')}` : undefined
+      });
+      setFormFotoDataUrl(res.asset.dataUrl);
+      setFormFotoNome(res.asset.nome);
+      setFormFotoGalleriaAssetId(res.asset.id);
+    } catch (err: any) {
+      setErroreFotoMezzo(err?.message || 'Errore nel caricamento della foto del mezzo.');
+    } finally {
+      setCaricamentoFotoMezzo(false);
+    }
+  };
 
   // Modale Assegnazione Singolo Mezzo a Sezione Territoriale
   const [modaleAssegnaSedeAperta, setModaleAssegnaSedeAperta] = useState(false);
@@ -1237,7 +1286,10 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
             scadenzaRevisione: formScadRevisione,
             scadenzaAssicurazione: formScadAssicurazione,
             scadenzaBollo: formScadBollo,
-            note: formNoteMezzo
+            note: formNoteMezzo,
+            fotoDataUrl: formFotoDataUrl,
+            fotoNome: formFotoNome,
+            fotoGalleriaAssetId: formFotoGalleriaAssetId
           };
         }
         return m;
@@ -1270,7 +1322,10 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
         scadenzaRevisione: formScadRevisione,
         scadenzaAssicurazione: formScadAssicurazione,
         scadenzaBollo: formScadBollo,
-        note: formNoteMezzo
+        note: formNoteMezzo,
+        fotoDataUrl: formFotoDataUrl,
+        fotoNome: formFotoNome,
+        fotoGalleriaAssetId: formFotoGalleriaAssetId
       };
       onAggiornaMezzi([...mezzi, nuovo]);
       onNotificaRadio?.(`🚑 NUOVO MEZZO: Inserito nuovo veicolo ${nuovo.sigla} (${nuovo.targa}) nel database flotta`, 'sistema');
@@ -1730,6 +1785,10 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
               setFormScadAssicurazione('2027-01-31');
               setFormScadBollo('2027-04-30');
               setFormNoteMezzo('');
+              setFormFotoDataUrl(undefined);
+              setFormFotoNome(undefined);
+              setFormFotoGalleriaAssetId(undefined);
+              setErroreFotoMezzo(null);
               setModaleMezzoAperta(true);
             }}
             className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase flex items-center gap-2 shadow-lg transition-transform active:scale-95 cursor-pointer"
@@ -1890,6 +1949,23 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
           </span>
         </button>
         )}
+
+        {canShowSubtab('galleriaMezzi') && (
+        <button
+          type="button"
+          onClick={() => setSottoTab('galleriaMezzi')}
+          className={`w-full min-w-0 px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-left leading-tight transition-all cursor-pointer ${
+            sottoTab === 'galleriaMezzi'
+              ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30 border border-amber-400 font-black'
+              : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+          }`}
+        >
+          <ImageIcon className={`w-4 h-4 shrink-0 ${sottoTab === 'galleriaMezzi' ? 'text-slate-950' : 'text-amber-400'}`} />
+          <span className="break-words">
+            11. {getTitoloSottosezione('mezzi', 'galleriaMezzi', 'Galleria Foto Mezzi', nomiSubCustom)} ({galleriaMezziItems.length})
+          </span>
+        </button>
+        )}
       </div>
 
       {/* ===================================================================== */}
@@ -1953,6 +2029,11 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
             {mezziFiltrati.map((m) => {
               const isOperativo = m.stato === 'Operativo';
               const isFuori = m.stato === 'Fuori Servizio' || m.stato === 'In Manutenzione';
+              const fotoMezzoSrc =
+                m.fotoDataUrl ||
+                (m.fotoGalleriaAssetId
+                  ? galleriaMezziStore.getById(m.fotoGalleriaAssetId, galleriaMezziItems)?.dataUrl
+                  : undefined);
 
               return (
                 <div
@@ -1976,6 +2057,30 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                         {m.stato}
                       </span>
                     </div>
+
+                    {fotoMezzoSrc && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAnteprimaFotoMezzo({
+                            src: fotoMezzoSrc,
+                            titolo: `${m.sigla} — ${m.modello}`,
+                            sottotitolo: `Targa: ${m.targa}${m.fotoNome ? ` • ${m.fotoNome}` : ''}`
+                          })
+                        }
+                        className="group relative w-full h-32 rounded-xl overflow-hidden bg-slate-900 border border-slate-800 hover:border-amber-500/60 transition-colors cursor-pointer"
+                        title="Clicca per ingrandire la foto del mezzo"
+                      >
+                        <img
+                          src={fotoMezzoSrc}
+                          alt={`Foto mezzo ${m.sigla}`}
+                          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                        />
+                        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
+                          <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
+                        </div>
+                      </button>
+                    )}
 
                     <div>
                       <div className="text-xs font-black text-white">{m.modello}</div>
@@ -2085,6 +2190,13 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                         setFormScadAssicurazione(m.scadenzaAssicurazione);
                         setFormScadBollo(m.scadenzaBollo);
                         setFormNoteMezzo(m.note || '');
+                        const resolvedAsset = m.fotoGalleriaAssetId
+                          ? galleriaMezziStore.getById(m.fotoGalleriaAssetId, galleriaMezziItems)
+                          : undefined;
+                        setFormFotoDataUrl(m.fotoDataUrl || resolvedAsset?.dataUrl);
+                        setFormFotoNome(m.fotoNome || resolvedAsset?.nome);
+                        setFormFotoGalleriaAssetId(m.fotoGalleriaAssetId || resolvedAsset?.id);
+                        setErroreFotoMezzo(null);
                         setModaleMezzoAperta(true);
                       }}
                       className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors cursor-pointer"
@@ -3760,6 +3872,22 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
       )}
 
       {/* ===================================================================== */}
+      {/* 11. SOTTO-TAB: GALLERIA FOTO MEZZI & FLOTTA (ARCHIVIO ISOLATO)         */}
+      {/* ===================================================================== */}
+      {sottoTab === 'galleriaMezzi' && (
+        <PannelloGalleriaMedia
+          store={galleriaMezziStore}
+          titolo="Galleria Foto Mezzi & Flotta"
+          descrizione="Archivio fotografico dedicato esclusivamente ai mezzi associativi (completamente separato dalla Bacheca e dalla Formazione). Ogni nuova foto caricata nella scheda di un mezzo viene salvata qui automaticamente per essere riutilizzata su qualsiasi scheda."
+          etichettaCarica="Carica Foto Mezzo"
+          testoVuoto="Carica qui le foto dei mezzi (PNG, JPG, WEBP o BMP), oppure carica direttamente una foto aprendo la scheda di modifica di un veicolo."
+          tema="amber"
+          operatoreCorrente={operatoreCorrente}
+          onNotifica={avvisa}
+        />
+      )}
+
+      {/* ===================================================================== */}
       {/* 6. SOTTO-TAB: CHECKLIST INIZIO TURNO GUIDATA MEZZI                  */}
       {/* ===================================================================== */}
       {sottoTab === 'checklist' && (
@@ -4092,6 +4220,76 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                     className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono"
                   />
                 </div>
+              </div>
+
+              {/* Foto del Mezzo (carica da dispositivo o pesca dalla Galleria Foto Mezzi) */}
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-amber-500/35 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-slate-200 font-bold flex items-center gap-1.5">
+                    <ImageIcon className="w-4 h-4 text-amber-400" />
+                    <span>Foto del Mezzo</span>
+                  </label>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <label
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-200 font-bold text-[11px] cursor-pointer ${
+                        caricamentoFotoMezzo ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      {caricamentoFotoMezzo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <span>{formFotoDataUrl ? 'Sostituisci da Dispositivo' : 'Carica Foto'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/jpg,image/webp,image/bmp"
+                        onChange={handleCaricaFotoMezzo}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setSelettoreGalleriaMezziAperto(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-amber-400/40 text-amber-100 font-bold text-[11px] cursor-pointer transition-colors"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Scegli dalla Galleria ({galleriaMezziItems.length})</span>
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  Ogni nuova foto caricata dal dispositivo viene salvata automaticamente nella Galleria Foto Mezzi &amp; Flotta.
+                </p>
+                {erroreFotoMezzo && (
+                  <div className="text-[11px] text-red-300 bg-red-950/60 border border-red-700/60 px-2.5 py-1.5 rounded-lg font-semibold">
+                    {erroreFotoMezzo}
+                  </div>
+                )}
+                {formFotoDataUrl && (
+                  <div className="p-2 rounded-xl bg-slate-900 border border-slate-800 flex items-center gap-3">
+                    <img
+                      src={formFotoDataUrl}
+                      alt="Anteprima mezzo"
+                      className="w-24 h-16 rounded-lg object-cover border border-slate-700 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-white truncate">
+                        {formFotoNome || 'Foto mezzo allegata'}
+                      </div>
+                      <div className="text-[10px] text-emerald-400 font-semibold mt-0.5">
+                        Collegata alla Galleria Foto Mezzi &amp; Flotta
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormFotoDataUrl(undefined);
+                        setFormFotoNome(undefined);
+                        setFormFotoGalleriaAssetId(undefined);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 border border-red-800 text-red-300 text-[10px] font-bold cursor-pointer shrink-0"
+                    >
+                      Rimuovi
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -5603,6 +5801,58 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Selettore Foto dalla Galleria Mezzi & Flotta */}
+      <ModalSelettoreGalleriaMedia
+        open={selettoreGalleriaMezziAperto}
+        onClose={() => setSelettoreGalleriaMezziAperto(false)}
+        store={galleriaMezziStore}
+        titolo="Scegli dalla Galleria Foto Mezzi & Flotta"
+        tema="amber"
+        selectedId={formFotoGalleriaAssetId}
+        operatoreCorrente={operatoreCorrente}
+        onSelect={(asset) => {
+          setFormFotoDataUrl(asset.dataUrl);
+          setFormFotoNome(asset.nome);
+          setFormFotoGalleriaAssetId(asset.id);
+        }}
+      />
+
+      {/* Anteprima Lightbox Foto Mezzo dalla Card */}
+      {anteprimaFotoMezzo && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
+          onClick={() => setAnteprimaFotoMezzo(null)}
+        >
+          <div
+            className="bg-slate-950 border border-amber-500/40 rounded-3xl max-w-4xl w-full p-4 sm:p-5 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="min-w-0">
+                <h4 className="text-sm font-black text-white truncate">{anteprimaFotoMezzo.titolo}</h4>
+                {anteprimaFotoMezzo.sottotitolo && (
+                  <p className="text-[11px] text-slate-400 font-mono">{anteprimaFotoMezzo.sottotitolo}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnteprimaFotoMezzo(null)}
+                className="p-2 rounded-full bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                title="Chiudi anteprima (ESC)"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="bg-slate-900 rounded-2xl p-3 flex items-center justify-center max-h-[72vh] overflow-auto">
+              <img
+                src={anteprimaFotoMezzo.src}
+                alt={anteprimaFotoMezzo.titolo}
+                className="max-h-[68vh] w-auto object-contain rounded-xl"
+              />
+            </div>
           </div>
         </div>
       )}

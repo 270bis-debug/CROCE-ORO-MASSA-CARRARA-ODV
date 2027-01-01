@@ -113,6 +113,9 @@ export interface MezzoFlotta {
   operatoreSegnalazione?: string;
   dataSegnalazione?: string;
   note?: string;
+  fotoDataUrl?: string; // Foto del mezzo (compressa ad alta qualità)
+  fotoNome?: string; // Nome originale della foto
+  fotoGalleriaAssetId?: string; // Collegamento opzionale alla Galleria Foto Mezzi & Flotta
 }
 
 export interface RicambioUtilizzatoManutenzione {
@@ -611,6 +614,8 @@ export interface AssetGalleriaAttestati {
   updatedAt: number;
   updatedBy?: string;
 }
+
+export type AssetGalleriaMedia = AssetGalleriaAttestati;
 
 export interface PrestampatoAttestatoArchivio {
   id: string;
