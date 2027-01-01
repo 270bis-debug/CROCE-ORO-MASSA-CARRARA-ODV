@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Heart,
   MessageSquare,
@@ -6,27 +6,63 @@ import {
   CornerDownRight,
   Trash2,
   Shield,
-  Crown,
-  User,
   Clock,
   ChevronDown,
   ChevronUp,
-  Sparkles,
-  AlertTriangle
+  AlertTriangle,
+  AtSign,
+  Users
 } from 'lucide-react';
 import { ComunicazioneBacheca, CommentoBacheca } from '../../types/adminTypes';
 import { soundEngine } from '../../services/soundEngine';
 import { formatDateTimeItaly } from '../../utils/italianTime';
+import {
+  AccountMenzione,
+  TokenMenzioneAttivo,
+  costruisciListaAccountMenzionabili,
+  estraiMenzioniDalTesto,
+  estraiTokenMenzioneAttivo,
+  filtraAccountMenzionabili,
+  inserisciMenzioneNelTesto,
+  segmentaTestoConMenzioni
+} from '../../utils/bachecaMenzioni';
+import {
+  IMPOSTAZIONI_MACRO_EVENT,
+  getRegoleBachecaInterazioni,
+  RegoleBachecaInterazioni
+} from '../../utils/impostazioniMacroCategorieStore';
 
 export interface BachecaInteractionMeta {
   actionType: 'comment' | 'like_post' | 'unlike_post' | 'like_comment' | 'unlike_comment';
   commentId?: string;
   parentCommentId?: string;
   parentAutoreNome?: string;
+  parentAutoreId?: string;
   autoreNome: string;
   autoreRuolo?: string;
   testo?: string;
   dataOra: string;
+}
+
+export interface NotificaCommentoBachecaPayload {
+  destinatariNomi: string[];
+  destinatariIds: string[];
+  testoCommento: string;
+  autoreCommentoId?: string;
+  sottoTipo?: 'commento' | 'menzione' | 'menzione_tutti' | 'risposta';
+  menzioniIds?: string[];
+  menzioniNomi?: string[];
+  taggaTutti?: boolean;
+  rispostaAAutoreId?: string;
+  rispostaAAutoreNome?: string;
+  sezioneTargetId?: string;
+}
+
+export interface NotificaLikePostBachecaPayload {
+  destinatariNomi: string[];
+  destinatariIds: string[];
+  autoreLikeId?: string;
+  autoreLikeNome: string;
 }
 
 interface CommentiBachecaPostProps {
@@ -36,15 +72,12 @@ interface CommentiBachecaPostProps {
   currentUserRuolo?: string;
   isAdmin: boolean;
   isPresidente: boolean;
+  volontari?: Array<Record<string, any>>;
   onAggiornaPost: (
     postAggiornato: ComunicazioneBacheca,
-    notificaCommento?: {
-      destinatariNomi: string[];
-      destinatariIds: string[];
-      testoCommento: string;
-      autoreCommentoId?: string;
-    },
-    interactionMeta?: BachecaInteractionMeta
+    notificaCommento?: NotificaCommentoBachecaPayload,
+    interactionMeta?: BachecaInteractionMeta,
+    notificaLikePost?: NotificaLikePostBachecaPayload
   ) => void;
   mostraCommentiIniziali?: boolean;
 }
@@ -56,6 +89,7 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
   currentUserRuolo = 'Volontario',
   isAdmin,
   isPresidente,
+  volontari = [],
   onAggiornaPost,
   mostraCommentiIniziali = true
 }) => {
@@ -69,11 +103,287 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
       setNomePersonalizzato(currentUserName);
     }
   }, [currentUserName, mostraModificaNome]);
+
+  const [regole, setRegole] = useState<RegoleBachecaInterazioni>(() => getRegoleBachecaInterazioni());
+  useEffect(() => {
+    const syncRegole = () => setRegole(getRegoleBachecaInterazioni());
+    window.addEventListener(IMPOSTAZIONI_MACRO_EVENT, syncRegole);
+    return () => window.removeEventListener(IMPOSTAZIONI_MACRO_EVENT, syncRegole);
+  }, []);
+
   const [feedbackInviato, setFeedbackInviato] = useState<string | null>(null);
   const [rispostaAId, setRispostaAId] = useState<string | null>(null);
   const [rispostaANome, setRispostaANome] = useState<string | null>(null);
+  const [rispostaAAutoreId, setRispostaAAutoreId] = useState<string | null>(null);
   const [testoRisposta, setTestoRisposta] = useState('');
   const [commentoDaEliminareId, setCommentoDaEliminareId] = useState<string | null>(null);
+
+  // Stato autocompletamento menzioni "@" (condiviso tra commento principale e risposta annidata)
+  const mainTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [mentionTarget, setMentionTarget] = useState<'main' | 'reply' | null>(null);
+  const [mentionToken, setMentionToken] = useState<TokenMenzioneAttivo | null>(null);
+  const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
+
+  const accountMenzionabili = useMemo(
+    () =>
+      costruisciListaAccountMenzionabili(volontari, {
+        includiTutti: regole.tagTutti,
+      }),
+    [volontari, regole.tagTutti]
+  );
+
+  // Lista solo account reali (per parsing e colorazione anche di vecchi commenti)
+  const accountReali = useMemo(
+    () => costruisciListaAccountMenzionabili(volontari, { includiTutti: false }),
+    [volontari]
+  );
+
+  const candidatiFiltrati = useMemo(() => {
+    if (!mentionTarget || !mentionToken) return [];
+    const base = regole.tagAccount
+      ? accountMenzionabili
+      : regole.tagTutti
+      ? accountMenzionabili.filter((a) => a.isTutti)
+      : [];
+    return filtraAccountMenzionabili(base, mentionToken.query);
+  }, [mentionTarget, mentionToken, accountMenzionabili, regole.tagAccount, regole.tagTutti]);
+
+  const chiudiMenuMenzioni = () => {
+    setMentionTarget(null);
+    setMentionToken(null);
+    setMentionHighlightIdx(0);
+  };
+
+  const aggiornaMenuMenzioni = (
+    target: 'main' | 'reply',
+    valore: string,
+    cursorPos: number
+  ) => {
+    if (!regole.tagAccount && !regole.tagTutti) {
+      chiudiMenuMenzioni();
+      return;
+    }
+    const token = estraiTokenMenzioneAttivo(valore, cursorPos);
+    if (!token) {
+      if (mentionTarget === target) chiudiMenuMenzioni();
+      return;
+    }
+    setMentionTarget(target);
+    setMentionToken(token);
+    setMentionHighlightIdx(0);
+  };
+
+  const applicaSelezioneMenzione = (target: 'main' | 'reply', account: AccountMenzione) => {
+    if (!mentionToken) return;
+    const testoAttuale = target === 'reply' ? testoRisposta : nuovoCommento;
+    const { testo, cursorPos } = inserisciMenzioneNelTesto(
+      testoAttuale,
+      mentionToken,
+      account.isTutti ? 'tutti' : account.nomeCompleto
+    );
+    if (target === 'reply') {
+      setTestoRisposta(testo);
+    } else {
+      setNuovoCommento(testo);
+    }
+    chiudiMenuMenzioni();
+    window.requestAnimationFrame(() => {
+      const el = target === 'reply' ? replyTextareaRef.current : mainTextareaRef.current;
+      if (el) {
+        el.focus();
+        try {
+          el.setSelectionRange(cursorPos, cursorPos);
+        } catch {}
+      }
+    });
+  };
+
+  const handleMentionKeyDown = (
+    e: React.KeyboardEvent<HTMLTextAreaElement>,
+    target: 'main' | 'reply',
+    onSubmit: () => void
+  ) => {
+    const menuApertoQui = mentionTarget === target && mentionToken !== null && candidatiFiltrati.length > 0;
+    if (menuApertoQui) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionHighlightIdx((prev) => (prev + 1) % candidatiFiltrati.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionHighlightIdx((prev) => (prev - 1 + candidatiFiltrati.length) % candidatiFiltrati.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const scelto = candidatiFiltrati[mentionHighlightIdx] || candidatiFiltrati[0];
+        if (scelto) applicaSelezioneMenzione(target, scelto);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        chiudiMenuMenzioni();
+        return;
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      onSubmit();
+    }
+  };
+
+  const renderMenuMenzioni = (target: 'main' | 'reply') => {
+    if (mentionTarget !== target || !mentionToken) return null;
+    if (!regole.tagAccount && !regole.tagTutti) return null;
+
+    return (
+      <div
+        className="mt-1.5 rounded-xl bg-slate-900 border border-violet-500/70 shadow-2xl overflow-hidden z-40"
+        role="listbox"
+        aria-label="Account da taggare"
+      >
+        <div className="px-2.5 py-1.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+          <span className="flex items-center gap-1 font-bold text-violet-300">
+            <AtSign className="w-3 h-3" />
+            <span>
+              Tagga account{mentionToken.query ? ` • "${mentionToken.query}"` : ''}
+            </span>
+          </span>
+          <span className="text-[9.5px] text-slate-500">
+            Scrivi di nuovo @ per tag multipli
+          </span>
+        </div>
+
+        {candidatiFiltrati.length === 0 ? (
+          <div className="px-3 py-2.5 text-[11px] text-slate-400">
+            Nessun account trovato per «@{mentionToken.query}».
+          </div>
+        ) : (
+          <div className="max-h-52 overflow-y-auto divide-y divide-slate-800/70">
+            {candidatiFiltrati.map((acc, idx) => {
+              const attivo = idx === mentionHighlightIdx;
+              return (
+                <button
+                  key={acc.id}
+                  type="button"
+                  role="option"
+                  aria-selected={attivo}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applicaSelezioneMenzione(target, acc);
+                  }}
+                  onMouseEnter={() => setMentionHighlightIdx(idx)}
+                  className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                    attivo ? 'bg-violet-600/30 text-white' : 'hover:bg-slate-800/80 text-slate-200'
+                  }`}
+                >
+                  <div
+                    className={`w-6 h-6 rounded-lg flex items-center justify-center font-black text-[10px] shrink-0 ${
+                      acc.isTutti
+                        ? 'bg-amber-500/25 border border-amber-400/60 text-amber-300'
+                        : 'bg-violet-600/80 text-white'
+                    }`}
+                  >
+                    {acc.isTutti ? <Users className="w-3.5 h-3.5" /> : acc.nomeCompleto.charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`text-xs font-bold truncate ${
+                          acc.isTutti ? 'text-amber-300' : 'text-white'
+                        }`}
+                      >
+                        @{acc.nomeCompleto}
+                      </span>
+                      {acc.matricola && !acc.isTutti && (
+                        <span className="text-[9.5px] font-mono text-slate-400">
+                          {acc.matricola}
+                        </span>
+                      )}
+                    </div>
+                    {acc.ruolo && (
+                      <p className="text-[10px] text-slate-400 truncate">{acc.ruolo}</p>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderTestoConMenzioni = (testo: string) => {
+    const segmenti = segmentaTestoConMenzioni(testo, accountReali);
+    return segmenti.map((seg, i) => {
+      if (seg.tipo === 'tutti') {
+        return (
+          <span
+            key={i}
+            className="inline-flex items-center px-1.5 py-0.2 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 font-bold"
+          >
+            {seg.testo}
+          </span>
+        );
+      }
+      if (seg.tipo === 'menzione') {
+        return (
+          <span
+            key={i}
+            className="inline-flex items-center px-1.5 py-0.2 rounded-md bg-violet-500/20 border border-violet-400/50 text-violet-200 font-bold"
+          >
+            {seg.testo}
+          </span>
+        );
+      }
+      return <React.Fragment key={i}>{seg.testo}</React.Fragment>;
+    });
+  };
+
+  // Anteprima compatta dei tag rilevati durante la scrittura
+  const anteprimaTagMain = useMemo(
+    () =>
+      estraiMenzioniDalTesto(nuovoCommento, accountReali, {
+        consentiTagAccount: regole.tagAccount,
+        consentiTagTutti: regole.tagTutti,
+      }),
+    [nuovoCommento, accountReali, regole.tagAccount, regole.tagTutti]
+  );
+
+  const anteprimaTagReply = useMemo(
+    () =>
+      estraiMenzioniDalTesto(testoRisposta, accountReali, {
+        consentiTagAccount: regole.tagAccount,
+        consentiTagTutti: regole.tagTutti,
+      }),
+    [testoRisposta, accountReali, regole.tagAccount, regole.tagTutti]
+  );
+
+  const renderChipsAnteprimaTag = (tag: ReturnType<typeof estraiMenzioniDalTesto>) => {
+    if (!tag.taggaTutti && tag.menzionatiNomi.length === 0) return null;
+    return (
+      <div className="flex items-center gap-1.5 flex-wrap pt-1.5">
+        {tag.taggaTutti && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-bold">
+            <Users className="w-2.5 h-2.5" />
+            @tutti (tutti gli account del post)
+          </span>
+        )}
+        {tag.menzionatiNomi.map((nome) => (
+          <span
+            key={nome}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/50 text-violet-200 text-[10px] font-bold"
+          >
+            <AtSign className="w-2.5 h-2.5" />
+            {nome}
+          </span>
+        ))}
+      </div>
+    );
+  };
 
   // Normalizza array dei commenti e dei likes
   const commenti = post.commenti || [];
@@ -92,7 +402,6 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
       );
     } else {
       nuoviLikes = [...likesPost, userIdentifier];
-      // Feedback aptico/sonoro morbido standard
       soundEngine.playStandardNotificationChime();
     }
 
@@ -100,12 +409,39 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
       ...post,
       likes: nuoviLikes
     };
-    onAggiornaPost(postAggiornato, undefined, {
-      actionType: postPiaciuto ? 'unlike_post' : 'like_post',
-      autoreNome: currentUserName || 'Volontario',
-      autoreRuolo: currentUserRuolo,
-      dataOra: formatDateTimeItaly(undefined, false),
-    });
+
+    const nomeMittente = (currentUserName || 'Volontario').trim();
+    const isSelfPost =
+      (post.autoreId && currentUserId && post.autoreId === currentUserId) ||
+      (post.autore && post.autore.trim().toLowerCase() === nomeMittente.toLowerCase());
+
+    let notificaLikePost: NotificaLikePostBachecaPayload | undefined;
+    if (!postPiaciuto && regole.notifAutoreCommentiLike && !isSelfPost) {
+      const destIds = post.autoreId && post.autoreId !== currentUserId ? [post.autoreId] : [];
+      const destNomi = post.autore && post.autore.trim().toLowerCase() !== nomeMittente.toLowerCase()
+        ? [post.autore.trim()]
+        : [];
+      if (destIds.length > 0 || destNomi.length > 0) {
+        notificaLikePost = {
+          destinatariIds: destIds,
+          destinatariNomi: destNomi,
+          autoreLikeId: currentUserId,
+          autoreLikeNome: nomeMittente,
+        };
+      }
+    }
+
+    onAggiornaPost(
+      postAggiornato,
+      undefined,
+      {
+        actionType: postPiaciuto ? 'unlike_post' : 'like_post',
+        autoreNome: nomeMittente,
+        autoreRuolo: currentUserRuolo,
+        dataOra: formatDateTimeItaly(undefined, false),
+      },
+      notificaLikePost
+    );
   };
 
   // 2. GESTIONE LIKE A UN SINGOLO COMMENTO
@@ -153,86 +489,128 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
   };
 
   // 3. INVIA NUOVO COMMENTO DIRETTO O RISPOSTA A COMMENTO
-  const handleInviaCommento = (parentCommentoId?: string, parentAutoreNome?: string) => {
+  const handleInviaCommento = (
+    parentCommentoId?: string,
+    parentAutoreNome?: string,
+    parentAutoreId?: string
+  ) => {
     const testoDaInviare = parentCommentoId ? testoRisposta.trim() : nuovoCommento.trim();
     if (!testoDaInviare) return;
 
     const dataOraStr = formatDateTimeItaly(undefined, false);
 
-    // Determina il ruolo visibile
     let ruoloEffettivo = currentUserRuolo;
     if (isAdmin) ruoloEffettivo = 'Amministratore';
     else if (isPresidente) ruoloEffettivo = 'Presidente';
 
     const nomeAutoreEffettivo = (nomePersonalizzato.trim() || currentUserName || 'Volontario').trim();
+    const nomeMittente = nomeAutoreEffettivo.toLowerCase();
+    const idMittente = currentUserId;
+
+    const menzioniEstratte = estraiMenzioniDalTesto(testoDaInviare, accountReali, {
+      consentiTagAccount: regole.tagAccount,
+      consentiTagTutti: regole.tagTutti,
+    });
 
     const nuovoItem: CommentoBacheca = {
       id: `comm-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
       postPadreId: post.id,
       rispostaACommentoId: parentCommentoId || undefined,
       rispostaANominativo: parentAutoreNome || undefined,
+      rispostaAAutoreId: parentAutoreId || undefined,
       autoreId: currentUserId || `vol-${Date.now()}`,
       autoreNome: nomeAutoreEffettivo,
       autoreRuolo: ruoloEffettivo,
       testo: testoDaInviare,
       dataOra: dataOraStr,
       timestamp: Date.now(),
-      likes: []
+      likes: [],
+      ...(menzioniEstratte.menzionatiIds.length > 0 ? { menzioniIds: menzioniEstratte.menzionatiIds } : {}),
+      ...(menzioniEstratte.menzionatiNomi.length > 0 ? { menzioniNomi: menzioniEstratte.menzionatiNomi } : {}),
+      ...(menzioniEstratte.taggaTutti ? { taggaTutti: true } : {}),
     };
 
     const commentiAggiornati = [...commenti, nuovoItem];
 
-    // =========================================================================
-    // CALCOLO DESTINATARI NOTIFICHE SECONDO REQUISITO UTENTE:
-    // "Ogni volta che viene inserito un commento sotto ad un post invia una
-    // notifica a chi ha creato il post ed anche a chi ha scritto un commento.
-    // Se una persona ha scritto più commenti riceve sempre comunque solo una notifica."
-    // =========================================================================
+    // Calcolo destinatari deduplicato in base alle regole attive nelle Impostazioni Bacheca
     const destinatariNomiSet = new Set<string>();
     const destinatariIdsSet = new Set<string>();
 
-    const nomeMittente = nomeAutoreEffettivo.toLowerCase();
-    const idMittente = currentUserId;
+    const aggiungiDestinatario = (id?: string, nome?: string) => {
+      const cleanId = (id || '').trim();
+      const cleanNome = (nome || '').trim();
+      if (cleanId && idMittente && cleanId === idMittente) return;
+      if (!cleanId && cleanNome && cleanNome.toLowerCase() === nomeMittente) return;
+      if (cleanId && cleanId !== idMittente) destinatariIdsSet.add(cleanId);
+      if (cleanNome && cleanNome.toLowerCase() !== nomeMittente) destinatariNomiSet.add(cleanNome);
+    };
 
-    // 1. Autore del post (se diverso da chi sta commentando)
-    if (post.autore && post.autore.trim().toLowerCase() !== nomeMittente) {
-      destinatariNomiSet.add(post.autore.trim());
-      if (post.autoreId && post.autoreId !== idMittente) {
-        destinatariIdsSet.add(post.autoreId);
-      }
+    // 1. Autore del post (nuovi commenti)
+    if (regole.notifAutoreCommentiLike) {
+      aggiungiDestinatario(post.autoreId, post.autore);
     }
 
-    // 2. Tutti coloro che hanno già scritto un commento sotto questo post
-    commenti.forEach((c) => {
-      const autoreC = (c.autoreNome || '').trim();
-      const autoreCId = c.autoreId;
-      if (autoreC && autoreC.toLowerCase() !== nomeMittente) {
-        destinatariNomiSet.add(autoreC);
-      }
-      if (autoreCId && autoreCId !== idMittente) {
-        destinatariIdsSet.add(autoreCId);
-      }
-    });
+    // 2. Autore del commento a cui si sta rispondendo
+    if (regole.notifMenzioniRisposte && parentCommentoId) {
+      aggiungiDestinatario(parentAutoreId, parentAutoreNome);
+    }
 
-    const destinatariNomi = Array.from(destinatariNomiSet);
-    const destinatariIds = Array.from(destinatariIdsSet);
+    // 3. Account taggati singolarmente con "@Nome Cognome"
+    if (regole.notifMenzioniRisposte && regole.tagAccount) {
+      menzioniEstratte.menzionatiIds.forEach((id) => aggiungiDestinatario(id, undefined));
+      menzioniEstratte.menzionatiNomi.forEach((n) => aggiungiDestinatario(undefined, n));
+    }
+
+    // 4. Determina il sottotipo più significativo della notifica
+    const hasTagSingolo = regole.notifMenzioniRisposte && menzioniEstratte.menzionatiNomi.length > 0;
+    const hasTagTutti = regole.notifMenzioniRisposte && regole.tagTutti && menzioniEstratte.taggaTutti;
+    const sottoTipo: NotificaCommentoBachecaPayload['sottoTipo'] = hasTagTutti
+      ? 'menzione_tutti'
+      : hasTagSingolo
+      ? 'menzione'
+      : parentCommentoId
+      ? 'risposta'
+      : 'commento';
+
+    const menzioniIdsPuliti = menzioniEstratte.menzionatiIds.filter((id) => id !== idMittente);
+    const menzioniNomiPuliti = menzioniEstratte.menzionatiNomi.filter(
+      (n) => n.trim().toLowerCase() !== nomeMittente
+    );
+
+    const hasNotifica =
+      destinatariIdsSet.size > 0 ||
+      destinatariNomiSet.size > 0 ||
+      hasTagTutti;
 
     onAggiornaPost(
       {
         ...post,
         commenti: commentiAggiornati
       },
-      {
-        destinatariNomi,
-        destinatariIds,
-        testoCommento: testoDaInviare,
-        autoreCommentoId: currentUserId
-      },
+      hasNotifica
+        ? {
+            destinatariNomi: Array.from(destinatariNomiSet),
+            destinatariIds: Array.from(destinatariIdsSet),
+            testoCommento: testoDaInviare,
+            autoreCommentoId: currentUserId,
+            sottoTipo,
+            menzioniIds: menzioniIdsPuliti,
+            menzioniNomi: menzioniNomiPuliti,
+            taggaTutti: hasTagTutti,
+            rispostaAAutoreId: parentAutoreId && parentAutoreId !== idMittente ? parentAutoreId : undefined,
+            rispostaAAutoreNome:
+              parentAutoreNome && parentAutoreNome.trim().toLowerCase() !== nomeMittente
+                ? parentAutoreNome.trim()
+                : undefined,
+            sezioneTargetId: post.sezioneTargetId || 'tutte',
+          }
+        : undefined,
       {
         actionType: 'comment',
         commentId: nuovoItem.id,
         parentCommentId: parentCommentoId || undefined,
         parentAutoreNome: parentAutoreNome || undefined,
+        parentAutoreId: parentAutoreId || undefined,
         autoreNome: nomeAutoreEffettivo,
         autoreRuolo: ruoloEffettivo,
         testo: testoDaInviare,
@@ -240,19 +618,24 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
       }
     );
 
-    // Resetta campi
+    chiudiMenuMenzioni();
     if (parentCommentoId) {
       setTestoRisposta('');
       setRispostaAId(null);
       setRispostaANome(null);
+      setRispostaAAutoreId(null);
     } else {
       setNuovoCommento('');
     }
 
-    setFeedbackInviato('✓ Commento pubblicato con successo!');
-    setTimeout(() => setFeedbackInviato(null), 3500);
+    const msgFeedback = menzioniEstratte.taggaTutti
+      ? '✓ Commento pubblicato con @tutti (notifica a tutti gli account del post)!'
+      : menzioniEstratte.menzionatiNomi.length > 0
+      ? `✓ Commento pubblicato (${menzioniEstratte.menzionatiNomi.map((n) => `@${n}`).join(', ')})!`
+      : '✓ Commento pubblicato con successo!';
+    setFeedbackInviato(msgFeedback);
+    setTimeout(() => setFeedbackInviato(null), 4000);
 
-    // Suono notifica standard locale
     soundEngine.playStandardNotificationChime();
   };
 
@@ -267,7 +650,6 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
 
     if (!commentoDaEliminareId) return;
 
-    // Rimuove il commento e le eventuali risposte dirette a quel commento
     const commentiFiltrati = commenti.filter(
       (c) => c.id !== commentoDaEliminareId && c.rispostaACommentoId !== commentoDaEliminareId
     );
@@ -292,14 +674,20 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
     }
   });
 
+  const placeholderTagHint =
+    regole.tagAccount && regole.tagTutti
+      ? 'Scrivi @ per taggare uno o più account oppure @tutti'
+      : regole.tagAccount
+      ? 'Scrivi @ per taggare uno o più account'
+      : regole.tagTutti
+      ? 'Scrivi @tutti per avvisare tutti gli account del post'
+      : '';
+
   return (
     <div className="mt-3 pt-3 border-t border-slate-800/80">
-      {/* ------------------------------------------------------------- */}
-      {/* BARRA AZIONI POST: MI PIACE & CONTEGGIO COMMENTI             */}
-      {/* ------------------------------------------------------------- */}
+      {/* BARRA AZIONI POST: MI PIACE & CONTEGGIO COMMENTI */}
       <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
         <div className="flex items-center gap-2">
-          {/* Pulsante Like Post */}
           <button
             type="button"
             onClick={handleToggleLikePost}
@@ -323,7 +711,6 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
             )}
           </button>
 
-          {/* Toggle visualizzazione commenti */}
           <button
             type="button"
             onClick={() => setAperto(!aperto)}
@@ -343,7 +730,6 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
           </button>
         </div>
 
-        {/* Badge autorizzazione eliminazione commenti */}
         {(isAdmin || isPresidente) && (
           <div className="flex items-center gap-1 text-[10px] text-amber-400/90 font-medium bg-amber-950/40 px-2 py-0.5 rounded-full border border-amber-800/40">
             <Shield className="w-3 h-3 text-amber-400" />
@@ -352,12 +738,9 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
         )}
       </div>
 
-      {/* ------------------------------------------------------------- */}
-      {/* SEZIONE APERTA DEI COMMENTI E DELLE RISPOSTE                  */}
-      {/* ------------------------------------------------------------- */}
+      {/* SEZIONE APERTA DEI COMMENTI E DELLE RISPOSTE */}
       {aperto && (
         <div className="mt-3.5 space-y-3 animate-in fade-in">
-          {/* Elenco commenti esistenti */}
           {commenti.length === 0 ? (
             <div className="text-center py-4 bg-slate-950/50 rounded-2xl border border-dashed border-slate-800 text-slate-400 text-xs">
               <MessageSquare className="w-6 h-6 mx-auto mb-1.5 text-slate-600" />
@@ -380,7 +763,6 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                     key={comm.id}
                     className="p-3 rounded-2xl bg-slate-900/90 border border-slate-800/90 space-y-2 relative group hover:border-violet-500/40 transition-colors"
                   >
-                    {/* Header commento: Autore, Ruolo, Data e Pulsante Elimina (solo Admin/Presidente) */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
                         <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-violet-600 to-indigo-700 text-white font-black text-[10px] flex items-center justify-center shadow">
@@ -400,13 +782,18 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                             {comm.autoreRuolo}
                           </span>
                         )}
+                        {comm.taggaTutti && (
+                          <span className="text-[9.5px] px-2 py-0.2 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-300 font-bold inline-flex items-center gap-1">
+                            <Users className="w-2.5 h-2.5" />
+                            Visibile a tutti
+                          </span>
+                        )}
                         <span className="text-[10px] text-slate-500 flex items-center gap-1 font-mono">
                           <Clock className="w-2.5 h-2.5" />
                           <span>{comm.dataOra}</span>
                         </span>
                       </div>
 
-                      {/* Solo Amministratore e Presidente possono cancellare commenti */}
                       {(isAdmin || isPresidente) && (
                         <button
                           type="button"
@@ -419,12 +806,10 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                       )}
                     </div>
 
-                    {/* Testo commento */}
                     <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line pl-8 font-normal">
-                      {comm.testo}
+                      {renderTestoConMenzioni(comm.testo)}
                     </p>
 
-                    {/* Barra azioni sotto commento: Mi piace & Rispondi */}
                     <div className="pl-8 flex items-center gap-3 text-[11px] pt-1">
                       <button
                         type="button"
@@ -449,13 +834,16 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          if (rispostaAId === comm.id) {
+                          chiudiMenuMenzioni();
+                          if (rispostaAId === comm.id && rispostaANome === comm.autoreNome) {
                             setRispostaAId(null);
                             setRispostaANome(null);
+                            setRispostaAAutoreId(null);
                             setTestoRisposta('');
                           } else {
                             setRispostaAId(comm.id);
                             setRispostaANome(comm.autoreNome);
+                            setRispostaAAutoreId(comm.autoreId || null);
                             setTestoRisposta(`@${comm.autoreNome} `);
                           }
                         }}
@@ -466,7 +854,6 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                       </button>
                     </div>
 
-                    {/* Form Risposta Annidata aperto per questo commento */}
                     {rispostaAId === comm.id && (
                       <div className="ml-8 mt-2.5 p-2.5 rounded-xl bg-slate-950 border border-violet-500/50 space-y-2 animate-in fade-in">
                         <div className="flex items-center justify-between text-[11px] text-violet-300">
@@ -477,8 +864,10 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              chiudiMenuMenzioni();
                               setRispostaAId(null);
                               setRispostaANome(null);
+                              setRispostaAAutoreId(null);
                               setTestoRisposta('');
                             }}
                             className="text-slate-400 hover:text-white text-[10px] cursor-pointer"
@@ -488,21 +877,39 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                         </div>
                         <div className="flex items-end gap-2">
                           <textarea
+                            ref={replyTextareaRef}
                             rows={2}
                             value={testoRisposta}
-                            onChange={(e) => setTestoRisposta(e.target.value)}
-                            placeholder={`Scrivi una risposta a ${rispostaANome}...`}
-                            className="flex-1 bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-violet-500 resize-none"
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && !e.shiftKey) {
-                                e.preventDefault();
-                                handleInviaCommento(comm.id, comm.autoreNome);
-                              }
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setTestoRisposta(val);
+                              aggiornaMenuMenzioni('reply', val, e.target.selectionStart ?? val.length);
                             }}
+                            onClick={(e) => {
+                              const el = e.currentTarget;
+                              aggiornaMenuMenzioni('reply', el.value, el.selectionStart ?? el.value.length);
+                            }}
+                            placeholder={`Scrivi una risposta a ${rispostaANome}...${placeholderTagHint ? ` (${placeholderTagHint})` : ''}`}
+                            className="flex-1 bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-violet-500 resize-none"
+                            onKeyDown={(e) =>
+                              handleMentionKeyDown(e, 'reply', () =>
+                                handleInviaCommento(
+                                  comm.id,
+                                  rispostaANome || comm.autoreNome,
+                                  rispostaAAutoreId || comm.autoreId
+                                )
+                              )
+                            }
                           />
                           <button
                             type="button"
-                            onClick={() => handleInviaCommento(comm.id, comm.autoreNome)}
+                            onClick={() =>
+                              handleInviaCommento(
+                                comm.id,
+                                rispostaANome || comm.autoreNome,
+                                rispostaAAutoreId || comm.autoreId
+                              )
+                            }
                             disabled={!testoRisposta.trim()}
                             className="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white font-bold text-xs flex items-center gap-1 cursor-pointer transition-all shrink-0"
                           >
@@ -510,10 +917,11 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                             <span>Invia</span>
                           </button>
                         </div>
+                        {renderMenuMenzioni('reply')}
+                        {renderChipsAnteprimaTag(anteprimaTagReply)}
                       </div>
                     )}
 
-                    {/* Elenco risposte annidate sotto questo commento */}
                     {risposteAQuesto.length > 0 && (
                       <div className="ml-8 mt-2 space-y-2 border-l-2 border-violet-500/30 pl-3">
                         {risposteAQuesto.map((risp) => {
@@ -551,12 +959,17 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                                       {risp.autoreRuolo}
                                     </span>
                                   )}
+                                  {risp.taggaTutti && (
+                                    <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-300 font-bold inline-flex items-center gap-0.5">
+                                      <Users className="w-2.5 h-2.5" />
+                                      @tutti
+                                    </span>
+                                  )}
                                   <span className="text-[9.5px] text-slate-500 font-mono">
                                     {risp.dataOra}
                                   </span>
                                 </div>
 
-                                {/* Solo Admin e Presidente possono eliminare */}
                                 {(isAdmin || isPresidente) && (
                                   <button
                                     type="button"
@@ -570,10 +983,9 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                               </div>
 
                               <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line font-normal">
-                                {risp.testo}
+                                {renderTestoConMenzioni(risp.testo)}
                               </p>
 
-                              {/* Azioni risposta: Like e Rispondi ulteriormente */}
                               <div className="flex items-center gap-3 text-[10.5px] pt-0.5">
                                 <button
                                   type="button"
@@ -598,8 +1010,10 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    chiudiMenuMenzioni();
                                     setRispostaAId(comm.id);
                                     setRispostaANome(risp.autoreNome);
+                                    setRispostaAAutoreId(risp.autoreId || null);
                                     setTestoRisposta(`@${risp.autoreNome} `);
                                   }}
                                   className="text-violet-400 hover:text-violet-300 font-semibold flex items-center gap-1 cursor-pointer transition-colors"
@@ -619,9 +1033,7 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
             </div>
           )}
 
-          {/* ----------------------------------------------------------- */}
-          {/* FORM INSERIMENTO NUOVO COMMENTO PRINCIPALE (INFINITI COMMENTI) */}
-          {/* ----------------------------------------------------------- */}
+          {/* FORM INSERIMENTO NUOVO COMMENTO PRINCIPALE */}
           <div className="pt-2">
             {feedbackInviato && (
               <div className="mb-2 px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/80 text-emerald-300 text-xs font-bold flex items-center gap-1.5 animate-in fade-in">
@@ -663,17 +1075,25 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
 
             <div className="flex items-end gap-2 bg-slate-950 p-2 rounded-2xl border border-slate-800 focus-within:border-violet-500 transition-colors">
               <textarea
+                ref={mainTextareaRef}
                 rows={2}
                 value={nuovoCommento}
-                onChange={(e) => setNuovoCommento(e.target.value)}
-                placeholder="Scrivi un commento su questo avviso... (Premi Invio per inviare)"
-                className="flex-1 bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none resize-none px-1"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    handleInviaCommento();
-                  }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNuovoCommento(val);
+                  aggiornaMenuMenzioni('main', val, e.target.selectionStart ?? val.length);
                 }}
+                onClick={(e) => {
+                  const el = e.currentTarget;
+                  aggiornaMenuMenzioni('main', el.value, el.selectionStart ?? el.value.length);
+                }}
+                placeholder={
+                  placeholderTagHint
+                    ? `Scrivi un commento... (${placeholderTagHint})`
+                    : 'Scrivi un commento su questo avviso... (Premi Invio per inviare)'
+                }
+                className="flex-1 bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none resize-none px-1"
+                onKeyDown={(e) => handleMentionKeyDown(e, 'main', () => handleInviaCommento())}
               />
               <button
                 type="button"
@@ -685,13 +1105,20 @@ export const CommentiBachecaPost: React.FC<CommentiBachecaPostProps> = ({
                 <span>Commenta</span>
               </button>
             </div>
+
+            {renderMenuMenzioni('main')}
+            {renderChipsAnteprimaTag(anteprimaTagMain)}
+            {placeholderTagHint && (
+              <p className="mt-1 px-1 text-[10px] text-slate-500 flex items-center gap-1">
+                <AtSign className="w-2.5 h-2.5 text-violet-400" />
+                <span>{placeholderTagHint}. Ripeti @ per aggiungere altri tag.</span>
+              </p>
+            )}
           </div>
         </div>
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* MODALE CONFERMA ELIMINAZIONE COMMENTO (ADMIN / PRESIDENTE)     */}
-      {/* ------------------------------------------------------------- */}
+      {/* MODALE CONFERMA ELIMINAZIONE COMMENTO (ADMIN / PRESIDENTE) */}
       {commentoDaEliminareId && (
         <div className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border-2 border-red-500/80 rounded-2xl max-w-sm w-full p-4 space-y-3 shadow-2xl animate-in zoom-in-95">

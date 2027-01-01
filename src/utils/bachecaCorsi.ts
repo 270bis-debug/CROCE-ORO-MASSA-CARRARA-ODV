@@ -7,14 +7,24 @@ export interface NotificaBachecaRecord {
     | 'nuovo_post'
     | 'nuovo_corso'
     | 'nuovo_commento'
+    | 'nuovo_like_post'
     | 'nuovo_sondaggio'
     | 'nuova_convocazione'
     | 'modifica_movimento_magazzino';
+  sottoTipo?: 'commento' | 'menzione' | 'menzione_tutti' | 'risposta' | 'like_post';
   postId: string;
   postTitolo: string;
   messaggio: string;
   autoreCommento?: string;
+  autoreCommentoId?: string;
+  autoreLike?: string;
+  autoreLikeId?: string;
   testoCommento?: string;
+  menzioniIds?: string[];
+  menzioniNomi?: string[];
+  taggaTutti?: boolean;
+  rispostaAAutoreId?: string;
+  rispostaAAutoreNome?: string;
   destinatariVolontariIds?: string[];
   destinatariVolontariNomi?: string[];
   dataInizio?: string;

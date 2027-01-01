@@ -40,7 +40,12 @@ import { ComunicazioneBacheca, CorsoFormazione, SedeAssociativaCompleta } from '
 import { Volontario } from '../DatabaseVolontariModal';
 import { CroceOroLogo } from '../CroceOroLogo';
 import { inviaNotificaModificaAdmin } from '../../utils/notificaModificaAdmin';
-import { CommentiBachecaPost, BachecaInteractionMeta } from '../bacheca/CommentiBachecaPost';
+import {
+  CommentiBachecaPost,
+  BachecaInteractionMeta,
+  NotificaCommentoBachecaPayload,
+  NotificaLikePostBachecaPayload
+} from '../bacheca/CommentiBachecaPost';
 import { sortComunicazioniBacheca } from '../../utils/bachecaSort';
 import { authFetch } from '../../utils/apiAuthFetch';
 import { realtime } from '../../services/realtime';
@@ -485,32 +490,62 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
     setModaleAperta(false);
   };
 
-  // Aggiornamento singolo post (likes, commenti, risposte) con notifica mirata e deduplicata
+  // Aggiornamento singolo post (likes, commenti, risposte, tag @account/@tutti) con notifica mirata e deduplicata
   const handleAggiornaSingoloPost = (
     postAggiornato: ComunicazioneBacheca,
-    notificaCommento?: {
-      destinatariNomi: string[];
-      destinatariIds: string[];
-      testoCommento: string;
-      autoreCommentoId?: string;
-    },
-    interactionMeta?: BachecaInteractionMeta
+    notificaCommento?: NotificaCommentoBachecaPayload,
+    interactionMeta?: BachecaInteractionMeta,
+    notificaLikePost?: NotificaLikePostBachecaPayload
   ) => {
     const aggiornate = comunicazioni.map((c) =>
       c.id === postAggiornato.id ? { ...postAggiornato, updatedAt: Date.now() } : c
     );
-    const authorIdEff = notificaCommento?.autoreCommentoId || operatoreId;
+    const authorIdEff = notificaCommento?.autoreCommentoId || notificaLikePost?.autoreLikeId || operatoreId;
     if (notificaCommento) {
+      const autoreCommNome = interactionMeta?.autoreNome || operatoreCorrente;
+      const preview = notificaCommento.testoCommento.substring(0, 90);
+      const messaggioNotif =
+        notificaCommento.sottoTipo === 'menzione_tutti'
+          ? `${autoreCommNome} ha taggato @tutti su "${postAggiornato.titolo}": "${preview}"`
+          : notificaCommento.sottoTipo === 'menzione'
+          ? `${autoreCommNome} ha taggato ${notificaCommento.menzioniNomi?.map((n) => `@${n}`).join(', ') || 'un account'} su "${postAggiornato.titolo}": "${preview}"`
+          : notificaCommento.sottoTipo === 'risposta'
+          ? `${autoreCommNome} ha risposto a ${notificaCommento.rispostaAAutoreNome || 'un commento'} su "${postAggiornato.titolo}": "${preview}"`
+          : `Nuovo commento di ${autoreCommNome} su "${postAggiornato.titolo}": "${preview}"`;
+
       const notifPayload = {
+        id: `bacheca-comm-${interactionMeta?.commentId || Date.now()}`,
         tipo: 'nuovo_commento' as const,
+        sottoTipo: notificaCommento.sottoTipo,
         postId: postAggiornato.id,
         postTitolo: postAggiornato.titolo,
-        autoreCommento: operatoreCorrente,
+        autoreCommento: autoreCommNome,
         autoreCommentoId: authorIdEff,
         testoCommento: notificaCommento.testoCommento,
+        menzioniIds: notificaCommento.menzioniIds,
+        menzioniNomi: notificaCommento.menzioniNomi,
+        taggaTutti: notificaCommento.taggaTutti,
+        rispostaAAutoreId: notificaCommento.rispostaAAutoreId,
+        rispostaAAutoreNome: notificaCommento.rispostaAAutoreNome,
+        sezioneTargetId: notificaCommento.sezioneTargetId || postAggiornato.sezioneTargetId || 'tutte',
         destinatariVolontariNomi: notificaCommento.destinatariNomi,
         destinatariVolontariIds: notificaCommento.destinatariIds,
-        messaggio: `Nuovo commento di ${operatoreCorrente} su "${postAggiornato.titolo}": "${notificaCommento.testoCommento.substring(0, 80)}"`
+        messaggio: messaggioNotif
+      };
+      onAggiornaComunicazioni(aggiornate, { notifica: notifPayload });
+    } else if (notificaLikePost) {
+      const notifPayload = {
+        id: `bacheca-like-${postAggiornato.id}-${authorIdEff || Date.now()}-${Date.now()}`,
+        tipo: 'nuovo_like_post' as const,
+        sottoTipo: 'like_post' as const,
+        postId: postAggiornato.id,
+        postTitolo: postAggiornato.titolo,
+        autoreLike: notificaLikePost.autoreLikeNome || operatoreCorrente,
+        autoreLikeId: notificaLikePost.autoreLikeId || authorIdEff,
+        destinatariVolontariNomi: notificaLikePost.destinatariNomi,
+        destinatariVolontariIds: notificaLikePost.destinatariIds,
+        soloInApp: true,
+        messaggio: `${notificaLikePost.autoreLikeNome || operatoreCorrente} ha messo Mi piace al tuo post "${postAggiornato.titolo}".`
       };
       onAggiornaComunicazioni(aggiornate, { notifica: notifPayload });
     } else {
@@ -1519,6 +1554,7 @@ export const SezioneBacheca: React.FC<SezioneBachecaProps> = ({
                     currentUserRuolo={isAdmin ? 'Amministratore' : isPresidente ? 'Presidente' : 'Operatore'}
                     isAdmin={Boolean(isAdmin)}
                     isPresidente={Boolean(isPresidente)}
+                    volontari={volontari}
                     onAggiornaPost={handleAggiornaSingoloPost}
                     mostraCommentiIniziali={true}
                   />

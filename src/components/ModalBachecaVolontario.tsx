@@ -25,7 +25,12 @@ import {
 } from 'lucide-react';
 import { ComunicazioneBacheca, CorsoFormazione, SedeAssociativaCompleta } from '../types/adminTypes';
 import { CroceOroLogo } from './CroceOroLogo';
-import { CommentiBachecaPost, BachecaInteractionMeta } from './bacheca/CommentiBachecaPost';
+import {
+  CommentiBachecaPost,
+  BachecaInteractionMeta,
+  NotificaCommentoBachecaPayload,
+  NotificaLikePostBachecaPayload
+} from './bacheca/CommentiBachecaPost';
 import {
   ImmaginePostProtetta,
   ModalVisualizzatoreProtetto,
@@ -58,6 +63,7 @@ interface ModalBachecaVolontarioProps {
   sezioneVolontarioId?: string;
   sezioniVolontarioIds?: string[];
   sedi?: SedeAssociativaCompleta[];
+  volontari?: Array<Record<string, any>>;
   highlightPostId?: string | null;
   onClearHighlight?: () => void;
   onDismissAutoReleaseNote?: (postId: string) => void;
@@ -78,6 +84,7 @@ export const ModalBachecaVolontario: React.FC<ModalBachecaVolontarioProps> = ({
   sezioneVolontarioNome,
   sezioneVolontarioId,
   sezioniVolontarioIds,
+  volontari = [],
   highlightPostId = null,
   onClearHighlight,
   onDismissAutoReleaseNote
@@ -333,31 +340,61 @@ export const ModalBachecaVolontario: React.FC<ModalBachecaVolontarioProps> = ({
     setTimeout(() => setAvvisoBacheca(null), 3500);
   };
 
-  // Aggiornamento singolo post (likes, commenti, risposte) con invio garantito anche da smartphone senza Google Auth
+  // Aggiornamento singolo post (likes, commenti, risposte, tag @account/@tutti) con invio garantito anche da smartphone senza Google Auth
   const handleAggiornaSingoloPost = (
     postAggiornato: ComunicazioneBacheca,
-    notificaCommento?: {
-      destinatariNomi: string[];
-      destinatariIds: string[];
-      testoCommento: string;
-      autoreCommentoId?: string;
-    },
-    interactionMeta?: BachecaInteractionMeta
+    notificaCommento?: NotificaCommentoBachecaPayload,
+    interactionMeta?: BachecaInteractionMeta,
+    notificaLikePost?: NotificaLikePostBachecaPayload
   ) => {
     const aggiornate = comunicazioni.map((c) =>
       c.id === postAggiornato.id ? { ...postAggiornato, updatedAt: Date.now() } : c
     );
     if (notificaCommento) {
+      const autoreCommNome = interactionMeta?.autoreNome || volontarioNome;
+      const preview = notificaCommento.testoCommento.substring(0, 90);
+      const messaggioNotif =
+        notificaCommento.sottoTipo === 'menzione_tutti'
+          ? `${autoreCommNome} ha taggato @tutti su "${postAggiornato.titolo}": "${preview}"`
+          : notificaCommento.sottoTipo === 'menzione'
+          ? `${autoreCommNome} ha taggato ${notificaCommento.menzioniNomi?.map((n) => `@${n}`).join(', ') || 'un account'} su "${postAggiornato.titolo}": "${preview}"`
+          : notificaCommento.sottoTipo === 'risposta'
+          ? `${autoreCommNome} ha risposto a ${notificaCommento.rispostaAAutoreNome || 'un commento'} su "${postAggiornato.titolo}": "${preview}"`
+          : `Nuovo commento di ${autoreCommNome} su "${postAggiornato.titolo}": "${preview}"`;
+
       const notifPayload = {
+        id: `bacheca-comm-${interactionMeta?.commentId || Date.now()}`,
         tipo: 'nuovo_commento' as const,
+        sottoTipo: notificaCommento.sottoTipo,
         postId: postAggiornato.id,
         postTitolo: postAggiornato.titolo,
-        autoreCommento: interactionMeta?.autoreNome || volontarioNome,
+        autoreCommento: autoreCommNome,
         autoreCommentoId: notificaCommento.autoreCommentoId || volontarioId,
         testoCommento: notificaCommento.testoCommento,
+        menzioniIds: notificaCommento.menzioniIds,
+        menzioniNomi: notificaCommento.menzioniNomi,
+        taggaTutti: notificaCommento.taggaTutti,
+        rispostaAAutoreId: notificaCommento.rispostaAAutoreId,
+        rispostaAAutoreNome: notificaCommento.rispostaAAutoreNome,
+        sezioneTargetId: notificaCommento.sezioneTargetId || postAggiornato.sezioneTargetId || 'tutte',
         destinatariVolontariNomi: notificaCommento.destinatariNomi,
         destinatariVolontariIds: notificaCommento.destinatariIds,
-        messaggio: `Nuovo commento di ${interactionMeta?.autoreNome || volontarioNome} su "${postAggiornato.titolo}": "${notificaCommento.testoCommento.substring(0, 80)}"`
+        messaggio: messaggioNotif
+      };
+      onAggiornaComunicazioni?.(aggiornate, { notifica: notifPayload });
+    } else if (notificaLikePost) {
+      const notifPayload = {
+        id: `bacheca-like-${postAggiornato.id}-${notificaLikePost.autoreLikeId || volontarioId || Date.now()}-${Date.now()}`,
+        tipo: 'nuovo_like_post' as const,
+        sottoTipo: 'like_post' as const,
+        postId: postAggiornato.id,
+        postTitolo: postAggiornato.titolo,
+        autoreLike: notificaLikePost.autoreLikeNome || volontarioNome,
+        autoreLikeId: notificaLikePost.autoreLikeId || volontarioId,
+        destinatariVolontariNomi: notificaLikePost.destinatariNomi,
+        destinatariVolontariIds: notificaLikePost.destinatariIds,
+        soloInApp: true,
+        messaggio: `${notificaLikePost.autoreLikeNome || volontarioNome} ha messo Mi piace al tuo post "${postAggiornato.titolo}".`
       };
       onAggiornaComunicazioni?.(aggiornate, { notifica: notifPayload });
     } else {
@@ -864,6 +901,7 @@ export const ModalBachecaVolontario: React.FC<ModalBachecaVolontarioProps> = ({
             currentUserRuolo={isAdmin ? 'Amministratore' : isPresidente ? 'Presidente' : 'Volontario'}
             isAdmin={Boolean(isAdmin)}
             isPresidente={Boolean(isPresidente)}
+            volontari={volontari}
             onAggiornaPost={handleAggiornaSingoloPost}
             mostraCommentiIniziali={true}
           />

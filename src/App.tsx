@@ -19585,7 +19585,101 @@ KM TOTALI: ${kmTot} KM`;
                 (adminNome && commAuthorName === adminNome)));
           if (isSelfComment) return;
 
-          // Controlla se l'utente corrente fa parte dei destinatari deduplicati (autore del post o commentatori precedenti)
+          const destNomi: string[] = (notif.destinatariVolontariNomi || [])
+            .map((n: string) => (n || '').trim().toLowerCase())
+            .filter(Boolean);
+          const destIds: string[] = (notif.destinatariVolontariIds || [])
+            .map((id: string) => String(id || '').trim())
+            .filter(Boolean);
+          const menzNomi: string[] = (notif.menzioniNomi || [])
+            .map((n: string) => (n || '').trim().toLowerCase())
+            .filter(Boolean);
+          const menzIds: string[] = (notif.menzioniIds || [])
+            .map((id: string) => String(id || '').trim())
+            .filter(Boolean);
+          const isCurrentAdmin = ruoloRef.current === 'admin';
+          const isRootAdmin = isCurrentAdmin && !utenteCentraleRef.current?.id && !volIdCorrente;
+          const activeVolId = volIdCorrente || utenteCentraleRef.current?.id || '';
+          const volCorrente = activeVolId
+            ? volontariRef.current.find((v) => v.id === activeVolId)
+            : undefined;
+
+          const matchesAdminAlias =
+            isCurrentAdmin &&
+            (destIds.some((id) => id === 'admin' || id === 'vol-admin' || id === 'admin-centrale-root') ||
+              destNomi.some(
+                (n) =>
+                  n.includes('amministrator') ||
+                  n.includes('direzione') ||
+                  n.includes('centrale') ||
+                  n === 'admin'
+              ));
+
+          const isDirectlyTagged =
+            (volIdCorrente && menzIds.includes(volIdCorrente)) ||
+            (adminId && menzIds.includes(adminId)) ||
+            (volNomeCorrente && menzNomi.some((n) => n === volNomeCorrente || n.includes(volNomeCorrente) || volNomeCorrente.includes(n))) ||
+            (adminNome && menzNomi.some((n) => n === adminNome || n.includes(adminNome) || adminNome.includes(n)));
+
+          const replyTargetId = String(notif.rispostaAAutoreId || '').trim();
+          const replyTargetNome = String(notif.rispostaAAutoreNome || '').trim().toLowerCase();
+          const isReplyTarget =
+            (replyTargetId && accountKey && replyTargetId === accountKey) ||
+            (!replyTargetId &&
+              replyTargetNome &&
+              ((volNomeCorrente && replyTargetNome === volNomeCorrente) ||
+                (adminNome && replyTargetNome === adminNome)));
+
+          let isTuttiTarget = false;
+          if (notif.taggaTutti && accountKey) {
+            const targetSecId = String(notif.sezioneTargetId || '').trim();
+            const isSezioneSpecifica = Boolean(targetSecId && targetSecId !== 'tutte');
+            if (!isSezioneSpecifica || isRootAdmin) {
+              isTuttiTarget = true;
+            } else if (volCorrente) {
+              isTuttiTarget = isVolontarioInSezione(volCorrente, targetSecId, true);
+            }
+          }
+
+          const isDestinatario =
+            isDirectlyTagged ||
+            isReplyTarget ||
+            isTuttiTarget ||
+            (volIdCorrente && destIds.includes(volIdCorrente)) ||
+            (volNomeCorrente && destNomi.some((n) => n.includes(volNomeCorrente) || volNomeCorrente.includes(n))) ||
+            (adminId && destIds.includes(adminId)) ||
+            (adminNome && destNomi.some((n) => n.includes(adminNome) || adminNome.includes(n))) ||
+            matchesAdminAlias;
+
+          if (isDestinatario) {
+            const autoreLabel = notif.autoreCommento || 'un volontario';
+            const titoloNotif = isDirectlyTagged
+              ? `🏷️ ${autoreLabel} ti ha taggato in un commento`
+              : isReplyTarget
+              ? `↩️ ${autoreLabel} ha risposto al tuo commento`
+              : isTuttiTarget
+              ? `📢 ${autoreLabel} ha taggato @tutti in un commento`
+              : `💬 Nuovo commento da ${autoreLabel}`;
+
+            riceviERegistraNotifica({
+              categoria: 'commento',
+              titolo: titoloNotif,
+              messaggio: notif.messaggio || `Nuovo commento sul post "${notif.postTitolo}"`,
+              linkAzione: { tipo: 'bacheca', idRiferimento: notif.postId },
+              dedupKey: `bacheca-comm-${notif.id || `${notif.postId}-${notif.autoreCommento || ''}-${notif.messaggio || ''}`}`
+            });
+          }
+        } else if (notif.tipo === 'nuovo_like_post') {
+          const likeAuthorId = String(notif.autoreLikeId || '').trim();
+          const likeAuthorName = String(notif.autoreLike || '').trim().toLowerCase();
+          const isSelfLike =
+            (likeAuthorId && accountKey && likeAuthorId === accountKey) ||
+            (!likeAuthorId &&
+              likeAuthorName &&
+              ((volNomeCorrente && likeAuthorName === volNomeCorrente) ||
+                (adminNome && likeAuthorName === adminNome)));
+          if (isSelfLike) return;
+
           const destNomi: string[] = (notif.destinatariVolontariNomi || [])
             .map((n: string) => (n || '').trim().toLowerCase())
             .filter(Boolean);
@@ -19604,20 +19698,21 @@ KM TOTALI: ${kmTot} KM`;
                   n === 'admin'
               ));
 
-          const isDestinatario =
+          const isPostAuthor =
             (volIdCorrente && destIds.includes(volIdCorrente)) ||
-            (volNomeCorrente && destNomi.some(n => n.includes(volNomeCorrente) || volNomeCorrente.includes(n))) ||
+            (volNomeCorrente && destNomi.some((n) => n.includes(volNomeCorrente) || volNomeCorrente.includes(n))) ||
             (adminId && destIds.includes(adminId)) ||
-            (adminNome && destNomi.some(n => n.includes(adminNome) || adminNome.includes(n))) ||
+            (adminNome && destNomi.some((n) => n.includes(adminNome) || adminNome.includes(n))) ||
             matchesAdminAlias;
 
-          if (isDestinatario) {
+          if (isPostAuthor) {
+            const autoreLikeLabel = notif.autoreLike || 'un volontario';
             riceviERegistraNotifica({
               categoria: 'commento',
-              titolo: `💬 Nuovo commento da ${notif.autoreCommento || 'un volontario'}`,
-              messaggio: notif.messaggio || `Nuovo commento sul post "${notif.postTitolo}"`,
+              titolo: `❤️ A ${autoreLikeLabel} piace il tuo post`,
+              messaggio: notif.messaggio || `${autoreLikeLabel} ha messo Mi piace al tuo post "${notif.postTitolo}".`,
               linkAzione: { tipo: 'bacheca', idRiferimento: notif.postId },
-              dedupKey: `bacheca-comm-${notif.id || `${notif.postId}-${notif.autoreCommento || ''}-${notif.messaggio || ''}`}`
+              dedupKey: `bacheca-like-${notif.id || `${notif.postId}-${likeAuthorId || likeAuthorName}`}`
             });
           }
         } else if (
@@ -34282,6 +34377,7 @@ KM TOTALI: ${kmTot} KM`;
         sezioneVolontarioId={volontarioLoggatoCorrente?.sezioneAppartenenzaId || utenteCentraleLive?.sezioneAppartenenzaId || undefined}
         sezioniVolontarioIds={getSezioniAppartenenzaVolontarioIds(volontarioLoggatoCorrente || utenteCentraleLive, true)}
         sedi={sediAssociative}
+        volontari={volontari}
         highlightPostId={bachecaHighlightPostId}
         onClearHighlight={() => setBachecaHighlightPostId(null)}
         onDismissAutoReleaseNote={handleDismissAutoReleaseNote}

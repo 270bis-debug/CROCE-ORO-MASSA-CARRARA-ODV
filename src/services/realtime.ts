@@ -124,6 +124,11 @@ import { formatDateTimeItaly, formatTimeItaly } from '../utils/italianTime';
 import { mergeLoggedSessionsSafe, mergeVolontariListsSafe, normalizeDeletedIds } from '../utils/volontariMerge';
 import { mergeNotificheBachecaRecenti, NotificaBachecaRecord } from '../utils/bachecaCorsi';
 import {
+  costruisciListaAccountMenzionabili,
+  estraiMenzioniDalTesto,
+} from '../utils/bachecaMenzioni';
+import { getRegoleBachecaInterazioni } from '../utils/impostazioniMacroCategorieStore';
+import {
   normalizzaListaSediAssociative,
   mergeSediPubblicheConEsistenti,
   preservaLoghiSezioniLocali,
@@ -4103,6 +4108,7 @@ class RealtimeService {
     autoreCommentoId?: string;
     destinatariVolontariIds?: string[];
     destinatariVolontariNomi?: string[];
+    taggaTutti?: boolean;
     excludeSelfEndpoint?: boolean;
   }) {
     if (typeof window === 'undefined') return;
@@ -4168,17 +4174,45 @@ class RealtimeService {
         }
 
         const senderVolId = String(params.autoreCommentoId || '').trim();
-        if (senderVolId) destIds.delete(senderVolId);
-        serverTargetVolontariIds = Array.from(destIds);
+        if (params.taggaTutti) {
+          const targetSecId = String(params.sezioneTargetId || 'tutte').trim();
+          const isTargetedSection = Boolean(targetSecId && targetSecId !== 'tutte');
+          if (isTargetedSection) {
+            for (const v of vols) {
+              if (!v?.id || v.approvato === false || v.bloccatoPerTentativi) continue;
+              if (isVolontarioInSezione(v, targetSecId, true)) {
+                destIds.add(String(v.id));
+              }
+            }
+            if (senderVolId) destIds.delete(senderVolId);
+            serverTargetVolontariIds = Array.from(destIds);
+            serverTargetAll = false;
+          } else {
+            serverTargetAll = true;
+            serverTargetVolontariIds = undefined;
+          }
+          targetSubs = allSubs.filter((sub) => {
+            if (!sub || !sub.endpoint) return false;
+            if (shouldExcludeSelf && myEndpoint && sub.endpoint === myEndpoint) return false;
+            if (senderVolId && sub.volontarioId && String(sub.volontarioId) === senderVolId) return false;
+            if (!isTargetedSection) return true;
+            if (sub.volontarioId && destIds.has(String(sub.volontarioId))) return true;
+            if (includeAdminAndCentrale && (sub.role === 'admin' || sub.role === 'centrale')) return true;
+            return false;
+          });
+        } else {
+          if (senderVolId) destIds.delete(senderVolId);
+          serverTargetVolontariIds = Array.from(destIds);
 
-        targetSubs = allSubs.filter((sub) => {
-          if (!sub || !sub.endpoint) return false;
-          if (shouldExcludeSelf && myEndpoint && sub.endpoint === myEndpoint) return false;
-          if (senderVolId && sub.volontarioId && String(sub.volontarioId) === senderVolId) return false;
-          if (sub.volontarioId && destIds.has(String(sub.volontarioId))) return true;
-          if (includeAdminAndCentrale && (sub.role === 'admin' || sub.role === 'centrale')) return true;
-          return false;
-        });
+          targetSubs = allSubs.filter((sub) => {
+            if (!sub || !sub.endpoint) return false;
+            if (shouldExcludeSelf && myEndpoint && sub.endpoint === myEndpoint) return false;
+            if (senderVolId && sub.volontarioId && String(sub.volontarioId) === senderVolId) return false;
+            if (sub.volontarioId && destIds.has(String(sub.volontarioId))) return true;
+            if (includeAdminAndCentrale && (sub.role === 'admin' || sub.role === 'centrale')) return true;
+            return false;
+          });
+        }
       } else {
         const targetSecId = String(params.sezioneTargetId || 'tutte').trim();
         const isTargetedSection = Boolean(targetSecId && targetSecId !== 'tutte');
@@ -5325,12 +5359,28 @@ class RealtimeService {
         const commId = item.commentId || `comm-${item.interactionId}`;
         const alreadyExists = existingCommenti.some((cm: any) => cm && String(cm.id) === commId);
         if (!alreadyExists && item.testo) {
+          const regole = getRegoleBachecaInterazioni();
+          const accountReali = costruisciListaAccountMenzionabili(
+            Array.isArray(this.cloudState.volontari) ? this.cloudState.volontari : [],
+            { includiTutti: false }
+          );
+          const menzioni = estraiMenzioniDalTesto(item.testo, accountReali, {
+            consentiTagAccount: regole.tagAccount,
+            consentiTagTutti: regole.tagTutti,
+          });
+          const parentComment = item.parentCommentId
+            ? existingCommenti.find((cm: any) => cm && String(cm.id) === String(item.parentCommentId))
+            : undefined;
+          const replyTargetId = parentComment?.autoreId ? String(parentComment.autoreId).trim() : '';
+          const replyTargetNome = String(item.parentAutoreNome || parentComment?.autoreNome || '').trim();
+
           const createdMs = typeof item.createdAt?.toMillis === 'function' ? item.createdAt.toMillis() : nowTs;
           const nuovoCommento = {
             id: commId,
             postPadreId: post.id,
             ...(item.parentCommentId ? { rispostaACommentoId: item.parentCommentId } : {}),
-            ...(item.parentAutoreNome ? { rispostaANominativo: item.parentAutoreNome } : {}),
+            ...(replyTargetNome ? { rispostaANominativo: replyTargetNome } : {}),
+            ...(replyTargetId ? { rispostaAAutoreId: replyTargetId } : {}),
             autoreId: volId,
             autoreNome: volNome,
             autoreRuolo: item.volontarioRuolo || 'Volontario',
@@ -5338,46 +5388,85 @@ class RealtimeService {
             dataOra: item.dataOra || formatDateTimeItaly(undefined, false),
             timestamp: createdMs,
             likes: [],
+            ...(menzioni.menzionatiIds.length > 0 ? { menzioniIds: menzioni.menzionatiIds } : {}),
+            ...(menzioni.menzionatiNomi.length > 0 ? { menzioniNomi: menzioni.menzionatiNomi } : {}),
+            ...(menzioni.taggaTutti ? { taggaTutti: true } : {}),
           };
           const nextCommenti = [...existingCommenti, nuovoCommento];
           const nextPost = { ...post, commenti: nextCommenti, updatedAt: nowTs };
           updatedBacheca = updatedBacheca.map((c: any, idx: number) => (idx === postIdx ? nextPost : c));
           changed = true;
 
-          // Destinatari deduplicati: autore del post + tutti i commentatori precedenti (escluso il mittente)
+          // Destinatari deduplicati in base alle regole Impostazioni • Bacheca
           const destNomiSet = new Set<string>();
           const destIdsSet = new Set<string>();
-          if (post.autore && String(post.autore).trim().toLowerCase() !== volNomeNorm) {
-            destNomiSet.add(String(post.autore).trim());
-          }
-          if (post.autoreId && String(post.autoreId) !== volId) {
-            destIdsSet.add(String(post.autoreId));
-          }
-          existingCommenti.forEach((cm: any) => {
-            const aNome = String(cm?.autoreNome || '').trim();
-            const aId = String(cm?.autoreId || '').trim();
-            if (aNome && aNome.toLowerCase() !== volNomeNorm) destNomiSet.add(aNome);
-            if (aId && aId !== volId) destIdsSet.add(aId);
-          });
-
-          const notifPayload = {
-            id: `bacheca-comm-${commId}`,
-            tipo: 'nuovo_commento' as const,
-            postId: post.id,
-            postTitolo: post.titolo,
-            autoreCommento: volNome,
-            autoreCommentoId: volId,
-            testoCommento: item.testo,
-            destinatariVolontariNomi: Array.from(destNomiSet),
-            destinatariVolontariIds: Array.from(destIdsSet),
-            createdAt: createdMs,
-            messaggio: `Nuovo commento di ${volNome} su "${post.titolo}": "${item.testo.substring(0, 80)}"`,
+          const aggiungiDest = (id?: string, nome?: string) => {
+            const cId = String(id || '').trim();
+            const cNome = String(nome || '').trim();
+            if (cId && volId && cId === volId) return;
+            if (!cId && cNome && cNome.toLowerCase() === volNomeNorm) return;
+            if (cId && cId !== volId) destIdsSet.add(cId);
+            if (cNome && cNome.toLowerCase() !== volNomeNorm) destNomiSet.add(cNome);
           };
-          commentNotificationsToSend.push({
-            notifica: notifPayload,
-            postSnapshot: nextPost,
-            autoreCommentoId: volId,
-          });
+
+          if (regole.notifAutoreCommentiLike) {
+            aggiungiDest(post.autoreId, post.autore);
+          }
+          if (regole.notifMenzioniRisposte && item.parentCommentId) {
+            aggiungiDest(replyTargetId, replyTargetNome);
+          }
+          if (regole.notifMenzioniRisposte && regole.tagAccount) {
+            menzioni.menzionatiIds.forEach((id) => aggiungiDest(id, undefined));
+            menzioni.menzionatiNomi.forEach((n) => aggiungiDest(undefined, n));
+          }
+
+          const hasTagSingolo = regole.notifMenzioniRisposte && menzioni.menzionatiNomi.length > 0;
+          const hasTagTutti = regole.notifMenzioniRisposte && regole.tagTutti && menzioni.taggaTutti;
+
+          if (destIdsSet.size > 0 || destNomiSet.size > 0 || hasTagTutti) {
+            const preview = item.testo.substring(0, 90);
+            const sottoTipo = hasTagTutti
+              ? 'menzione_tutti'
+              : hasTagSingolo
+              ? 'menzione'
+              : item.parentCommentId
+              ? 'risposta'
+              : 'commento';
+            const messaggioNotif = hasTagTutti
+              ? `${volNome} ha taggato @tutti su "${post.titolo}": "${preview}"`
+              : hasTagSingolo
+              ? `${volNome} ha taggato ${menzioni.menzionatiNomi.map((n) => `@${n}`).join(', ')} su "${post.titolo}": "${preview}"`
+              : item.parentCommentId
+              ? `${volNome} ha risposto a ${replyTargetNome || 'un commento'} su "${post.titolo}": "${preview}"`
+              : `Nuovo commento di ${volNome} su "${post.titolo}": "${preview}"`;
+
+            const notifPayload = {
+              id: `bacheca-comm-${commId}`,
+              tipo: 'nuovo_commento' as const,
+              sottoTipo,
+              postId: post.id,
+              postTitolo: post.titolo,
+              autoreCommento: volNome,
+              autoreCommentoId: volId,
+              testoCommento: item.testo,
+              menzioniIds: menzioni.menzionatiIds.filter((id) => id !== volId),
+              menzioniNomi: menzioni.menzionatiNomi.filter((n) => n.toLowerCase() !== volNomeNorm),
+              taggaTutti: hasTagTutti,
+              rispostaAAutoreId: replyTargetId && replyTargetId !== volId ? replyTargetId : undefined,
+              rispostaAAutoreNome:
+                replyTargetNome && replyTargetNome.toLowerCase() !== volNomeNorm ? replyTargetNome : undefined,
+              sezioneTargetId: String(post.sezioneTargetId || 'tutte'),
+              destinatariVolontariNomi: Array.from(destNomiSet),
+              destinatariVolontariIds: Array.from(destIdsSet),
+              createdAt: createdMs,
+              messaggio: messaggioNotif,
+            };
+            commentNotificationsToSend.push({
+              notifica: notifPayload,
+              postSnapshot: nextPost,
+              autoreCommentoId: volId,
+            });
+          }
         }
       } else if (item.actionType === 'like_post' || item.actionType === 'unlike_post') {
         const likes: string[] = Array.isArray(post.likes) ? post.likes : [];
@@ -5385,10 +5474,37 @@ class RealtimeService {
           (u) => String(u) === volId || String(u).trim().toLowerCase() === volNomeNorm
         );
         if (item.actionType === 'like_post' && !hasLike) {
+          const nextPost = { ...post, likes: [...likes, volId || volNome], updatedAt: nowTs };
           updatedBacheca = updatedBacheca.map((c: any, idx: number) =>
-            idx === postIdx ? { ...c, likes: [...likes, volId || volNome], updatedAt: nowTs } : c
+            idx === postIdx ? nextPost : c
           );
           changed = true;
+
+          const regole = getRegoleBachecaInterazioni();
+          const isSelfPost =
+            (post.autoreId && volId && String(post.autoreId) === volId) ||
+            (post.autore && String(post.autore).trim().toLowerCase() === volNomeNorm);
+          if (regole.notifAutoreCommentiLike && !isSelfPost && (post.autoreId || post.autore)) {
+            const likeNotif = {
+              id: `bacheca-like-${post.id}-${volId || volNomeNorm}-${nowTs}`,
+              tipo: 'nuovo_like_post' as const,
+              sottoTipo: 'like_post' as const,
+              postId: post.id,
+              postTitolo: post.titolo,
+              autoreLike: volNome,
+              autoreLikeId: volId,
+              destinatariVolontariIds: post.autoreId ? [String(post.autoreId)] : [],
+              destinatariVolontariNomi: post.autore ? [String(post.autore).trim()] : [],
+              soloInApp: true,
+              createdAt: nowTs,
+              messaggio: `${volNome} ha messo Mi piace al tuo post "${post.titolo}".`,
+            };
+            commentNotificationsToSend.push({
+              notifica: likeNotif,
+              postSnapshot: nextPost,
+              autoreCommentoId: volId,
+            });
+          }
         } else if (item.actionType === 'unlike_post' && hasLike) {
           updatedBacheca = updatedBacheca.map((c: any, idx: number) =>
             idx === postIdx
@@ -5487,6 +5603,8 @@ class RealtimeService {
             }
           : undefined;
 
+        if (notif.soloInApp || notif.tipo === 'nuovo_like_post') continue;
+
         Promise.race([
           pubPromise,
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
@@ -5497,10 +5615,12 @@ class RealtimeService {
               postId: String(notif.postId || ''),
               titolo: String(notif.postTitolo || 'Bacheca'),
               body: String(notif.messaggio || ''),
+              sezioneTargetId: String(notif.sezioneTargetId || 'tutte'),
               autoreCommento: String(notif.autoreCommento || 'Volontario'),
               autoreCommentoId: entry.autoreCommentoId,
               destinatariVolontariIds: notif.destinatariVolontariIds,
               destinatariVolontariNomi: notif.destinatariVolontariNomi,
+              taggaTutti: Boolean(notif.taggaTutti),
               postPreview,
               excludeSelfEndpoint: false,
             })
@@ -13666,6 +13786,7 @@ class RealtimeService {
             autoreCommentoId: notifica.autoreCommentoId ? String(notifica.autoreCommentoId) : undefined,
             destinatariVolontariIds: Array.isArray(notifica.destinatariVolontariIds) ? notifica.destinatariVolontariIds : undefined,
             destinatariVolontariNomi: Array.isArray(notifica.destinatariVolontariNomi) ? notifica.destinatariVolontariNomi : undefined,
+            taggaTutti: Boolean(notifica.taggaTutti),
             excludeSelfEndpoint: true,
           })
         )

@@ -1022,6 +1022,58 @@ function buildDefaultVociMap(): Record<MacroCategoriaId, VoceImpostazioneMacro[]
         predefinita: true,
         updatedAt: BASE_SEED_TS,
       },
+      {
+        id: 'sys-bacheca-regola-tag-account',
+        macroId: 'bacheca',
+        tipo: 'regola',
+        chiaveSistema: 'bacheca_tag_account',
+        titolo: 'Tag @account Multipli nei Commenti Bacheca',
+        descrizione: 'Scrivendo il carattere "@" in un commento o in una risposta appare automaticamente la lista di tutti gli account in archivio. Dopo ogni selezione è possibile scrivere nuovamente "@" per taggare più account nello stesso commento.',
+        valore: 'Autocompletamento @ attivo • Tag multipli illimitati',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-bacheca-regola-tag-tutti',
+        macroId: 'bacheca',
+        tipo: 'regola',
+        chiaveSistema: 'bacheca_tag_tutti',
+        titolo: 'Tag @tutti nei Commenti Bacheca',
+        descrizione: 'Scrivendo "@tutti" in un commento vengono taggati e notificati tutti gli account abilitati a visualizzare quel post, rispettando la sezione target configurata.',
+        valore: 'Visibilità e notifica per tutti gli aventi diritto del post',
+        attiva: true,
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-bacheca-notif-menzioni-risposte',
+        macroId: 'bacheca',
+        tipo: 'notifica',
+        chiaveSistema: 'bacheca_notif_menzioni_risposte',
+        titolo: 'Notifica Mirata per Tag (@) e Risposte ai Commenti',
+        descrizione: 'Quando un account viene taggato con "@", quando viene scritto "@tutti" oppure quando si riceve una risposta a un proprio commento, invia una notifica in-app mirata all\'account specifico (deduplicata per utente).',
+        valore: 'In-app mirata • Esclude auto-notifiche',
+        attiva: true,
+        canaliNotifica: ['in_app', 'push'],
+        destinatari: 'Account taggati (@nome), aventi diritto del post (@tutti) e autore del commento a cui si risponde',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
+      {
+        id: 'sys-bacheca-notif-autore-commenti-like',
+        macroId: 'bacheca',
+        tipo: 'notifica',
+        chiaveSistema: 'bacheca_notif_autore_commenti_like',
+        titolo: 'Notifica all\'Autore del Post per Nuovi Commenti e Mi Piace',
+        descrizione: 'Ogni volta che viene inserito un commento o un "Mi piace" su qualsiasi post della Bacheca, invia automaticamente una notifica via app all\'autore del post (escludendo le azioni dello stesso autore).',
+        valore: 'Immediata in-app per commenti e like',
+        attiva: true,
+        canaliNotifica: ['in_app', 'push'],
+        destinatari: 'Autore del post in Bacheca',
+        predefinita: true,
+        updatedAt: BASE_SEED_TS,
+      },
     ],
     contatti: [
       {
@@ -1307,6 +1359,32 @@ export function loadImpostazioniMacroCategorie(): ImpostazioniMacroCategorieStor
     }
   } catch {}
   return buildDefaultStore();
+}
+
+export interface RegoleBachecaInterazioni {
+  tagAccount: boolean;
+  tagTutti: boolean;
+  notifMenzioniRisposte: boolean;
+  notifAutoreCommentiLike: boolean;
+}
+
+/**
+ * Legge in tempo reale lo stato delle regole Bacheca per tag @account, @tutti
+ * e notifiche mirate di menzioni, risposte, commenti e Mi Piace.
+ */
+export function getRegoleBachecaInterazioni(): RegoleBachecaInterazioni {
+  const store = loadImpostazioniMacroCategorie();
+  const voci = store.vociPerMacro?.bacheca || [];
+  const isAttiva = (chiave: string, idFallback: string): boolean => {
+    const voce = voci.find((v) => v.chiaveSistema === chiave || v.id === idFallback);
+    return voce ? voce.attiva !== false : true;
+  };
+  return {
+    tagAccount: isAttiva('bacheca_tag_account', 'sys-bacheca-regola-tag-account'),
+    tagTutti: isAttiva('bacheca_tag_tutti', 'sys-bacheca-regola-tag-tutti'),
+    notifMenzioniRisposte: isAttiva('bacheca_notif_menzioni_risposte', 'sys-bacheca-notif-menzioni-risposte'),
+    notifAutoreCommentiLike: isAttiva('bacheca_notif_autore_commenti_like', 'sys-bacheca-notif-autore-commenti-like'),
+  };
 }
 
 export function saveImpostazioniMacroCategorie(

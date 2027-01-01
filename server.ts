@@ -5685,16 +5685,18 @@ async function startServer() {
                   notificheBachecaRecenti: state.notificheBachecaRecenti || []
                 });
 
-                // WebPush di cortesia SOLO se non è una notifica strettamente solo in-app
-                if (!notif.soloInApp) {
+                // WebPush di cortesia SOLO se non è una notifica strettamente solo in-app (es. like)
+                if (!notif.soloInApp && notif.tipo !== 'nuovo_like_post') {
                   try {
                     const pushTitle =
                       notif.tipo === 'nuovo_commento'
-                        ? '💬 Nuovo commento in bacheca'
+                        ? notif.taggaTutti
+                          ? '📢 @tutti menzionato in bacheca'
+                          : '💬 Nuovo commento in bacheca'
                         : notif.tipo === 'nuovo_corso'
                         ? `🎓 Corso in Bacheca: ${notif.postTitolo || ''}`
                         : `📢 Bacheca: ${notif.postTitolo || 'Nuova comunicazione'}`;
-                    if (Array.isArray(notif.destinatariVolontariIds) && notif.destinatariVolontariIds.length > 0) {
+                    if (!notif.taggaTutti && Array.isArray(notif.destinatariVolontariIds) && notif.destinatariVolontariIds.length > 0) {
                       notif.destinatariVolontariIds.forEach((volId: string) => {
                         sendPushNotificationToVolunteer(volId, {
                           title: pushTitle,
@@ -7372,16 +7374,18 @@ async function startServer() {
           notificheBachecaRecenti: state.notificheBachecaRecenti || []
         });
 
-        // Invio WebPush ai destinatari mirati SOLO se non è contrassegnata come solo in-app
-        if (!notif.soloInApp) {
+        // Invio WebPush ai destinatari mirati SOLO se non è contrassegnata come solo in-app (es. like)
+        if (!notif.soloInApp && notif.tipo !== 'nuovo_like_post') {
           try {
             const pushTitle =
               notif.tipo === 'nuovo_commento'
-                ? '💬 Nuovo commento in bacheca'
+                ? notif.taggaTutti
+                  ? '📢 @tutti menzionato in bacheca'
+                  : '💬 Nuovo commento in bacheca'
                 : notif.tipo === 'nuovo_corso'
                 ? `🎓 Corso in Bacheca: ${notif.postTitolo || ''}`
                 : `📢 Bacheca: ${notif.postTitolo || 'Nuova comunicazione'}`;
-            if (Array.isArray(notif.destinatariVolontariIds) && notif.destinatariVolontariIds.length > 0) {
+            if (!notif.taggaTutti && Array.isArray(notif.destinatariVolontariIds) && notif.destinatariVolontariIds.length > 0) {
               notif.destinatariVolontariIds.forEach((volId: string) => {
                 sendPushNotificationToVolunteer(volId, {
                   title: pushTitle,

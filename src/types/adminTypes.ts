@@ -981,6 +981,7 @@ export interface CommentoBacheca {
   postPadreId: string;
   rispostaACommentoId?: string; // ID del commento a cui si risponde (annidamento risposte)
   rispostaANominativo?: string; // Nome della persona a cui si risponde
+  rispostaAAutoreId?: string; // ID dell'account autore del commento a cui si risponde
   autoreId?: string;
   autoreNome: string;
   autoreRuolo?: string; // 'Amministratore', 'Presidente', 'Volontario'
@@ -988,6 +989,9 @@ export interface CommentoBacheca {
   dataOra: string; // HH:mm del DD/MM/YYYY
   timestamp: number;
   likes?: string[]; // Array di nominativi o ID degli utenti che hanno messo like al commento
+  menzioniIds?: string[]; // ID degli account taggati con @nome
+  menzioniNomi?: string[]; // Nominativi degli account taggati con @nome
+  taggaTutti?: boolean; // True se il commento contiene @tutti
 }
 
 export interface PresaVisioneBacheca {
