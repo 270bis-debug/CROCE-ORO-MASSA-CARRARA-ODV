@@ -48,6 +48,8 @@ import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNom
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
 import { isVolontarioDipendente } from '../../utils/tipiTurno';
 import { estraiNotaDiDebitoDaPdf, RisultatoParsingNotaPdf } from '../../utils/ripristinoNotaDiDebitoPdf';
+import { estraiRicevutaDaPdf, RisultatoParsingRicevutaPdf } from '../../utils/ripristinoRicevutaPdf';
+import { ModalDataIncassoNota } from './ModalDataIncassoNota';
 import {
   TesseraAssociativa,
   NotaDiDebito,
@@ -623,8 +625,17 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [filtroStatoRicevuta, setFiltroStatoRicevuta] = useState<'tutte' | 'Emessa' | 'Annullata'>('tutte');
   const [modaleNuovaRicevutaAperta, setModaleNuovaRicevutaAperta] = useState(false);
   const [editingRicevutaId, setEditingRicevutaId] = useState<string | null>(null);
+  const [formRicNumeroProgressivo, setFormRicNumeroProgressivo] = useState('');
   const [formRicTipologia, setFormRicTipologia] = useState<RicevutaContabile['tipologia']>('Erogazione Liberale / Donazione');
   const [formRicData, setFormRicData] = useState<string>(() => formatISODateItaly());
+  // Modale Recupero Ricevuta da PDF già emesso dal sistema
+  const [modaleRecuperaRicevutaPdfAperta, setModaleRecuperaRicevutaPdfAperta] = useState(false);
+  const [recuperoRicCaricando, setRecuperoRicCaricando] = useState(false);
+  const [recuperoRicErrore, setRecuperoRicErrore] = useState<string | null>(null);
+  const [recuperoRicRisultato, setRecuperoRicRisultato] = useState<RisultatoParsingRicevutaPdf | null>(null);
+  const [recuperoRicSostituisciDuplicato, setRecuperoRicSostituisciDuplicato] = useState(false);
+  // Modale selezione data incasso (mini calendario / DD/MM/YYYY) per Note di Debito
+  const [notaPerIncasso, setNotaPerIncasso] = useState<NotaDiDebito | null>(null);
   const [formRicIntestatario, setFormRicIntestatario] = useState('');
   const [formRicCfPiva, setFormRicCfPiva] = useState('');
   const [formRicIndirizzo, setFormRicIndirizzo] = useState('');
@@ -654,6 +665,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
         if (modaleNuovaDonazioneAperta) setModaleNuovaDonazioneAperta(false);
         if (modaleNuovaTesseraAperta) setModaleNuovaTesseraAperta(false);
         if (modaleNuovaRicevutaAperta) setModaleNuovaRicevutaAperta(false);
+        if (modaleRecuperaRicevutaPdfAperta) setModaleRecuperaRicevutaPdfAperta(false);
+        if (notaPerIncasso) setNotaPerIncasso(null);
         if (ricevutaDaAnnullare) setRicevutaDaAnnullare(null);
         if (tesseraDaAnnullare) setTesseraDaAnnullare(null);
         if (meseDettaglioSelezionato) setMeseDettaglioSelezionato(null);
@@ -668,6 +681,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     modaleNuovaDonazioneAperta,
     modaleNuovaTesseraAperta,
     modaleNuovaRicevutaAperta,
+    modaleRecuperaRicevutaPdfAperta,
+    notaPerIncasso,
     ricevutaDaAnnullare,
     tesseraDaAnnullare,
     meseDettaglioSelezionato,
@@ -2073,6 +2088,13 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   // Emissione, Modifica, Annullamento e Rimozione Ricevute Contabili (Sotto-sezione 9)
   const apriModaleNuovaRicevuta = () => {
     setEditingRicevutaId(null);
+    const annoCorrente = getCurrentYearItaly();
+    const maxProg = listaRicevute.reduce((acc, r) => {
+      const m = (r.numeroProgressivo || '').match(new RegExp(`RIC-${annoCorrente}/(\\d+)`));
+      const num = m ? parseInt(m[1], 10) : 0;
+      return num > acc ? num : acc;
+    }, 0);
+    setFormRicNumeroProgressivo(`RIC-${annoCorrente}/${String(maxProg + 1).padStart(3, '0')}`);
     setFormRicTipologia('Erogazione Liberale / Donazione');
     setFormRicData(formatISODateItaly());
     setFormRicIntestatario('');
@@ -2097,6 +2119,7 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
 
   const apriModificaRicevuta = (r: RicevutaContabile) => {
     setEditingRicevutaId(r.id);
+    setFormRicNumeroProgressivo(r.numeroProgressivo || '');
     setFormRicTipologia(r.tipologia);
     setFormRicData(r.dataEmissione || formatISODateItaly());
     setFormRicIntestatario(r.intestatario || '');
@@ -2156,7 +2179,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       return num > acc ? num : acc;
     }, 0);
     const numeroProgressivo =
-      existingRic?.numeroProgressivo || `RIC-${annoCorrente}/${String(maxProg + 1).padStart(3, '0')}`;
+      formRicNumeroProgressivo.trim() ||
+      existingRic?.numeroProgressivo ||
+      `RIC-${annoCorrente}/${String(maxProg + 1).padStart(3, '0')}`;
 
     const metodoCustomSel = metodiPerPagamenti.find((m) => formattaEtichettaMetodoPagamento(m) === formRicMetodo);
     const isPoste = !metodoCustomSel && (formRicMetodo.includes('Poste') || formRicMetodo.includes('00001007035676') || formRicMetodo.includes('C/C Postale'));
@@ -2257,6 +2282,104 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
         ? `Ricevuta ${nuovaRicevuta.numeroProgressivo} salvata e collegata al servizio ${rifSrv} in archivio.`
         : `Ricevuta ${nuovaRicevuta.numeroProgressivo} salvata in archivio con successo.`
     );
+  };
+
+  // Recupero Ricevuta Contabile già emessa dal sistema tramite caricamento PDF
+  const ricevutaDuplicataRecupero = recuperoRicRisultato
+    ? listaRicevute.find(
+        (r) =>
+          String(r.numeroProgressivo || '').trim().toUpperCase() ===
+          String(recuperoRicRisultato.ricevuta.numeroProgressivo || '').trim().toUpperCase()
+      )
+    : undefined;
+
+  const handleCaricaPdfRicevutaDaRecuperare = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRecuperoRicErrore(null);
+    setRecuperoRicRisultato(null);
+    setRecuperoRicCaricando(true);
+    try {
+      const res = await estraiRicevutaDaPdf(file, operatoreCorrente);
+      setRecuperoRicRisultato(res);
+      const dup = listaRicevute.find(
+        (r) =>
+          String(r.numeroProgressivo || '').trim().toUpperCase() ===
+          String(res.ricevuta.numeroProgressivo || '').trim().toUpperCase()
+      );
+      setRecuperoRicSostituisciDuplicato(Boolean(dup));
+    } catch (err: any) {
+      setRecuperoRicErrore(err?.message || 'Impossibile leggere il PDF selezionato.');
+    } finally {
+      setRecuperoRicCaricando(false);
+    }
+  };
+
+  const handleApriRicevutaRecuperataNelModulo = () => {
+    if (!recuperoRicRisultato) return;
+    const r = recuperoRicRisultato.ricevuta;
+    setEditingRicevutaId(
+      recuperoRicSostituisciDuplicato && ricevutaDuplicataRecupero ? ricevutaDuplicataRecupero.id : null
+    );
+    setFormRicNumeroProgressivo(r.numeroProgressivo || '');
+    setFormRicTipologia(r.tipologia || 'Erogazione Liberale / Donazione');
+    setFormRicData(r.dataEmissione || formatISODateItaly());
+    setFormRicIntestatario(r.intestatario || '');
+    setFormRicCfPiva(r.codiceFiscalePartitaIva || '');
+    setFormRicIndirizzo(r.indirizzoIntestatario || '');
+    setFormRicTelefono(r.telefonoIntestatario || '');
+    setFormRicEmail(r.emailDestinatario || '');
+    setFormRicEmailNonDisponibile(Boolean(r.emailNonDisponibile));
+    setFormRicPec(r.pecDestinatario || '');
+    setFormRicPecNonDisponibile(Boolean(r.pecNonDisponibile));
+    setFormRicCausale(r.causale || '');
+    setFormRicRiferimento(r.codiceServizioRiferimento || '');
+    setFormRicServizioCollegatoId(r.servizioCollegatoId || '');
+    setRicercaServizioRicevuta('');
+    setFormRicAggiornaServizioArchivio(true);
+    setFormRicImporto(r.importoTotale > 0 ? String(r.importoTotale) : '');
+    setFormRicMetodo(r.metodoPagamento || 'Contanti');
+    setFormRicNote(r.note || '');
+    setFormRicCategoriaVet(r.categoriaContabilitaVeterinaria || '');
+    setModaleRecuperaRicevutaPdfAperta(false);
+    setModaleNuovaRicevutaAperta(true);
+  };
+
+  const handleRipristinaRicevutaDirettamenteInArchivio = () => {
+    if (!recuperoRicRisultato) return;
+    const r = recuperoRicRisultato.ricevuta;
+    let prossimaLista: RicevutaContabile[];
+    if (recuperoRicSostituisciDuplicato && ricevutaDuplicataRecupero) {
+      prossimaLista = listaRicevute.map((item) =>
+        item.id === ricevutaDuplicataRecupero.id
+          ? { ...r, id: `ric-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` }
+          : item
+      );
+    } else {
+      prossimaLista = [r, ...listaRicevute];
+    }
+    salvaRicevuteContabilita(prossimaLista);
+    onNotificaRadio?.(
+      `♻️ RICEVUTA RIPRISTINATA: Recuperata ricevuta ${r.numeroProgressivo} (€ ${Number(r.importoTotale || 0).toFixed(2)}) per ${r.intestatario} da ${operatoreCorrente}`,
+      'sistema'
+    );
+    if (!isAdmin) {
+      inviaNotificaModificaAdmin(
+        'contabilita',
+        'Ripristino ricevuta da PDF',
+        `Ripristinata ricevuta ${r.numeroProgressivo} del ${r.dataEmissione} a ${r.intestatario} (€ ${Number(r.importoTotale || 0).toFixed(2)}) dal PDF "${recuperoRicRisultato.nomeFile}"`,
+        operatoreCorrente
+      );
+    }
+    mostraAvviso(
+      recuperoRicSostituisciDuplicato && ricevutaDuplicataRecupero
+        ? `Ricevuta ${r.numeroProgressivo} ripristinata in archivio (sostituita la versione precedente).`
+        : `Ricevuta ${r.numeroProgressivo} ripristinata in archivio con successo.`
+    );
+    setModaleRecuperaRicevutaPdfAperta(false);
+    setRecuperoRicRisultato(null);
+    setRecuperoRicErrore(null);
   };
 
   const handleConfermaAnnullaRicevuta = () => {
@@ -2464,29 +2587,40 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     mostraAvviso(`Richiesta di ${req.richiestaDa} contrassegnata come rifiutata.`);
   };
 
-  const handleSegnaSaldata = (nota: NotaDiDebito) => {
+  const handleSegnaSaldata = (nota: NotaDiDebito, dataIncassoIso?: string) => {
+    const dataEffettivaIso =
+      dataIncassoIso && /^\d{4}-\d{2}-\d{2}$/.test(dataIncassoIso)
+        ? dataIncassoIso
+        : formatISODateItaly();
+    const [yyyy, mm, dd] = dataEffettivaIso.split('-');
+    const dataDisplay = `${dd}/${mm}/${yyyy}`;
+
     const aggiornate = noteDiDebito.map((n) => {
       if (n.id === nota.id) {
         return {
           ...n,
           stato: 'Saldata' as const,
-          dataIncasso: formatISODateItaly()
+          dataIncasso: dataEffettivaIso
         };
       }
       return n;
     });
 
     onAggiornaNoteDiDebito(aggiornate);
-    onNotificaRadio?.(`💰 NOTA DI DEBITO INCASSATA: Saldata la nota ${nota.numeroProgressivo} (€ ${nota.importoTotale.toFixed(2)}) da ${nota.debitoreIntestatario}`, 'sistema');
+    setNotaPerIncasso(null);
+    onNotificaRadio?.(
+      `💰 NOTA DI DEBITO INCASSATA: Saldata la nota ${nota.numeroProgressivo} (€ ${nota.importoTotale.toFixed(2)}) da ${nota.debitoreIntestatario} in data ${dataDisplay}`,
+      'sistema'
+    );
     if (!isAdmin) {
       inviaNotificaModificaAdmin(
         'contabilita',
         'Nota di debito saldata',
-        `Registrato pagamento nota ${nota.numeroProgressivo} da ${nota.debitoreIntestatario} per € ${nota.importoTotale.toFixed(2)}`,
+        `Registrato pagamento nota ${nota.numeroProgressivo} da ${nota.debitoreIntestatario} per € ${nota.importoTotale.toFixed(2)} (incasso: ${dataDisplay})`,
         operatoreCorrente
       );
     }
-    mostraAvviso(`Nota di Debito ${nota.numeroProgressivo} registrata come SALDATA / INCASSATA.`);
+    mostraAvviso(`Nota di Debito ${nota.numeroProgressivo} registrata come SALDATA / INCASSATA in data ${dataDisplay}.`);
   };
 
   const handleSollecitaPagamento = (nota: NotaDiDebito) => {
@@ -4301,9 +4435,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                             {!isSaldata && (
                               <button
                                 type="button"
-                                onClick={() => handleSegnaSaldata(n)}
+                                onClick={() => setNotaPerIncasso(n)}
                                 className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer shadow-sm"
-                                title="Segna come Incassata"
+                                title="Segna come Incassata scegliendo la data"
                               >
                                 Incassata
                               </button>
@@ -6320,14 +6454,31 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={apriModaleNuovaRicevuta}
-                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer shrink-0"
-              >
-                <PlusCircle className="w-4 h-4" />
-                <span>Emetti Nuova Ricevuta</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecuperoRicErrore(null);
+                    setRecuperoRicRisultato(null);
+                    setRecuperoRicSostituisciDuplicato(false);
+                    setModaleRecuperaRicevutaPdfAperta(true);
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-emerald-300 font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer transition-colors"
+                  title="Recupera e reinserisci una Ricevuta già emessa con il sistema (es. cancellata per errore) caricando il suo PDF"
+                >
+                  <RotateCcw className="w-4 h-4 text-emerald-400" />
+                  <span>Recupera da PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={apriModaleNuovaRicevuta}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer shrink-0"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  <span>Emetti Nuova Ricevuta</span>
+                </button>
+              </div>
             </div>
 
             {/* Ricerca e Filtri */}
@@ -6871,6 +7022,19 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             {/* Form Scrollabile */}
             <form onSubmit={handleEmettiRicevutaContabile} className="flex flex-col flex-1 min-h-0 mt-3">
               <div className="flex-1 overflow-y-auto pr-1 sm:pr-2 space-y-3.5 text-xs py-1 overscroll-contain">
+                {/* NUMERO PROGRESSIVO (modificabile per ripristino ricevute storiche) */}
+                <div className="bg-slate-950/90 border border-emerald-500/35 rounded-2xl p-3">
+                  <label className="block text-[10px] font-bold text-slate-300 uppercase mb-1">
+                    Numero Ricevuta
+                  </label>
+                  <input
+                    type="text"
+                    value={formRicNumeroProgressivo}
+                    onChange={(e) => setFormRicNumeroProgressivo(e.target.value)}
+                    placeholder="es. RIC-2026/001"
+                    className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-emerald-300 font-mono focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
                 {/* COLLEGAMENTO OPZIONALE A SERVIZIO GIÀ SVOLTO IN ARCHIVIO (come Donazioni e Note di Debito) */}
                 <div className="bg-slate-950/90 border border-purple-500/40 rounded-2xl p-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -9851,6 +10015,212 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* MODALE RECUPERO RICEVUTA DA PDF EMESSO DAL SISTEMA */}
+      {modaleRecuperaRicevutaPdfAperta && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-in fade-in"
+          onClick={() => setModaleRecuperaRicevutaPdfAperta(false)}
+        >
+          <div
+            className="bg-slate-900 border-2 border-emerald-500/50 rounded-3xl max-w-2xl w-full p-5 shadow-2xl space-y-4 text-slate-200 max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <RotateCcw className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black text-white uppercase truncate">
+                    Recupera Ricevuta da PDF
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Reinserisci una ricevuta già emessa dal sistema (es. cancellata per errore) senza reinviarla via email.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModaleRecuperaRicevutaPdfAperta(false)}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1 space-y-3 pr-1">
+              <label
+                className={`flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border-2 border-dashed border-emerald-500/40 bg-slate-950/70 hover:bg-slate-950 hover:border-emerald-400 transition-colors cursor-pointer text-center ${
+                  recuperoRicCaricando ? 'opacity-70 pointer-events-none' : ''
+                }`}
+              >
+                {recuperoRicCaricando ? (
+                  <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
+                ) : (
+                  <Upload className="w-7 h-7 text-emerald-400" />
+                )}
+                <div className="text-xs font-black text-white uppercase">
+                  {recuperoRicCaricando
+                    ? 'Lettura del PDF in corso...'
+                    : recuperoRicRisultato
+                      ? `Carica un altro PDF (attuale: ${recuperoRicRisultato.nomeFile})`
+                      : 'Seleziona il PDF originale della Ricevuta'}
+                </div>
+                <p className="text-[11px] text-slate-400 max-w-md">
+                  La lettura avviene direttamente sul tuo dispositivo: verranno recuperati numero, data, tipologia, intestatario, contatti, causale, importo e modalità di pagamento.
+                </p>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={handleCaricaPdfRicevutaDaRecuperare}
+                  className="hidden"
+                />
+              </label>
+
+              {recuperoRicErrore && (
+                <div className="bg-red-950/70 border border-red-500/60 text-red-200 px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{recuperoRicErrore}</span>
+                </div>
+              )}
+
+              {recuperoRicRisultato && (
+                <div className="bg-slate-950 border border-slate-700 rounded-2xl p-4 space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="font-black text-emerald-300 uppercase">
+                        Dati estratti dal PDF
+                      </span>
+                      {recuperoRicRisultato.ricevuta.stato === 'Annullata' && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-950 text-rose-300 border border-rose-500/50">
+                          Annullata
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono font-black text-emerald-300 bg-emerald-950/70 border border-emerald-500/40 px-2.5 py-0.5 rounded-lg">
+                      {recuperoRicRisultato.ricevuta.numeroProgressivo}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Intestatario / Versante</span>
+                      <span className="font-bold text-white">{recuperoRicRisultato.ricevuta.intestatario}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">C.F. / P.IVA</span>
+                      <span className="font-mono text-slate-200">{recuperoRicRisultato.ricevuta.codiceFiscalePartitaIva || 'N.D.'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Data Emissione / Tipologia</span>
+                      <span className="text-slate-200">
+                        <span className="font-mono">{recuperoRicRisultato.ricevuta.dataEmissione}</span> · {recuperoRicRisultato.ricevuta.tipologia}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Importo Quietanzato</span>
+                      <span className="font-mono font-black text-emerald-400 text-sm">
+                        € {Number(recuperoRicRisultato.ricevuta.importoTotale || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    {recuperoRicRisultato.ricevuta.indirizzoIntestatario && (
+                      <div className="sm:col-span-2">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Indirizzo</span>
+                        <span className="text-slate-200">{recuperoRicRisultato.ricevuta.indirizzoIntestatario}</span>
+                      </div>
+                    )}
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Causale</span>
+                      <span className="text-slate-200">{recuperoRicRisultato.ricevuta.causale}</span>
+                    </div>
+                    {(recuperoRicRisultato.ricevuta.emailDestinatario || recuperoRicRisultato.ricevuta.pecDestinatario || recuperoRicRisultato.ricevuta.telefonoIntestatario) && (
+                      <div className="sm:col-span-2 text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                        {recuperoRicRisultato.ricevuta.telefonoIntestatario && (
+                          <span>Tel: <strong>{recuperoRicRisultato.ricevuta.telefonoIntestatario}</strong></span>
+                        )}
+                        {recuperoRicRisultato.ricevuta.emailDestinatario && (
+                          <span>Email: <strong>{recuperoRicRisultato.ricevuta.emailDestinatario}</strong></span>
+                        )}
+                        {recuperoRicRisultato.ricevuta.pecDestinatario && (
+                          <span>PEC: <strong>{recuperoRicRisultato.ricevuta.pecDestinatario}</strong></span>
+                        )}
+                      </div>
+                    )}
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Modalità di Incasso</span>
+                      <span className="text-slate-200">{recuperoRicRisultato.ricevuta.metodoPagamento}</span>
+                    </div>
+                  </div>
+
+                  {recuperoRicRisultato.avvisi.length > 0 && (
+                    <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200 space-y-1">
+                      {recuperoRicRisultato.avvisi.map((a, i) => (
+                        <div key={i} className="flex items-start gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                          <span>{a}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {ricevutaDuplicataRecupero && (
+                    <label className="flex items-start gap-2 bg-amber-950/40 border border-amber-500/50 rounded-xl p-3 text-[11px] text-amber-100 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={recuperoRicSostituisciDuplicato}
+                        onChange={(e) => setRecuperoRicSostituisciDuplicato(e.target.checked)}
+                        className="mt-0.5 accent-amber-500"
+                      />
+                      <span>
+                        Esiste già una ricevuta con numero <strong>{ricevutaDuplicataRecupero.numeroProgressivo}</strong> ({ricevutaDuplicataRecupero.intestatario} — € {Number(ricevutaDuplicataRecupero.importoTotale || 0).toFixed(2)}).
+                        Spunta per <strong>sostituirla</strong> con quella recuperata dal PDF.
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setModaleRecuperaRicevutaPdfAperta(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer"
+              >
+                Chiudi
+              </button>
+              {recuperoRicRisultato && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleApriRicevutaRecuperataNelModulo}
+                    className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Apri nel Modulo per Controllare</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRipristinaRicevutaDirettamenteInArchivio}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase flex items-center gap-1.5 shadow-lg cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Ripristina Subito in Archivio</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE MINI-CALENDARIO / DD/MM/YYYY PER INCASSO NOTA DI DEBITO */}
+      {notaPerIncasso && (
+        <ModalDataIncassoNota
+          nota={notaPerIncasso}
+          onAnnulla={() => setNotaPerIncasso(null)}
+          onConferma={(dataIso) => handleSegnaSaldata(notaPerIncasso, dataIso)}
+        />
       )}
     </div>
   );

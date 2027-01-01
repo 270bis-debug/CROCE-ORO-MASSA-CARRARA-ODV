@@ -5748,6 +5748,23 @@ class RealtimeService {
                     return true;
                   });
                 };
+                const mergeRicevuteContabilitaSafe = (cloudRic: any[], localRic: any[]): any[] => {
+                  const map = new Map<string, any>();
+                  const put = (item: any, preferNew: boolean) => {
+                    if (!item || typeof item !== 'object') return;
+                    const key = String(item.id || item.numeroProgressivo || '').trim();
+                    if (!key) return;
+                    const existing = map.get(key);
+                    if (!existing) {
+                      map.set(key, item);
+                      return;
+                    }
+                    if (preferNew) map.set(key, { ...existing, ...item });
+                  };
+                  for (const r of cloudRic) put(r, false);
+                  for (const r of localRic) put(r, true);
+                  return Array.from(map.values());
+                };
                 const mergedPayload = {
                   ...payload,
                   serviziArchivio: mergedServizi,
@@ -5760,7 +5777,10 @@ class RealtimeService {
                     Array.isArray(payload.noteDiDebito) ? payload.noteDiDebito : [],
                     Array.isArray(this.cloudState.noteDiDebito) ? this.cloudState.noteDiDebito : []
                   ),
-                  ricevuteContabilita: pickNonEmptyArray('ricevuteContabilita'),
+                  ricevuteContabilita: mergeRicevuteContabilitaSafe(
+                    Array.isArray(payload.ricevuteContabilita) ? payload.ricevuteContabilita : [],
+                    Array.isArray(this.cloudState.ricevuteContabilita) ? this.cloudState.ricevuteContabilita : []
+                  ),
                   tessereAssociative: pickNonEmptyArray('tessereAssociative'),
                   altreEntrateUscite: pickNonEmptyArray('altreEntrateUscite'),
                   costiGestione: pickNonEmptyArray('costiGestione'),
