@@ -5710,6 +5710,44 @@ class RealtimeService {
                   if (cloudArr && cloudArr.length > 0) return cloudArr;
                   return localArr ?? cloudArr ?? [];
                 };
+                const mergeNoteDiDebitoSafe = (cloudNotes: any[], localNotes: any[]): any[] => {
+                  const MOCK_ND_IDS = new Set(['nd-001', 'nd-002', 'nd-003']);
+                  const map = new Map<string, any>();
+                  const put = (item: any, preferNew: boolean) => {
+                    if (!item || typeof item !== 'object') return;
+                    const key = String(item.id || item.numeroProgressivo || '').trim();
+                    if (!key) return;
+                    const existing = map.get(key);
+                    if (!existing) {
+                      map.set(key, item);
+                      return;
+                    }
+                    const existingIsMock = MOCK_ND_IDS.has(String(existing.id || '').trim());
+                    const itemIsMock = MOCK_ND_IDS.has(String(item.id || '').trim());
+                    if (existingIsMock && !itemIsMock) {
+                      map.set(key, item);
+                      return;
+                    }
+                    if (!existingIsMock && itemIsMock) return;
+                    if (preferNew) map.set(key, { ...existing, ...item });
+                  };
+                  for (const n of cloudNotes) put(n, false);
+                  for (const n of localNotes) put(n, true);
+                  const merged = Array.from(map.values());
+                  // Se esistono note reali con stesso numeroProgressivo di una nota demo, rimuove la demo duplicata
+                  const realProgressivi = new Set(
+                    merged
+                      .filter((n) => !MOCK_ND_IDS.has(String(n?.id || '').trim()))
+                      .map((n) => String(n?.numeroProgressivo || '').trim().toUpperCase())
+                      .filter(Boolean)
+                  );
+                  return merged.filter((n) => {
+                    const id = String(n?.id || '').trim();
+                    const num = String(n?.numeroProgressivo || '').trim().toUpperCase();
+                    if (MOCK_ND_IDS.has(id) && num && realProgressivi.has(num)) return false;
+                    return true;
+                  });
+                };
                 const mergedPayload = {
                   ...payload,
                   serviziArchivio: mergedServizi,
@@ -5718,7 +5756,10 @@ class RealtimeService {
                     ? payload.serviziCestino
                     : (Array.isArray(this.cloudState.serviziCestino) ? this.cloudState.serviziCestino : []),
                   corsiFormazione: pickNonEmptyArray('corsiFormazione'),
-                  noteDiDebito: pickNonEmptyArray('noteDiDebito'),
+                  noteDiDebito: mergeNoteDiDebitoSafe(
+                    Array.isArray(payload.noteDiDebito) ? payload.noteDiDebito : [],
+                    Array.isArray(this.cloudState.noteDiDebito) ? this.cloudState.noteDiDebito : []
+                  ),
                   ricevuteContabilita: pickNonEmptyArray('ricevuteContabilita'),
                   tessereAssociative: pickNonEmptyArray('tessereAssociative'),
                   altreEntrateUscite: pickNonEmptyArray('altreEntrateUscite'),
@@ -14126,6 +14167,7 @@ class RealtimeService {
   }
 
   public syncNoteDiDebito(noteDiDebito: any[]) {
+    this.cloudState.noteDiDebito = noteDiDebito;
     this.send('UPDATE_NOTE_DEBITO', { noteDiDebito });
   }
 

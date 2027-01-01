@@ -20117,7 +20117,7 @@ KM TOTALI: ${kmTot} KM`;
           movimentiMagazzino: readLS('CROCE_ORO_MOVIMENTI_MAG', MOVIMENTI_MAGAZZINO_INIZIALI),
           manutenzioniMezzi: readLS('CROCE_ORO_MANUTENZIONI', MANUTENZIONI_INIZIALI),
           corsiFormazione: rimuoviCorsiLegacy(readLS('CROCE_ORO_CORSI', CORSI_FORMAZIONE_INIZIALI)),
-          noteDiDebito: readLS('CROCE_ORO_NOTE_DEBITO', NOTE_DI_DEBITO_INIZIALI),
+          noteDiDebito: readLS('CROCE_ORO_NOTE_DEBITO', []),
           tessereAssociative: readLS('CROCE_ORO_TESSERE', TESSERE_INIZIALI),
           costiServizio: readLS('CROCE_ORO_COSTI_SERVIZIO', TARIFFE_COSTI_SERVIZIO_INIZIALI),
           altreEntrateUscite: readLS('CROCE_ORO_ALTRE_ENTRATE_USCITE', []),
@@ -20179,7 +20179,7 @@ KM TOTALI: ${kmTot} KM`;
           realtime.getCodiciEliminatiCached()
         );
         const volontariLocali = readLS<Volontario[]>('CROCE_ORO_VOLONTARI_DB', []);
-        const noteDebitoLocali = readLS<NotaDiDebito[]>('CROCE_ORO_NOTE_DEBITO', NOTE_DI_DEBITO_INIZIALI);
+        const noteDebitoLocali = readLS<NotaDiDebito[]>('CROCE_ORO_NOTE_DEBITO', []);
         // Carica sul Cloud PIN solo se questo dispositivo ha effettivamente dati locali (merge non distruttivo lato server)
         if (serviziLocaliUniti.length > 0 || volontariLocali.length > 0 || noteDebitoLocali.length > 0) {
           void realtime.pushAllLocalStateToCloud({

@@ -39,11 +39,15 @@ import {
   Send,
   CalendarClock,
   PawPrint,
-  Shirt
+  Shirt,
+  Upload,
+  RotateCcw,
+  Loader2
 } from 'lucide-react';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
 import { isVolontarioDipendente } from '../../utils/tipiTurno';
+import { estraiNotaDiDebitoDaPdf, RisultatoParsingNotaPdf } from '../../utils/ripristinoNotaDiDebitoPdf';
 import {
   TesseraAssociativa,
   NotaDiDebito,
@@ -261,6 +265,14 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   // Modale Nuova / Modifica Nota di Debito (con servizio collegato, voci editabili, scontistiche e selezione obbligatoria metodi pagamento)
   const [modaleNuovaNotaAperta, setModaleNuovaNotaAperta] = useState(false);
   const [editingNotaId, setEditingNotaId] = useState<string | null>(null);
+  const [formNotaNumeroProgressivo, setFormNotaNumeroProgressivo] = useState('');
+  const [formNotaDataEmissione, setFormNotaDataEmissione] = useState(formatISODateItaly());
+  // Modale Recupero Nota di Debito da PDF già emesso dal sistema
+  const [modaleRecuperaNotaPdfAperta, setModaleRecuperaNotaPdfAperta] = useState(false);
+  const [recuperoNotaCaricando, setRecuperoNotaCaricando] = useState(false);
+  const [recuperoNotaErrore, setRecuperoNotaErrore] = useState<string | null>(null);
+  const [recuperoNotaRisultato, setRecuperoNotaRisultato] = useState<RisultatoParsingNotaPdf | null>(null);
+  const [recuperoNotaSostituisciDuplicato, setRecuperoNotaSostituisciDuplicato] = useState(false);
   const [formNotaDebitore, setFormNotaDebitore] = useState('Azienda USL Toscana Nord Ovest');
   const [formNotaPiva, setFormNotaPiva] = useState('02198590503');
   const [formNotaIndirizzo, setFormNotaIndirizzo] = useState('Via Monterotondo 49, Livorno (LI)');
@@ -1498,6 +1510,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
 
   const apriModificaNotaDiDebito = (nota: NotaDiDebito) => {
     setEditingNotaId(nota.id);
+    setFormNotaNumeroProgressivo(nota.numeroProgressivo || '');
+    setFormNotaDataEmissione(nota.dataEmissione || formatISODateItaly());
     setFormNotaDebitore(nota.debitoreIntestatario || '');
     setFormNotaPiva(nota.partitaIvaCodiceFiscale || '');
     setFormNotaIndirizzo(nota.indirizzoDebitore || '');
@@ -1603,9 +1617,13 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
     const nuovaNota: NotaDiDebito = {
       id: existingNota?.id || `nd-${Date.now()}`,
       numeroProgressivo:
+        formNotaNumeroProgressivo.trim() ||
         existingNota?.numeroProgressivo ||
         `ND-${getCurrentYearItaly()}/${String(noteDiDebito.length + 1).padStart(3, '0')}`,
-      dataEmissione: existingNota?.dataEmissione || formatISODateItaly(),
+      dataEmissione:
+        formNotaDataEmissione.trim() ||
+        existingNota?.dataEmissione ||
+        formatISODateItaly(),
       debitoreIntestatario: formNotaDebitore.trim(),
       partitaIvaCodiceFiscale: formNotaPiva.trim(),
       indirizzoDebitore: formNotaIndirizzo.trim(),
@@ -1679,6 +1697,130 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       );
     }
     mostraAvviso(`Nota di Debito ${nuovaNota.numeroProgressivo} salvata in archivio con successo.`);
+  };
+
+  const notaDuplicataRecupero = recuperoNotaRisultato
+    ? noteDiDebito.find(
+        (n) =>
+          String(n.numeroProgressivo || '').trim().toUpperCase() ===
+          String(recuperoNotaRisultato.nota.numeroProgressivo || '').trim().toUpperCase()
+      )
+    : undefined;
+
+  const handleCaricaPdfNotaDaRecuperare = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRecuperoNotaErrore(null);
+    setRecuperoNotaRisultato(null);
+    setRecuperoNotaCaricando(true);
+    try {
+      const res = await estraiNotaDiDebitoDaPdf(file, operatoreCorrente);
+      setRecuperoNotaRisultato(res);
+      const dup = noteDiDebito.find(
+        (n) =>
+          String(n.numeroProgressivo || '').trim().toUpperCase() ===
+          String(res.nota.numeroProgressivo || '').trim().toUpperCase()
+      );
+      setRecuperoNotaSostituisciDuplicato(Boolean(dup));
+    } catch (err: any) {
+      setRecuperoNotaErrore(err?.message || 'Impossibile leggere il PDF selezionato.');
+    } finally {
+      setRecuperoNotaCaricando(false);
+    }
+  };
+
+  const handleApriNotaRecuperataNelModulo = () => {
+    if (!recuperoNotaRisultato) return;
+    const n = recuperoNotaRisultato.nota;
+    setEditingNotaId(
+      recuperoNotaSostituisciDuplicato && notaDuplicataRecupero ? notaDuplicataRecupero.id : null
+    );
+    setFormNotaNumeroProgressivo(n.numeroProgressivo || '');
+    setFormNotaDataEmissione(n.dataEmissione || formatISODateItaly());
+    setFormNotaDebitore(n.debitoreIntestatario || '');
+    setFormNotaPiva(n.partitaIvaCodiceFiscale || '');
+    setFormNotaIndirizzo(n.indirizzoDebitore || '');
+    setFormNotaTelefono(n.telefonoDebitore || '');
+    setFormNotaEmail(n.emailDestinatario || '');
+    setFormNotaEmailNonDisponibile(Boolean(n.emailNonDisponibile));
+    setFormNotaPec(n.pecDestinatario || '');
+    setFormNotaPecNonDisponibile(Boolean(n.pecNonDisponibile));
+    setFormNotaCausale(n.causale || '');
+    setFormNotaImporto(Number(n.imponibileLordo ?? n.importoTotale ?? 0));
+    setFormNotaScadenza(n.scadenzaPagamento || addDaysISODate(n.dataEmissione || formatISODateItaly(), 7));
+    setFormNotaRiferimento(n.codiceServizioRiferimento || '');
+    setFormServizioCollegatoId(n.servizioCollegatoId || '');
+    setFormKmPercorsiServizio(Number(n.kmPercorsiServizio || 0));
+    setFormOreImpiegoServizio(Number(n.oreImpiegoServizio || 0));
+    if (n.proprietarioImmobile) {
+      setFormProprietarioImmobile({
+        nomeCognome: n.proprietarioImmobile.nomeCognome || '',
+        codiceFiscale: n.proprietarioImmobile.codiceFiscale || '',
+        indirizzoResidenza: n.proprietarioImmobile.indirizzoResidenza || ''
+      });
+      setMostraSezioneProprietario(true);
+    } else {
+      setFormProprietarioImmobile({ nomeCognome: '', codiceFiscale: '', indirizzoResidenza: '' });
+      setMostraSezioneProprietario(false);
+    }
+    setFormVociDettaglio(Array.isArray(n.vociDettaglio) ? n.vociDettaglio : []);
+    setFormScontoTipo(n.scontoTipo || 'nessuno');
+    setFormScontoValore(Number(n.scontoValore || 0));
+    setFormScontoDescrizione(n.scontoDescrizione || '');
+    setFormNotaCategoriaVet(n.categoriaContabilitaVeterinaria || '');
+    if (Array.isArray(n.metodiPagamentoSelezionati) && n.metodiPagamentoSelezionati.length > 0) {
+      setFormNotaMetodiIds(n.metodiPagamentoSelezionati.map((m) => m.id));
+    } else {
+      const mLow = `${n.metodoPagamento || ''}`.toLowerCase();
+      if (n.contoAccredito === 'Poste Italiane' || mLow.includes('poste')) {
+        setFormNotaMetodiIds([mLow.includes('bollettino') ? 'poste_bollettino' : 'poste_bonifico']);
+      } else if (n.contoAccredito === 'Credit Agricole' || mLow.includes('credit')) {
+        setFormNotaMetodiIds([mLow.includes('riba') ? 'credit_agricole_riba' : 'credit_agricole_bonifico']);
+      } else {
+        setFormNotaMetodiIds([]);
+      }
+    }
+    setFormNotaMetodo(n.metodoPagamento || '');
+    setFormNotaMetodoErrore(null);
+    setModaleRecuperaNotaPdfAperta(false);
+    setModaleNuovaNotaAperta(true);
+  };
+
+  const handleRipristinaNotaDirettamenteInArchivio = () => {
+    if (!recuperoNotaRisultato) return;
+    const n = recuperoNotaRisultato.nota;
+    let prossimaLista: NotaDiDebito[];
+    if (recuperoNotaSostituisciDuplicato && notaDuplicataRecupero) {
+      prossimaLista = noteDiDebito.map((item) =>
+        item.id === notaDuplicataRecupero.id
+          ? { ...n, id: `nd-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` }
+          : item
+      );
+    } else {
+      prossimaLista = [n, ...noteDiDebito];
+    }
+    onAggiornaNoteDiDebito(prossimaLista);
+    onNotificaRadio?.(
+      `♻️ NOTA DI DEBITO RIPRISTINATA: Recuperata nota ${n.numeroProgressivo} (€ ${n.importoTotale.toFixed(2)}) per ${n.debitoreIntestatario} da ${operatoreCorrente}`,
+      'sistema'
+    );
+    if (!isAdmin) {
+      inviaNotificaModificaAdmin(
+        'contabilita',
+        'Ripristino nota di debito da PDF',
+        `Ripristinata nota di debito ${n.numeroProgressivo} del ${n.dataEmissione} a ${n.debitoreIntestatario} (€ ${n.importoTotale.toFixed(2)}) dal PDF "${recuperoNotaRisultato.nomeFile}"`,
+        operatoreCorrente
+      );
+    }
+    mostraAvviso(
+      recuperoNotaSostituisciDuplicato && notaDuplicataRecupero
+        ? `Nota di Debito ${n.numeroProgressivo} ripristinata in archivio (sostituita la versione precedente).`
+        : `Nota di Debito ${n.numeroProgressivo} ripristinata in archivio con successo.`
+    );
+    setModaleRecuperaNotaPdfAperta(false);
+    setRecuperoNotaRisultato(null);
+    setRecuperoNotaErrore(null);
   };
 
   // Collegamento opzionale Ricevuta Contabile -> Servizio presente in archivio (procedura analoga a Donazioni e Note di Debito)
@@ -3767,42 +3909,63 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setEditingNotaId(null);
-                setFormNotaDebitore('Azienda USL Toscana Nord Ovest');
-                setFormNotaPiva('02198590503');
-                setFormNotaIndirizzo('Via Monterotondo 49, Livorno (LI)');
-                setFormNotaTelefono('');
-                setFormNotaEmail('');
-                setFormNotaEmailNonDisponibile(false);
-                setFormNotaPec('');
-                setFormNotaPecNonDisponibile(false);
-                setFormNotaCausale('Convenzione Trasporto Sanitario');
-                setFormNotaImporto(300.0);
-                setFormNotaScadenza(addDaysISODate(formatISODateItaly(), 7));
-                setFormNotaMetodo('');
-                setFormNotaMetodiIds([]);
-                setFormNotaMetodoErrore(null);
-                setFormNotaRiferimento('');
-                setFormServizioCollegatoId('');
-                setFormKmPercorsiServizio(0);
-                setFormOreImpiegoServizio(0);
-                setFormProprietarioImmobile({ nomeCognome: '', codiceFiscale: '', indirizzoResidenza: '' });
-                setMostraSezioneProprietario(false);
-                setFormVociDettaglio([]);
-                setFormScontoTipo('nessuno');
-                setFormScontoValore(0);
-                setFormScontoDescrizione('');
-                setFormNotaCategoriaVet('');
-                setModaleNuovaNotaAperta(true);
-              }}
-              className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>Emetti Nota di Debito</span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setRecuperoNotaErrore(null);
+                  setRecuperoNotaRisultato(null);
+                  setRecuperoNotaSostituisciDuplicato(false);
+                  setModaleRecuperaNotaPdfAperta(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-emerald-300 font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer transition-colors"
+                title="Recupera e reinserisci una Nota di Debito già emessa con il sistema (es. cancellata per errore) caricando il suo PDF"
+              >
+                <RotateCcw className="w-4 h-4 text-emerald-400" />
+                <span>Recupera da PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingNotaId(null);
+                  setFormNotaNumeroProgressivo(
+                    `ND-${getCurrentYearItaly()}/${String(noteDiDebito.length + 1).padStart(3, '0')}`
+                  );
+                  setFormNotaDataEmissione(formatISODateItaly());
+                  setFormNotaDebitore('Azienda USL Toscana Nord Ovest');
+                  setFormNotaPiva('02198590503');
+                  setFormNotaIndirizzo('Via Monterotondo 49, Livorno (LI)');
+                  setFormNotaTelefono('');
+                  setFormNotaEmail('');
+                  setFormNotaEmailNonDisponibile(false);
+                  setFormNotaPec('');
+                  setFormNotaPecNonDisponibile(false);
+                  setFormNotaCausale('Convenzione Trasporto Sanitario');
+                  setFormNotaImporto(300.0);
+                  setFormNotaScadenza(addDaysISODate(formatISODateItaly(), 7));
+                  setFormNotaMetodo('');
+                  setFormNotaMetodiIds([]);
+                  setFormNotaMetodoErrore(null);
+                  setFormNotaRiferimento('');
+                  setFormServizioCollegatoId('');
+                  setFormKmPercorsiServizio(0);
+                  setFormOreImpiegoServizio(0);
+                  setFormProprietarioImmobile({ nomeCognome: '', codiceFiscale: '', indirizzoResidenza: '' });
+                  setMostraSezioneProprietario(false);
+                  setFormVociDettaglio([]);
+                  setFormScontoTipo('nessuno');
+                  setFormScontoValore(0);
+                  setFormScontoDescrizione('');
+                  setFormNotaCategoriaVet('');
+                  setModaleNuovaNotaAperta(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>Emetti Nota di Debito</span>
+              </button>
+            </div>
           </div>
 
           {/* Pannello Richieste Modifica / Rimozione Note di Debito */}
@@ -7744,6 +7907,33 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             {/* Form con corpo scrollabile su PC e Mobile */}
             <form onSubmit={handleEmettiNotaDiDebito} className="flex flex-col flex-1 min-h-0 mt-3">
               <div className="flex-1 overflow-y-auto pr-1 sm:pr-2 space-y-3.5 text-xs py-1 overscroll-contain">
+                {/* NUMERO PROGRESSIVO & DATA EMISSIONE (modificabili per ripristino documenti storici) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-950/90 border border-purple-500/35 rounded-2xl p-3">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-300 uppercase mb-1">
+                      Numero Documento
+                    </label>
+                    <input
+                      type="text"
+                      value={formNotaNumeroProgressivo}
+                      onChange={(e) => setFormNotaNumeroProgressivo(e.target.value)}
+                      placeholder="es. ND-2026/003"
+                      className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-purple-200 font-mono focus:border-purple-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-300 uppercase mb-1">
+                      Data Emissione
+                    </label>
+                    <input
+                      type="date"
+                      value={formNotaDataEmissione}
+                      onChange={(e) => setFormNotaDataEmissione(e.target.value)}
+                      className="w-full p-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono focus:border-purple-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
                 {/* COLLEGAMENTO A SERVIZIO SVOLTO IN ARCHIVIO */}
                 <div className="bg-slate-950/90 border border-purple-500/40 rounded-2xl p-3 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -8215,7 +8405,8 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     const notaInModifica = editingNotaId
                       ? noteDiDebito.find((n) => n.id === editingNotaId)
                       : undefined;
-                    const dataEmissioneRiferimento = notaInModifica?.dataEmissione || formatISODateItaly();
+                    const dataEmissioneRiferimento =
+                      formNotaDataEmissione.trim() || notaInModifica?.dataEmissione || formatISODateItaly();
                     const opzioniGiorniScadenza = [7, 15, 30, 60, 90];
                     return (
                       <>
@@ -9430,6 +9621,234 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* MODALE RECUPERO NOTA DI DEBITO DA PDF EMESSO DAL SISTEMA */}
+      {modaleRecuperaNotaPdfAperta && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-in fade-in"
+          onClick={() => setModaleRecuperaNotaPdfAperta(false)}
+        >
+          <div
+            className="bg-slate-900 border-2 border-emerald-500/50 rounded-3xl max-w-2xl w-full p-5 shadow-2xl space-y-4 text-slate-200 max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <RotateCcw className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black text-white uppercase truncate">
+                    Recupera Nota di Debito da PDF
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Reinserisci una nota di debito già emessa dal sistema (es. cancellata per errore) senza reinviarla via email.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModaleRecuperaNotaPdfAperta(false)}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1 space-y-3 pr-1">
+              <label
+                className={`flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border-2 border-dashed border-emerald-500/40 bg-slate-950/70 hover:bg-slate-950 hover:border-emerald-400 transition-colors cursor-pointer text-center ${
+                  recuperoNotaCaricando ? 'opacity-70 pointer-events-none' : ''
+                }`}
+              >
+                {recuperoNotaCaricando ? (
+                  <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
+                ) : (
+                  <Upload className="w-7 h-7 text-emerald-400" />
+                )}
+                <div className="text-xs font-black text-white uppercase">
+                  {recuperoNotaCaricando
+                    ? 'Lettura del PDF in corso...'
+                    : recuperoNotaRisultato
+                      ? `Carica un altro PDF (attuale: ${recuperoNotaRisultato.nomeFile})`
+                      : 'Seleziona il PDF originale della Nota di Debito'}
+                </div>
+                <p className="text-[11px] text-slate-400 max-w-md">
+                  La lettura avviene direttamente sul tuo dispositivo: verranno recuperati numero, date, debitore, causale, voci, sconto e coordinate di pagamento.
+                </p>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={handleCaricaPdfNotaDaRecuperare}
+                  className="hidden"
+                />
+              </label>
+
+              {recuperoNotaErrore && (
+                <div className="bg-red-950/70 border border-red-500/60 text-red-200 px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{recuperoNotaErrore}</span>
+                </div>
+              )}
+
+              {recuperoNotaRisultato && (
+                <div className="bg-slate-950 border border-slate-700 rounded-2xl p-4 space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="font-black text-emerald-300 uppercase">
+                        Dati estratti dal PDF
+                      </span>
+                    </div>
+                    <span className="font-mono font-black text-purple-300 bg-purple-950/70 border border-purple-500/40 px-2.5 py-0.5 rounded-lg">
+                      {recuperoNotaRisultato.nota.numeroProgressivo}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Debitore / Ente</span>
+                      <span className="font-bold text-white">{recuperoNotaRisultato.nota.debitoreIntestatario}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">P.IVA / Codice Fiscale</span>
+                      <span className="font-mono text-slate-200">{recuperoNotaRisultato.nota.partitaIvaCodiceFiscale || 'N.D.'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Data Emissione / Scadenza</span>
+                      <span className="font-mono text-slate-200">
+                        {recuperoNotaRisultato.nota.dataEmissione} → {recuperoNotaRisultato.nota.scadenzaPagamento}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Totale Dovuto</span>
+                      <span className="font-mono font-black text-emerald-400 text-sm">
+                        € {Number(recuperoNotaRisultato.nota.importoTotale || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                      {recuperoNotaRisultato.nota.scontoImportoCalcolato ? (
+                        <span className="text-[10px] text-amber-300 ml-1.5">
+                          (sconto -€ {Number(recuperoNotaRisultato.nota.scontoImportoCalcolato).toFixed(2)})
+                        </span>
+                      ) : null}
+                    </div>
+                    {recuperoNotaRisultato.nota.indirizzoDebitore && (
+                      <div className="sm:col-span-2">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Indirizzo</span>
+                        <span className="text-slate-200">{recuperoNotaRisultato.nota.indirizzoDebitore}</span>
+                      </div>
+                    )}
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Causale</span>
+                      <span className="text-slate-200">{recuperoNotaRisultato.nota.causale}</span>
+                    </div>
+                    {(recuperoNotaRisultato.nota.emailDestinatario || recuperoNotaRisultato.nota.pecDestinatario || recuperoNotaRisultato.nota.telefonoDebitore) && (
+                      <div className="sm:col-span-2 text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                        {recuperoNotaRisultato.nota.telefonoDebitore && (
+                          <span>Tel: <strong>{recuperoNotaRisultato.nota.telefonoDebitore}</strong></span>
+                        )}
+                        {recuperoNotaRisultato.nota.emailDestinatario && (
+                          <span>Email: <strong>{recuperoNotaRisultato.nota.emailDestinatario}</strong></span>
+                        )}
+                        {recuperoNotaRisultato.nota.pecDestinatario && (
+                          <span>PEC: <strong>{recuperoNotaRisultato.nota.pecDestinatario}</strong></span>
+                        )}
+                      </div>
+                    )}
+                    <div className="sm:col-span-2">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Modalità di Pagamento</span>
+                      <span className="text-slate-200">{recuperoNotaRisultato.nota.metodoPagamento}</span>
+                      {recuperoNotaRisultato.nota.ibanAccredito && (
+                        <span className="text-[10px] font-mono text-slate-400 block">
+                          IBAN: {recuperoNotaRisultato.nota.ibanAccredito}
+                          {recuperoNotaRisultato.nota.ccPostaleAccredito ? ` • C/c: ${recuperoNotaRisultato.nota.ccPostaleAccredito}` : ''}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {Array.isArray(recuperoNotaRisultato.nota.vociDettaglio) &&
+                    recuperoNotaRisultato.nota.vociDettaglio.length > 0 && (
+                      <div className="border-t border-slate-800 pt-2 space-y-1">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                          Voci Rilevate ({recuperoNotaRisultato.nota.vociDettaglio.length})
+                        </span>
+                        <div className="space-y-1 max-h-36 overflow-y-auto">
+                          {recuperoNotaRisultato.nota.vociDettaglio.map((v) => (
+                            <div
+                              key={v.id}
+                              className="flex items-center justify-between gap-2 text-[11px] bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800"
+                            >
+                              <div className="min-w-0 truncate">
+                                <span className="font-mono font-bold text-amber-300 mr-1.5">{v.siglaBreve || v.sigla}</span>
+                                <span className="text-slate-300">{v.descrizioneVoce || v.descrizione}</span>
+                              </div>
+                              <span className="font-mono text-slate-200 shrink-0">
+                                {v.quantita} × €{Number(v.prezzoUnitario).toFixed(2)} = <strong>€{Number(v.totaleRiga ?? v.subtotale ?? 0).toFixed(2)}</strong>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                  {recuperoNotaRisultato.avvisi.length > 0 && (
+                    <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200 space-y-1">
+                      {recuperoNotaRisultato.avvisi.map((a, i) => (
+                        <div key={i} className="flex items-start gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                          <span>{a}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {notaDuplicataRecupero && (
+                    <label className="flex items-start gap-2 bg-amber-950/40 border border-amber-500/50 rounded-xl p-3 text-[11px] text-amber-100 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={recuperoNotaSostituisciDuplicato}
+                        onChange={(e) => setRecuperoNotaSostituisciDuplicato(e.target.checked)}
+                        className="mt-0.5 accent-amber-500"
+                      />
+                      <span>
+                        Esiste già una nota con numero <strong>{notaDuplicataRecupero.numeroProgressivo}</strong> ({notaDuplicataRecupero.debitoreIntestatario} — € {Number(notaDuplicataRecupero.importoTotale || 0).toFixed(2)}).
+                        Spunta per <strong>sostituirla</strong> con quella recuperata dal PDF.
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setModaleRecuperaNotaPdfAperta(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer"
+              >
+                Chiudi
+              </button>
+              {recuperoNotaRisultato && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleApriNotaRecuperataNelModulo}
+                    className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs uppercase flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Apri nel Modulo per Controllare</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRipristinaNotaDirettamenteInArchivio}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase flex items-center gap-1.5 shadow-lg cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Ripristina Subito in Archivio</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}
