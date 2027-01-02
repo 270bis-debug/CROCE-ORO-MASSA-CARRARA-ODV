@@ -1,5 +1,5 @@
 // Shared server-side authentication, strict CORS, and safe JSON body parsing
-// Used by Vercel serverless routes (/api/push-send, /api/push-test, /api/[...slug])
+// Used by Vercel serverless routes (/api/push-send, /api/push-test, /api/router)
 import type { IncomingMessage, ServerResponse } from 'http';
 import crypto from 'crypto';
 import fs from 'fs';

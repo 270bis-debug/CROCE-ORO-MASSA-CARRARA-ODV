@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Express, Request, Response } from 'express';
 
 const DROPBOX_AUTHORIZE_URL = 'https://www.dropbox.com/oauth2/authorize';
@@ -17,6 +18,7 @@ const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
 
 export const DROPBOX_STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const DROPBOX_SESSION_COOKIE_NAME = 'oauth_session';
+export const DROPBOX_PREFS_COOKIE_NAME = 'dropbox_prefs';
 
 export interface DropboxPrefs {
   enabled: boolean;
@@ -47,6 +49,13 @@ interface DropboxSessionEntry {
   expiresAt: number;
 }
 
+interface StatelessStatePayload {
+  state: string;
+  nonce: string;
+  codeVerifier: string;
+  exp: number;
+}
+
 const globalStore = globalThis as typeof globalThis & {
   __croceOroDropboxPendingStates?: Map<string, PendingStateEntry>;
   __croceOroDropboxSessions?: Map<string, DropboxSessionEntry>;
@@ -55,38 +64,168 @@ const globalStore = globalThis as typeof globalThis & {
 const pendingStates = (globalStore.__croceOroDropboxPendingStates ??= new Map());
 const sessions = (globalStore.__croceOroDropboxSessions ??= new Map());
 
-function getAppUrl(): string {
+/**
+ * Legge le credenziali Dropbox dal server supportando:
+ * 1) Variabile singola combinata DROPBOX_CONFIG (formato "APP_KEY:APP_SECRET" oppure JSON {"clientId":"...","clientSecret":"..."})
+ * 2) Oppure le due variabili separate DROPBOX_CLIENT_ID e DROPBOX_CLIENT_SECRET (compatibilità completa).
+ */
+export function getDropboxCredentials(): { clientId: string; clientSecret: string } {
+  const separateId = (process.env['DROPBOX_CLIENT_ID'] || '').trim();
+  const separateSecret = (process.env['DROPBOX_CLIENT_SECRET'] || '').trim();
+  if (separateId && separateSecret) {
+    return { clientId: separateId, clientSecret: separateSecret };
+  }
+
+  const combined = (process.env['DROPBOX_CONFIG'] || '').trim();
+  if (combined) {
+    if (combined.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(combined) as Record<string, unknown>;
+        const cid = String(
+          parsed['clientId'] ?? parsed['client_id'] ?? parsed['appKey'] ?? parsed['id'] ?? ''
+        ).trim();
+        const csec = String(
+          parsed['clientSecret'] ??
+            parsed['client_secret'] ??
+            parsed['appSecret'] ??
+            parsed['secret'] ??
+            ''
+        ).trim();
+        if (cid && csec) {
+          return { clientId: cid, clientSecret: csec };
+        }
+      } catch {
+        // Fallback al formato separato da ":"
+      }
+    }
+    const sepIdx = combined.indexOf(':');
+    if (sepIdx > 0 && sepIdx < combined.length - 1) {
+      const cid = combined.slice(0, sepIdx).trim();
+      const csec = combined.slice(sepIdx + 1).trim();
+      if (cid && csec) {
+        return { clientId: cid, clientSecret: csec };
+      }
+    }
+  }
+
+  return { clientId: separateId, clientSecret: separateSecret };
+}
+
+function getEncryptionKey(creds: { clientId: string; clientSecret: string }): Buffer {
+  const seed = `croce-oro-dropbox-v1:${creds.clientSecret}:${creds.clientId}`;
+  return crypto.createHash('sha256').update(seed, 'utf8').digest();
+}
+
+function encryptCookiePayload(payload: unknown, creds: { clientId: string; clientSecret: string }): string {
+  const key = getEncryptionKey(creds);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, encrypted]).toString('base64url');
+}
+
+function decryptCookiePayload<T>(
+  raw: string | undefined,
+  creds: { clientId: string; clientSecret: string }
+): T | null {
+  if (!raw || !creds.clientId || !creds.clientSecret) return null;
+  try {
+    const buf = Buffer.from(raw, 'base64url');
+    if (buf.length < 29) return null;
+    const iv = buf.subarray(0, 12);
+    const tag = buf.subarray(12, 28);
+    const ciphertext = buf.subarray(28);
+    const key = getEncryptionKey(creds);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return JSON.parse(decrypted.toString('utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+function getStaticAppUrl(): string | null {
   const raw = (process.env['APP_URL'] || '').trim().replace(/\/+$/, '');
   if (/^https?:\/\//i.test(raw)) {
     try {
       new URL(raw);
       return raw;
     } catch {
-      // fallback below
+      return null;
     }
+  }
+  return null;
+}
+
+function isVercelRuntime(): boolean {
+  return process.env['VERCEL'] === '1' || process.env['VERCEL'] === 'true';
+}
+
+function getRequestOriginForVercel(headers: IncomingMessage['headers']): string | null {
+  const rawHost = headers['x-forwarded-host'] || headers['host'];
+  const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost || '').split(',')[0].trim();
+  if (!host || !/^[a-zA-Z0-9.-]+(:\d+)?$/.test(host)) return null;
+  const rawProto = headers['x-forwarded-proto'];
+  const proto = (Array.isArray(rawProto) ? rawProto[0] : rawProto || 'https').split(',')[0].trim();
+  const safeProto = proto === 'http' || proto === 'https' ? proto : 'https';
+  try {
+    return new URL(`${safeProto}://${host}`).origin;
+  } catch {
+    return null;
+  }
+}
+
+function getAppUrl(headers?: IncomingMessage['headers']): string {
+  const staticUrl = getStaticAppUrl();
+  if (staticUrl) return staticUrl;
+  if (isVercelRuntime()) {
+    if (headers) {
+      const reqOrigin = getRequestOriginForVercel(headers);
+      if (reqOrigin) return reqOrigin;
+    }
+    const prodHost = (process.env['VERCEL_PROJECT_PRODUCTION_URL'] || process.env['VERCEL_URL'] || '')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
+    if (prodHost) return `https://${prodHost}`;
   }
   return 'http://localhost:3000';
 }
 
-function getExpectedOrigin(): string {
-  try {
-    return new URL(getAppUrl()).origin;
-  } catch {
-    return 'http://localhost:3000';
-  }
-}
-
-function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
+function isAllowedRequestOrigin(
+  originHeader: string | undefined,
+  headers?: IncomingMessage['headers']
+): boolean {
   if (!originHeader) return false;
+  let parsedOrigin: string;
   try {
-    return new URL(originHeader).origin === getExpectedOrigin();
+    parsedOrigin = new URL(originHeader).origin;
   } catch {
     return false;
   }
+  const staticUrl = getStaticAppUrl();
+  if (staticUrl) {
+    try {
+      if (parsedOrigin === new URL(staticUrl).origin) return true;
+    } catch {
+      // ignora
+    }
+  }
+  if (isVercelRuntime() && headers) {
+    const reqOrigin = getRequestOriginForVercel(headers);
+    if (reqOrigin && parsedOrigin === reqOrigin) return true;
+  }
+  if (!staticUrl && !isVercelRuntime()) {
+    return parsedOrigin === 'http://localhost:3000';
+  }
+  return false;
 }
 
-function getRedirectUri(callbackPath = '/auth/callback'): string {
-  return `${getAppUrl()}${callbackPath}`;
+function getRedirectUri(headers?: IncomingMessage['headers'], callbackPath = '/auth/callback'): string {
+  return `${getAppUrl(headers)}${callbackPath}`;
 }
 
 function sha256Hex(value: string): string {
@@ -116,6 +255,32 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     }
   }
   return out;
+}
+
+function appendSetCookie(res: ServerResponse, cookieValue: string): void {
+  const prev = res.getHeader('Set-Cookie');
+  if (!prev) {
+    res.setHeader('Set-Cookie', cookieValue);
+  } else if (Array.isArray(prev)) {
+    res.setHeader('Set-Cookie', [...prev.map(String), cookieValue]);
+  } else {
+    res.setHeader('Set-Cookie', [String(prev), cookieValue]);
+  }
+}
+
+function buildCookieHeader(
+  name: string,
+  value: string,
+  opts: { path: string; maxAge?: number; expiresEpoch0?: boolean }
+): string {
+  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${opts.path}`, 'HttpOnly', 'Secure', 'SameSite=None'];
+  if (opts.expiresEpoch0) {
+    parts.push('Max-Age=0');
+    parts.push('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+  } else if (typeof opts.maxAge === 'number') {
+    parts.push(`Max-Age=${Math.floor(opts.maxAge)}`);
+  }
+  return parts.join('; ');
 }
 
 function createOAuthState(): { state: string; nonce: string; codeVerifier: string; codeChallenge: string } {
@@ -239,62 +404,81 @@ function sanitizePdfFilename(raw: unknown, fallbackPrefix: string): string {
   return safeBase.toLowerCase().endsWith('.pdf') ? safeBase : `${safeBase}.pdf`;
 }
 
-// Dropbox-API-Arg richiede escape ASCII-safe per caratteri non ASCII
 function httpHeaderSafeJson(v: unknown): string {
   return JSON.stringify(v).replace(/[\u007f-\uffff]/g, (c) => {
     return '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4);
   });
 }
 
+function sanitizePrefsObject(raw: any): DropboxPrefs {
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_DROPBOX_PREFS.enabled,
+    folderNote: normalizeDropboxFolder(raw?.folderNote, DEFAULT_DROPBOX_PREFS.folderNote),
+    folderRicevute: normalizeDropboxFolder(raw?.folderRicevute, DEFAULT_DROPBOX_PREFS.folderRicevute),
+    dividiPerAnno:
+      typeof raw?.dividiPerAnno === 'boolean'
+        ? raw.dividiPerAnno
+        : DEFAULT_DROPBOX_PREFS.dividiPerAnno,
+  };
+}
+
 function getPrefsFilePath(dataDir: string): string {
   return path.join(dataDir, 'dropbox_prefs.json');
 }
 
-function loadDropboxPrefs(dataDir: string): DropboxPrefs {
-  try {
-    const file = getPrefsFilePath(dataDir);
-    if (!fs.existsSync(file)) return { ...DEFAULT_DROPBOX_PREFS };
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return {
-      enabled: typeof parsed?.enabled === 'boolean' ? parsed.enabled : DEFAULT_DROPBOX_PREFS.enabled,
-      folderNote: normalizeDropboxFolder(parsed?.folderNote, DEFAULT_DROPBOX_PREFS.folderNote),
-      folderRicevute: normalizeDropboxFolder(parsed?.folderRicevute, DEFAULT_DROPBOX_PREFS.folderRicevute),
-      dividiPerAnno:
-        typeof parsed?.dividiPerAnno === 'boolean'
-          ? parsed.dividiPerAnno
-          : DEFAULT_DROPBOX_PREFS.dividiPerAnno,
-    };
-  } catch {
-    return { ...DEFAULT_DROPBOX_PREFS };
+function loadDropboxPrefs(dataDir: string | null, cookies?: Record<string, string>): DropboxPrefs {
+  if (dataDir) {
+    try {
+      const file = getPrefsFilePath(dataDir);
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return sanitizePrefsObject(parsed);
+      }
+    } catch {
+      // Fallback cookie/default
+    }
   }
+  const cookieRaw = cookies?.[DROPBOX_PREFS_COOKIE_NAME];
+  if (cookieRaw) {
+    try {
+      return sanitizePrefsObject(JSON.parse(cookieRaw));
+    } catch {
+      // Fallback default
+    }
+  }
+  return { ...DEFAULT_DROPBOX_PREFS };
 }
 
-function saveDropboxPrefs(dataDir: string, prefs: DropboxPrefs): DropboxPrefs {
+function saveDropboxPrefs(dataDir: string | null, prefs: DropboxPrefs): DropboxPrefs {
   const safe: DropboxPrefs = {
     enabled: Boolean(prefs.enabled),
     folderNote: normalizeDropboxFolder(prefs.folderNote, DEFAULT_DROPBOX_PREFS.folderNote),
     folderRicevute: normalizeDropboxFolder(prefs.folderRicevute, DEFAULT_DROPBOX_PREFS.folderRicevute),
     dividiPerAnno: Boolean(prefs.dividiPerAnno),
   };
-  try {
-    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(getPrefsFilePath(dataDir), JSON.stringify(safe, null, 2), 'utf8');
-  } catch (err) {
-    console.error('[Dropbox] Impossibile salvare preferenze cartelle:', err);
+  if (dataDir) {
+    try {
+      if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(getPrefsFilePath(dataDir), JSON.stringify(safe, null, 2), 'utf8');
+    } catch (err) {
+      console.error('[Dropbox] Impossibile salvare preferenze cartelle:', err);
+    }
   }
   return safe;
 }
 
-async function fetchValidDropboxAccessToken(session: DropboxSessionEntry): Promise<string> {
+async function fetchValidDropboxAccessToken(session: DropboxSessionEntry): Promise<{
+  accessToken: string;
+  refreshed: boolean;
+}> {
   const now = Date.now();
   if (session.accessToken && session.accessTokenExpiresAt > now + 60_000) {
-    return session.accessToken;
+    return { accessToken: session.accessToken, refreshed: false };
   }
   if (!session.refreshToken) {
     throw new Error('Sessione Dropbox scaduta. Riconnetti il tuo account Dropbox.');
   }
-  const clientId = (process.env['DROPBOX_CLIENT_ID'] || '').trim();
-  const clientSecret = (process.env['DROPBOX_CLIENT_SECRET'] || '').trim();
+  const { clientId, clientSecret } = getDropboxCredentials();
   if (!clientId || !clientSecret) {
     throw new Error('Credenziali Dropbox non configurate sul server.');
   }
@@ -320,7 +504,181 @@ async function fetchValidDropboxAccessToken(session: DropboxSessionEntry): Promi
   }
   session.accessToken = data.access_token;
   session.accessTokenExpiresAt = now + (Number(data.expires_in) || 14400) * 1000;
-  return session.accessToken;
+  return { accessToken: session.accessToken, refreshed: true };
+}
+
+async function uploadPdfCore(
+  session: DropboxSessionEntry,
+  body: any,
+  prefs: DropboxPrefs
+): Promise<{
+  status: number;
+  payload: Record<string, unknown>;
+  tokenRefreshed: boolean;
+}> {
+  const tipo = body?.tipo === 'nota' ? 'nota' : body?.tipo === 'ricevuta' ? 'ricevuta' : null;
+  if (!tipo) {
+    return {
+      status: 400,
+      payload: { success: false, error: 'Tipologia documento non valida.' },
+      tokenRefreshed: false,
+    };
+  }
+  const pdfBase64 = typeof body?.pdfBase64 === 'string' ? body.pdfBase64.trim() : '';
+  if (!pdfBase64) {
+    return {
+      status: 400,
+      payload: { success: false, error: 'Contenuto PDF mancante.' },
+      tokenRefreshed: false,
+    };
+  }
+
+  let pdfBuffer: Buffer;
+  try {
+    const cleanB64 = pdfBase64.includes(',') ? pdfBase64.split(',').pop() || '' : pdfBase64;
+    pdfBuffer = Buffer.from(cleanB64, 'base64');
+  } catch {
+    return {
+      status: 400,
+      payload: { success: false, error: 'Codifica PDF non valida.' },
+      tokenRefreshed: false,
+    };
+  }
+
+  if (pdfBuffer.length < 10 || pdfBuffer.length > MAX_PDF_BYTES) {
+    return {
+      status: 400,
+      payload: { success: false, error: 'Dimensione PDF non valida (massimo 15 MB).' },
+      tokenRefreshed: false,
+    };
+  }
+  if (pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    return {
+      status: 400,
+      payload: { success: false, error: 'Il file inviato non è un documento PDF valido.' },
+      tokenRefreshed: false,
+    };
+  }
+
+  const baseFolder = tipo === 'nota' ? prefs.folderNote : prefs.folderRicevute;
+  const rawYear =
+    typeof body?.anno === 'string' || typeof body?.anno === 'number' ? String(body.anno) : '';
+  const validYear = /^\d{4}$/.test(rawYear) ? rawYear : '';
+  const targetFolder = prefs.dividiPerAnno && validYear ? `${baseFolder}/${validYear}` : baseFolder;
+  const safeFilename = sanitizePdfFilename(
+    body?.filename,
+    tipo === 'nota' ? 'Nota_Di_Debito' : 'Ricevuta'
+  );
+  const dropboxPath = `${targetFolder}/${safeFilename}`;
+  const shouldOverwrite = Boolean(body?.overwrite);
+
+  let tokenRefreshed = false;
+  try {
+    const tokenInfo = await fetchValidDropboxAccessToken(session);
+    tokenRefreshed = tokenInfo.refreshed;
+    const uploadResp = await fetch(DROPBOX_UPLOAD_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokenInfo.accessToken}`,
+        'Content-Type': 'application/octet-stream',
+        'Dropbox-API-Arg': httpHeaderSafeJson({
+          path: dropboxPath,
+          mode: shouldOverwrite ? 'overwrite' : 'add',
+          autorename: !shouldOverwrite,
+          mute: false,
+          strict_conflict: false,
+        }),
+      },
+      body: new Uint8Array(pdfBuffer),
+    });
+
+    const uploadData = (await uploadResp.json().catch(() => ({}))) as any;
+    if (!uploadResp.ok) {
+      const msg =
+        uploadData?.error_summary ||
+        uploadData?.error?.['.tag'] ||
+        'Errore durante il caricamento su Dropbox';
+      return { status: 500, payload: { success: false, error: msg }, tokenRefreshed };
+    }
+
+    return {
+      status: 200,
+      payload: {
+        success: true,
+        pathDisplay: uploadData?.path_display || dropboxPath,
+        name: uploadData?.name || safeFilename,
+      },
+      tokenRefreshed,
+    };
+  } catch (err: any) {
+    console.error('[Dropbox] Errore upload PDF:', err);
+    return {
+      status: 500,
+      payload: {
+        success: false,
+        error: err?.message || 'Errore di connessione con Dropbox.',
+      },
+      tokenRefreshed,
+    };
+  }
+}
+
+async function exchangeCodeForSession(
+  code: string,
+  codeVerifier: string,
+  redirectUri: string,
+  creds: { clientId: string; clientSecret: string }
+): Promise<DropboxSessionEntry> {
+  const tokenResp = await fetch(DROPBOX_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+      redirect_uri: redirectUri,
+      code_verifier: codeVerifier,
+    }),
+  });
+  const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    error_description?: string;
+    error?: string;
+  };
+  if (!tokenResp.ok || !tokenData.access_token) {
+    throw new Error(tokenData.error_description || tokenData.error || 'Scambio token fallito');
+  }
+
+  let accountEmail: string | undefined;
+  let accountName: string | undefined;
+  try {
+    const accResp = await fetch(DROPBOX_ACCOUNT_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    if (accResp.ok) {
+      const accJson = (await accResp.json().catch(() => null)) as any;
+      if (typeof accJson?.email === 'string') accountEmail = accJson.email;
+      if (typeof accJson?.name?.display_name === 'string') {
+        accountName = accJson.name.display_name;
+      }
+    }
+  } catch {
+    // Non bloccante
+  }
+
+  const now = Date.now();
+  return {
+    accessToken: tokenData.access_token,
+    refreshToken: tokenData.refresh_token,
+    accessTokenExpiresAt: now + (Number(tokenData.expires_in) || 14400) * 1000,
+    accountEmail,
+    accountName,
+    expiresAt: now + SESSION_TTL_MS,
+  };
 }
 
 const BASE_COOKIE_OPTIONS = {
@@ -337,25 +695,27 @@ const STATE_COOKIE_OPTIONS = {
   path: '/auth/callback',
 };
 
+/**
+ * Monta le rotte OAuth e Upload Dropbox sul server Express principale (AI Studio / Node.js).
+ */
 export function registerDropboxRoutes(app: Express, dataDir: string): void {
-  // 1. Restituisce l'URL di autorizzazione Dropbox e imposta il cookie di binding CSRF
-  app.get('/api/auth/url', (_req: Request, res: Response) => {
-    const clientId = (process.env['DROPBOX_CLIENT_ID'] || '').trim();
-    if (!clientId) {
+  app.get('/api/auth/url', (req: Request, res: Response) => {
+    const creds = getDropboxCredentials();
+    if (!creds.clientId || !creds.clientSecret) {
       res.status(500).json({
-        error: 'DROPBOX_CLIENT_ID non configurato in Settings > Secrets.',
+        error: 'DROPBOX_CONFIG (o DROPBOX_CLIENT_ID/DROPBOX_CLIENT_SECRET) non configurato.',
       });
       return;
     }
     const { state, nonce, codeChallenge } = createOAuthState();
     res.cookie(DROPBOX_STATE_COOKIE_NAME, nonce, {
       ...STATE_COOKIE_OPTIONS,
-      maxAge: 10 * 60 * 1000,
+      maxAge: STATE_TTL_MS,
     });
 
     const params = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: getRedirectUri('/auth/callback'),
+      client_id: creds.clientId,
+      redirect_uri: getRedirectUri(req.headers, '/auth/callback'),
       response_type: 'code',
       token_access_type: 'offline',
       scope: DROPBOX_SCOPE,
@@ -367,7 +727,6 @@ export function registerDropboxRoutes(app: Express, dataDir: string): void {
     res.json({ url: `${DROPBOX_AUTHORIZE_URL}?${params.toString()}` });
   });
 
-  // 2. Callback OAuth (registrata sia con che senza trailing slash)
   app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Response) => {
     const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
     const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
@@ -386,9 +745,8 @@ export function registerDropboxRoutes(app: Express, dataDir: string): void {
       return;
     }
 
-    const clientId = (process.env['DROPBOX_CLIENT_ID'] || '').trim();
-    const clientSecret = (process.env['DROPBOX_CLIENT_SECRET'] || '').trim();
-    if (!clientId || !clientSecret) {
+    const creds = getDropboxCredentials();
+    if (!creds.clientId || !creds.clientSecret) {
       res
         .status(500)
         .type('html')
@@ -397,57 +755,14 @@ export function registerDropboxRoutes(app: Express, dataDir: string): void {
     }
 
     try {
-      const tokenResp = await fetch(DROPBOX_TOKEN_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          code,
-          client_id: clientId,
-          client_secret: clientSecret,
-          redirect_uri: getRedirectUri('/auth/callback'),
-          code_verifier: stateResult.codeVerifier,
-        }),
-      });
-      const tokenData = (await tokenResp.json().catch(() => ({}))) as {
-        access_token?: string;
-        refresh_token?: string;
-        expires_in?: number;
-        error_description?: string;
-        error?: string;
-      };
-      if (!tokenResp.ok || !tokenData.access_token) {
-        throw new Error(tokenData.error_description || tokenData.error || 'Scambio token fallito');
-      }
-
-      let accountEmail: string | undefined;
-      let accountName: string | undefined;
-      try {
-        const accResp = await fetch(DROPBOX_ACCOUNT_URL, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${tokenData.access_token}` },
-        });
-        if (accResp.ok) {
-          const accJson = (await accResp.json().catch(() => null)) as any;
-          if (typeof accJson?.email === 'string') accountEmail = accJson.email;
-          if (typeof accJson?.name?.display_name === 'string') {
-            accountName = accJson.name.display_name;
-          }
-        }
-      } catch {
-        // Non bloccante: il collegamento resta valido anche senza display_name
-      }
-
-      const now = Date.now();
+      const sessionEntry = await exchangeCodeForSession(
+        code,
+        stateResult.codeVerifier,
+        getRedirectUri(req.headers, '/auth/callback'),
+        creds
+      );
       const sessionId = crypto.randomBytes(32).toString('hex');
-      saveSession(sessionId, {
-        accessToken: tokenData.access_token,
-        refreshToken: tokenData.refresh_token,
-        accessTokenExpiresAt: now + (Number(tokenData.expires_in) || 14400) * 1000,
-        accountEmail,
-        accountName,
-        expiresAt: now + SESSION_TTL_MS,
-      });
+      saveSession(sessionId, sessionEntry);
 
       res.cookie(DROPBOX_SESSION_COOKIE_NAME, sessionId, {
         ...BASE_COOKIE_OPTIONS,
@@ -463,27 +778,22 @@ export function registerDropboxRoutes(app: Express, dataDir: string): void {
     }
   });
 
-  // 3. Stato connessione e preferenze cartelle
   app.get('/api/auth/status', (req: Request, res: Response) => {
     const cookies = parseCookies(req.headers.cookie);
-    const sid = cookies[DROPBOX_SESSION_COOKIE_NAME];
-    const session = getSession(sid);
-    const configured = Boolean(
-      (process.env['DROPBOX_CLIENT_ID'] || '').trim() &&
-        (process.env['DROPBOX_CLIENT_SECRET'] || '').trim()
-    );
+    const session = getSession(cookies[DROPBOX_SESSION_COOKIE_NAME]);
+    const creds = getDropboxCredentials();
+    const configured = Boolean(creds.clientId && creds.clientSecret);
     res.json({
       configured,
       connected: Boolean(session),
       accountEmail: session?.accountEmail || null,
       accountName: session?.accountName || null,
-      config: loadDropboxPrefs(dataDir),
+      config: loadDropboxPrefs(dataDir, cookies),
     });
   });
 
-  // 4. Disconnessione account Dropbox (verifica Origin per CSRF)
   app.post('/api/auth/logout', (req: Request, res: Response) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
+    if (!isAllowedRequestOrigin(req.headers.origin, req.headers)) {
       res.status(403).json({ error: 'Origine non autorizzata' });
       return;
     }
@@ -493,9 +803,8 @@ export function registerDropboxRoutes(app: Express, dataDir: string): void {
     res.json({ ok: true });
   });
 
-  // 5. Aggiornamento preferenze cartelle (nessun segreto/token coinvolto)
   app.post('/api/dropbox/config', (req: Request, res: Response) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
+    if (!isAllowedRequestOrigin(req.headers.origin, req.headers)) {
       res.status(403).json({ error: 'Origine non autorizzata' });
       return;
     }
@@ -506,12 +815,15 @@ export function registerDropboxRoutes(app: Express, dataDir: string): void {
       folderRicevute: body.folderRicevute,
       dividiPerAnno: Boolean(body.dividiPerAnno),
     });
+    res.cookie(DROPBOX_PREFS_COOKIE_NAME, JSON.stringify(saved), {
+      ...BASE_COOKIE_OPTIONS,
+      maxAge: 365 * 24 * 60 * 60 * 1000,
+    });
     res.json({ success: true, config: saved });
   });
 
-  // 6. Upload PDF di Ricevuta o Nota di Debito direttamente su Dropbox
   app.post('/api/dropbox/upload', async (req: Request, res: Response) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
+    if (!isAllowedRequestOrigin(req.headers.origin, req.headers)) {
       res.status(403).json({ success: false, error: 'Origine non autorizzata' });
       return;
     }
@@ -524,94 +836,265 @@ export function registerDropboxRoutes(app: Express, dataDir: string): void {
       });
       return;
     }
-
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const tipo = body.tipo === 'nota' ? 'nota' : body.tipo === 'ricevuta' ? 'ricevuta' : null;
-    if (!tipo) {
-      res.status(400).json({ success: false, error: 'Tipologia documento non valida.' });
-      return;
-    }
-    const pdfBase64 = typeof body.pdfBase64 === 'string' ? body.pdfBase64.trim() : '';
-    if (!pdfBase64) {
-      res.status(400).json({ success: false, error: 'Contenuto PDF mancante.' });
-      return;
-    }
-
-    let pdfBuffer: Buffer;
-    try {
-      const cleanB64 = pdfBase64.includes(',') ? pdfBase64.split(',').pop() || '' : pdfBase64;
-      pdfBuffer = Buffer.from(cleanB64, 'base64');
-    } catch {
-      res.status(400).json({ success: false, error: 'Codifica PDF non valida.' });
-      return;
-    }
-
-    if (pdfBuffer.length < 10 || pdfBuffer.length > MAX_PDF_BYTES) {
-      res.status(400).json({
-        success: false,
-        error: 'Dimensione PDF non valida (massimo 15 MB).',
-      });
-      return;
-    }
-    if (pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
-      res.status(400).json({
-        success: false,
-        error: 'Il file inviato non è un documento PDF valido.',
-      });
-      return;
-    }
-
-    const prefs = loadDropboxPrefs(dataDir);
-    const baseFolder = tipo === 'nota' ? prefs.folderNote : prefs.folderRicevute;
-    const rawYear = typeof body.anno === 'string' || typeof body.anno === 'number' ? String(body.anno) : '';
-    const validYear = /^\d{4}$/.test(rawYear) ? rawYear : '';
-    const targetFolder = prefs.dividiPerAnno && validYear ? `${baseFolder}/${validYear}` : baseFolder;
-    const safeFilename = sanitizePdfFilename(
-      body.filename,
-      tipo === 'nota' ? 'Nota_Di_Debito' : 'Ricevuta'
-    );
-    const dropboxPath = `${targetFolder}/${safeFilename}`;
-
-    const shouldOverwrite = Boolean(body.overwrite);
-    try {
-      const accessToken = await fetchValidDropboxAccessToken(session);
-      const uploadResp = await fetch(DROPBOX_UPLOAD_URL, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/octet-stream',
-          'Dropbox-API-Arg': httpHeaderSafeJson({
-            path: dropboxPath,
-            mode: shouldOverwrite ? 'overwrite' : 'add',
-            autorename: !shouldOverwrite,
-            mute: false,
-            strict_conflict: false,
-          }),
-        },
-        body: new Uint8Array(pdfBuffer),
-      });
-
-      const uploadData = (await uploadResp.json().catch(() => ({}))) as any;
-      if (!uploadResp.ok) {
-        const msg =
-          uploadData?.error_summary ||
-          uploadData?.error?.['.tag'] ||
-          'Errore durante il caricamento su Dropbox';
-        res.status(500).json({ success: false, error: msg });
-        return;
-      }
-
-      res.json({
-        success: true,
-        pathDisplay: uploadData?.path_display || dropboxPath,
-        name: uploadData?.name || safeFilename,
-      });
-    } catch (err: any) {
-      console.error('[Dropbox] Errore upload PDF:', err);
-      res.status(500).json({
-        success: false,
-        error: err?.message || 'Errore di connessione con Dropbox.',
-      });
-    }
+    const prefs = loadDropboxPrefs(dataDir, cookies);
+    const result = await uploadPdfCore(session, req.body, prefs);
+    res.status(result.status).json(result.payload);
   });
+}
+
+export function isDropboxServerlessPathname(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, '');
+  return (
+    clean === '/api/auth/url' ||
+    clean === '/api/auth/status' ||
+    clean === '/api/auth/logout' ||
+    clean === '/api/auth/callback' ||
+    clean === '/auth/callback' ||
+    clean === '/api/dropbox/config' ||
+    clean === '/api/dropbox/upload'
+  );
+}
+
+/**
+ * Gestore stateless per Vercel Serverless Functions (api/router.ts).
+ * Usa cookie cifrati AES-256-GCM (HttpOnly; Secure; SameSite=None) per funzionare su qualsiasi
+ * istanza serverless senza database né variabili d'ambiente extra.
+ */
+export async function handleDropboxServerlessRoute(
+  req: IncomingMessage & { method?: string; url?: string },
+  res: ServerResponse,
+  pathname: string,
+  readBodyFn: (maxBytes: number) => Promise<any>
+): Promise<boolean> {
+  const clean = pathname.replace(/\/+$/, '');
+  if (!isDropboxServerlessPathname(clean)) return false;
+
+  const sendJson = (status: number, data: unknown) => {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.end(JSON.stringify(data));
+  };
+
+  const sendHtml = (status: number, html: string) => {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.end(html);
+  };
+
+  const cookies = parseCookies(req.headers.cookie);
+  const creds = getDropboxCredentials();
+  const configured = Boolean(creds.clientId && creds.clientSecret);
+  const method = (req.method || 'GET').toUpperCase();
+
+  // 1. GET /api/auth/status
+  if (clean === '/api/auth/status' && method === 'GET') {
+    const session = configured
+      ? decryptCookiePayload<DropboxSessionEntry>(cookies[DROPBOX_SESSION_COOKIE_NAME], creds)
+      : null;
+    const validSession = session && session.expiresAt > Date.now() ? session : null;
+    sendJson(200, {
+      configured,
+      connected: Boolean(validSession),
+      accountEmail: validSession?.accountEmail || null,
+      accountName: validSession?.accountName || null,
+      config: loadDropboxPrefs(null, cookies),
+    });
+    return true;
+  }
+
+  // 2. GET /api/auth/url
+  if (clean === '/api/auth/url' && method === 'GET') {
+    if (!configured) {
+      sendJson(500, {
+        error: 'Configura la variabile DROPBOX_CONFIG (APP_KEY:APP_SECRET) su Vercel.',
+      });
+      return true;
+    }
+    const state = crypto.randomBytes(24).toString('hex');
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const { codeVerifier, codeChallenge } = createPkcePair();
+    const statePayload: StatelessStatePayload = {
+      state,
+      nonce,
+      codeVerifier,
+      exp: Date.now() + STATE_TTL_MS,
+    };
+    const encryptedState = encryptCookiePayload(statePayload, creds);
+    appendSetCookie(
+      res,
+      buildCookieHeader(DROPBOX_STATE_COOKIE_NAME, encryptedState, {
+        path: '/auth/callback',
+        maxAge: Math.floor(STATE_TTL_MS / 1000),
+      })
+    );
+
+    const params = new URLSearchParams({
+      client_id: creds.clientId,
+      redirect_uri: getRedirectUri(req.headers, '/auth/callback'),
+      response_type: 'code',
+      token_access_type: 'offline',
+      scope: DROPBOX_SCOPE,
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+    });
+    sendJson(200, { url: `${DROPBOX_AUTHORIZE_URL}?${params.toString()}` });
+    return true;
+  }
+
+  // 3. GET /auth/callback o /api/auth/callback
+  if ((clean === '/auth/callback' || clean === '/api/auth/callback') && method === 'GET') {
+    const reqUrl = new URL(req.url || '/auth/callback', getAppUrl(req.headers));
+    const error = reqUrl.searchParams.get('error') || undefined;
+    const code = reqUrl.searchParams.get('code') || undefined;
+    const incomingState = reqUrl.searchParams.get('state') || undefined;
+
+    appendSetCookie(
+      res,
+      buildCookieHeader(DROPBOX_STATE_COOKIE_NAME, '', {
+        path: '/auth/callback',
+        expiresEpoch0: true,
+      })
+    );
+
+    if (!configured) {
+      sendHtml(500, renderOAuthCallbackHtml(false, 'Credenziali Dropbox mancanti sul server'));
+      return true;
+    }
+
+    const statePayload = decryptCookiePayload<StatelessStatePayload>(
+      cookies[DROPBOX_STATE_COOKIE_NAME],
+      creds
+    );
+    const stateMatches = (() => {
+      if (!incomingState || !statePayload?.state) return false;
+      const a = Buffer.from(incomingState, 'utf8');
+      const b = Buffer.from(statePayload.state, 'utf8');
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    })();
+
+    if (
+      error ||
+      !code ||
+      !statePayload ||
+      statePayload.exp <= Date.now() ||
+      !stateMatches ||
+      !statePayload.codeVerifier
+    ) {
+      sendHtml(400, renderOAuthCallbackHtml(false, error || 'Stato OAuth non valido o scaduto'));
+      return true;
+    }
+
+    try {
+      const sessionEntry = await exchangeCodeForSession(
+        code,
+        statePayload.codeVerifier,
+        getRedirectUri(req.headers, '/auth/callback'),
+        creds
+      );
+      const encryptedSession = encryptCookiePayload(sessionEntry, creds);
+      appendSetCookie(
+        res,
+        buildCookieHeader(DROPBOX_SESSION_COOKIE_NAME, encryptedSession, {
+          path: '/',
+          maxAge: Math.floor(SESSION_TTL_MS / 1000),
+        })
+      );
+      sendHtml(200, renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('[Dropbox Vercel] Errore callback OAuth:', err);
+      sendHtml(500, renderOAuthCallbackHtml(false, 'Errore durante la connessione a Dropbox'));
+    }
+    return true;
+  }
+
+  // 4. POST /api/auth/logout
+  if (clean === '/api/auth/logout' && method === 'POST') {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (!isAllowedRequestOrigin(originHeader, req.headers)) {
+      sendJson(403, { error: 'Origine non autorizzata' });
+      return true;
+    }
+    appendSetCookie(
+      res,
+      buildCookieHeader(DROPBOX_SESSION_COOKIE_NAME, '', {
+        path: '/',
+        expiresEpoch0: true,
+      })
+    );
+    sendJson(200, { ok: true });
+    return true;
+  }
+
+  // 5. POST /api/dropbox/config
+  if (clean === '/api/dropbox/config' && method === 'POST') {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (!isAllowedRequestOrigin(originHeader, req.headers)) {
+      sendJson(403, { error: 'Origine non autorizzata' });
+      return true;
+    }
+    const body = await readBodyFn(32_000);
+    const saved = saveDropboxPrefs(null, {
+      enabled: Boolean(body?.enabled),
+      folderNote: body?.folderNote,
+      folderRicevute: body?.folderRicevute,
+      dividiPerAnno: Boolean(body?.dividiPerAnno),
+    });
+    appendSetCookie(
+      res,
+      buildCookieHeader(DROPBOX_PREFS_COOKIE_NAME, JSON.stringify(saved), {
+        path: '/',
+        maxAge: 365 * 24 * 60 * 60,
+      })
+    );
+    sendJson(200, { success: true, config: saved });
+    return true;
+  }
+
+  // 6. POST /api/dropbox/upload
+  if (clean === '/api/dropbox/upload' && method === 'POST') {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (!isAllowedRequestOrigin(originHeader, req.headers)) {
+      sendJson(403, { success: false, error: 'Origine non autorizzata' });
+      return true;
+    }
+    if (!configured) {
+      sendJson(500, {
+        success: false,
+        error: 'Credenziali Dropbox non configurate sul server.',
+      });
+      return true;
+    }
+    const session = decryptCookiePayload<DropboxSessionEntry>(
+      cookies[DROPBOX_SESSION_COOKIE_NAME],
+      creds
+    );
+    if (!session || session.expiresAt <= Date.now()) {
+      sendJson(401, {
+        success: false,
+        error: 'Account Dropbox non collegato. Connetti Dropbox dalle impostazioni.',
+      });
+      return true;
+    }
+    const body = await readBodyFn(22_000_000);
+    const prefs = loadDropboxPrefs(null, cookies);
+    const result = await uploadPdfCore(session, body, prefs);
+    if (result.tokenRefreshed) {
+      const updatedSession = encryptCookiePayload(session, creds);
+      appendSetCookie(
+        res,
+        buildCookieHeader(DROPBOX_SESSION_COOKIE_NAME, updatedSession, {
+          path: '/',
+          maxAge: Math.floor(SESSION_TTL_MS / 1000),
+        })
+      );
+    }
+    sendJson(result.status, result.payload);
+    return true;
+  }
+
+  sendJson(405, { error: 'Metodo non consentito' });
+  return true;
 }

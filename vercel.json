@@ -12,6 +12,34 @@
       "destination": "/api/version.json"
     },
     {
+      "source": "/auth/callback",
+      "destination": "/api/router?__path=/auth/callback"
+    },
+    {
+      "source": "/auth/callback/",
+      "destination": "/api/router?__path=/auth/callback"
+    },
+    {
+      "source": "/api/health",
+      "destination": "/api/router?__path=/api/health"
+    },
+    {
+      "source": "/api/auth/(.*)",
+      "destination": "/api/router?__path=/api/auth/$1"
+    },
+    {
+      "source": "/api/dropbox/(.*)",
+      "destination": "/api/router?__path=/api/dropbox/$1"
+    },
+    {
+      "source": "/api/checklists/(.*)",
+      "destination": "/api/router?__path=/api/checklists/$1"
+    },
+    {
+      "source": "/api/((?!version$|version\\.json$|download-pdf$|event$|pin-sync$|push-send$|push-subscribe$|push-test$|sync$|vapid-public-key$|maps/|promemoria-turni/|router$).+)",
+      "destination": "/api/router?__path=/api/$1"
+    },
+    {
       "source": "/((?!api/|assets/|favicon|icon-|logo-|apple-touch-icon|manifest|sw\\.js|version\\.json|.*\\..*).*)",
       "destination": "/index.html"
     }

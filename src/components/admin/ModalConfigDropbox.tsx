@@ -249,7 +249,7 @@ export const ModalConfigDropbox: React.FC<ModalConfigDropboxProps> = ({
                   ? status.accountEmail || status.accountName || 'Account attivo'
                   : status.configured
                     ? 'Clicca "Connetti Dropbox" per autorizzare il salvataggio dei PDF.'
-                    : 'Configura prima DROPBOX_CLIENT_ID e DROPBOX_CLIENT_SECRET nelle impostazioni segrete.'}
+                    : 'Configura prima DROPBOX_CONFIG (APP_KEY:APP_SECRET) nelle variabili d’ambiente.'}
               </div>
             </div>
           </div>
@@ -294,10 +294,12 @@ export const ModalConfigDropbox: React.FC<ModalConfigDropboxProps> = ({
             </div>
             <p className="leading-relaxed">
               Per attivare il collegamento crea un&apos;app su Dropbox Developers con permessi{' '}
-              <strong>files.content.write</strong> e <strong>account_info.read</strong>, imposta{' '}
-              <code className="font-mono text-amber-200">DROPBOX_CLIENT_ID</code> e{' '}
-              <code className="font-mono text-amber-200">DROPBOX_CLIENT_SECRET</code> in{' '}
-              <strong>Settings → Secrets</strong>, e aggiungi questo Redirect URI:
+              <strong>files.content.write</strong> e <strong>account_info.read</strong>, imposta la{' '}
+              <strong>singola variabile</strong>{' '}
+              <code className="font-mono text-amber-200">DROPBOX_CONFIG</code> nel formato{' '}
+              <code className="font-mono text-amber-200">APP_KEY:APP_SECRET</code> nelle variabili
+              d&apos;ambiente (in alternativa <code className="font-mono text-amber-200">DROPBOX_CLIENT_ID</code> e{' '}
+              <code className="font-mono text-amber-200">DROPBOX_CLIENT_SECRET</code>), e aggiungi questo Redirect URI:
             </p>
             <div className="flex items-center gap-2 bg-slate-950 border border-amber-500/30 rounded-xl px-2.5 py-1.5">
               <code className="text-[10.5px] font-mono text-sky-300 truncate flex-1">
