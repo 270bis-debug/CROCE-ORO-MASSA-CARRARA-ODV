@@ -74,6 +74,12 @@ import {
   ModalSelettoreGalleriaMedia,
   useGalleriaMedia
 } from './PannelloGalleriaMedia';
+import { useDocumentiMezzi } from '../../utils/documentiMezziStore';
+import {
+  PannelloDocumentiMezzi,
+  SezioneDocumentiSingoloMezzo,
+  ModalDocumentiSingoloMezzo
+} from './PannelloDocumentiMezzi';
 import { ChecklistTemplate, ChecklistCompilataTurno } from '../../types/checklistTypes';
 import { CHECKLIST_TEMPLATES_INIZIALI, CHECKLIST_COMPILATE_INIZIALI } from '../../data/checklistMockData';
 import { formatDateTimeItaly, formatISODateItaly, formatTimeItaly, getCurrentYearItaly } from '../../utils/italianTime';
@@ -198,13 +204,13 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   const listaSedi = (sedi && sedi.length > 0) ? sedi : SEDI_ASSOCIATIVE_INIZIALI;
 
   const nomiSubCustom = useNomiSottosezioniCustom();
-  const [sottoTab, setSottoTab] = useState<'flotta' | 'manutenzione' | 'consumi' | 'dotazione' | 'magazzinoMezzi' | 'monitoraggio' | 'checklist' | 'tipologie' | 'guasti' | 'pagamentiCarburante' | 'galleriaMezzi'>('flotta');
+  const [sottoTab, setSottoTab] = useState<'flotta' | 'manutenzione' | 'consumi' | 'dotazione' | 'magazzinoMezzi' | 'monitoraggio' | 'checklist' | 'tipologie' | 'guasti' | 'pagamentiCarburante' | 'galleriaMezzi' | 'documentiMezzi'>('flotta');
 
   const canShowSubtab = (id: string) => !allowedSubtabs || allowedSubtabs.includes(id);
 
   useEffect(() => {
     if (!canShowSubtab(sottoTab)) {
-      const ordine = ['flotta', 'manutenzione', 'dotazione', 'magazzinoMezzi', 'consumi', 'checklist', 'tipologie', 'guasti', 'pagamentiCarburante', 'monitoraggio', 'galleriaMezzi'] as const;
+      const ordine = ['flotta', 'manutenzione', 'dotazione', 'magazzinoMezzi', 'consumi', 'checklist', 'tipologie', 'guasti', 'pagamentiCarburante', 'monitoraggio', 'galleriaMezzi', 'documentiMezzi'] as const;
       const prima = ordine.find((t) => canShowSubtab(t));
       if (prima) setSottoTab(prima);
     }
@@ -1029,6 +1035,9 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
   const [selettoreGalleriaMezziAperto, setSelettoreGalleriaMezziAperto] = useState(false);
   const [anteprimaFotoMezzo, setAnteprimaFotoMezzo] = useState<{ src: string; titolo: string; sottotitolo?: string } | null>(null);
   const { items: galleriaMezziItems } = useGalleriaMedia(galleriaMezziStore);
+  const { items: documentiMezziItems } = useDocumentiMezzi();
+  const [mezzoPerDocumenti, setMezzoPerDocumenti] = useState<MezzoFlotta | null>(null);
+  const [filtroDocMezzoId, setFiltroDocMezzoId] = useState<string>('tutti');
 
   useEffect(() => {
     if (!anteprimaFotoMezzo) return;
@@ -1966,6 +1975,26 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
           </span>
         </button>
         )}
+
+        {canShowSubtab('documentiMezzi') && (
+        <button
+          type="button"
+          onClick={() => {
+            setFiltroDocMezzoId('tutti');
+            setSottoTab('documentiMezzi');
+          }}
+          className={`w-full min-w-0 px-2.5 sm:px-3 py-2 rounded-xl text-[10px] sm:text-xs font-black uppercase flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-left leading-tight transition-all cursor-pointer ${
+            sottoTab === 'documentiMezzi'
+              ? 'bg-sky-500 text-slate-950 shadow-lg shadow-sky-500/30 border border-sky-400 font-black'
+              : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+          }`}
+        >
+          <FileText className={`w-4 h-4 shrink-0 ${sottoTab === 'documentiMezzi' ? 'text-slate-950' : 'text-sky-400'}`} />
+          <span className="break-words">
+            12. {getTitoloSottosezione('mezzi', 'documentiMezzi', 'Documenti Mezzi', nomiSubCustom)} ({documentiMezziItems.length})
+          </span>
+        </button>
+        )}
       </div>
 
       {/* ===================================================================== */}
@@ -2034,6 +2063,9 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                 (m.fotoGalleriaAssetId
                   ? galleriaMezziStore.getById(m.fotoGalleriaAssetId, galleriaMezziItems)?.dataUrl
                   : undefined);
+              const docsMezzo = documentiMezziItems.filter((d) => d.mezzoId === m.id);
+              const docsCount = docsMezzo.length;
+              const hasLibretto = docsMezzo.some((d) => d.categoria === 'Libretto di Circolazione');
 
               return (
                 <div
@@ -2130,6 +2162,23 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                         <span className="flex items-center gap-1"><Calendar className="w-3 h-3 text-emerald-400" /> Revisione:</span>
                         <span className="text-slate-300 font-mono">{m.scadenzaRevisione}</span>
                       </div>
+                      <div className="flex items-center justify-between pt-0.5">
+                        <span className="flex items-center gap-1"><FileText className="w-3 h-3 text-sky-400" /> Documenti PDF:</span>
+                        <button
+                          type="button"
+                          onClick={() => setMezzoPerDocumenti(m)}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border transition-colors cursor-pointer ${
+                            docsCount > 0
+                              ? 'bg-sky-950/80 border-sky-500/40 text-sky-300 hover:bg-sky-900'
+                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-sky-300 hover:border-sky-500/40'
+                          }`}
+                          title="Gestisci libretto e documenti PDF del mezzo"
+                        >
+                          {docsCount > 0
+                            ? `${docsCount} PDF${hasLibretto ? ' · Libretto' : ''}`
+                            : '+ Carica PDF'}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -2160,6 +2209,20 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                         <span>Reintegra</span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => setMezzoPerDocumenti(m)}
+                      className={`px-2 py-1.5 rounded-xl border text-[10px] font-black flex items-center gap-1 transition-colors cursor-pointer ${
+                        docsCount > 0
+                          ? 'bg-sky-950 hover:bg-sky-900 text-sky-300 border-sky-500/50'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                      }`}
+                      title="Libretto e Documenti PDF del Mezzo"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span className="font-mono">{docsCount}</span>
+                    </button>
 
                     <button
                       type="button"
@@ -3888,6 +3951,18 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
       )}
 
       {/* ===================================================================== */}
+      {/* 12. SOTTO-TAB: DOCUMENTI MEZZI (LIBRETTI & ALLEGATI PDF)              */}
+      {/* ===================================================================== */}
+      {sottoTab === 'documentiMezzi' && (
+        <PannelloDocumentiMezzi
+          mezzi={mezzi}
+          operatoreCorrente={operatoreCorrente}
+          onNotifica={avvisa}
+          filtroMezzoIniziale={filtroDocMezzoId}
+        />
+      )}
+
+      {/* ===================================================================== */}
       {/* 6. SOTTO-TAB: CHECKLIST INIZIO TURNO GUIDATA MEZZI                  */}
       {/* ===================================================================== */}
       {sottoTab === 'checklist' && (
@@ -4291,6 +4366,15 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
                   </div>
                 )}
               </div>
+
+              {mezzoInModifica && (
+                <SezioneDocumentiSingoloMezzo
+                  mezzo={mezzoInModifica}
+                  operatoreCorrente={operatoreCorrente}
+                  onNotifica={avvisa}
+                  compact
+                />
+              )}
 
               <div>
                 <label className="block text-slate-400 font-bold mb-1">Note & Dotazioni Speciali Mezzo</label>
@@ -5819,6 +5903,16 @@ export const SezioneMezzi: React.FC<SezioneMezziProps> = ({
           setFormFotoGalleriaAssetId(asset.id);
         }}
       />
+
+      {/* Modale Documenti PDF Singolo Mezzo (Libretto & Allegati) */}
+      {mezzoPerDocumenti && (
+        <ModalDocumentiSingoloMezzo
+          mezzo={mezzoPerDocumenti}
+          operatoreCorrente={operatoreCorrente}
+          onNotifica={avvisa}
+          onChiudi={() => setMezzoPerDocumenti(null)}
+        />
+      )}
 
       {/* Anteprima Lightbox Foto Mezzo dalla Card */}
       {anteprimaFotoMezzo && (

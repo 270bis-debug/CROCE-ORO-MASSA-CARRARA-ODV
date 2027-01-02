@@ -42,7 +42,9 @@ import {
   Shirt,
   Upload,
   RotateCcw,
-  Loader2
+  Loader2,
+  Cloud,
+  UploadCloud
 } from 'lucide-react';
 import { useTitoloDatabase, useNomiSottosezioniCustom } from '../../hooks/useNomiDatabase';
 import { getTitoloSottosezione } from '../../constants/macroCategorie';
@@ -50,6 +52,13 @@ import { isVolontarioDipendente } from '../../utils/tipiTurno';
 import { estraiNotaDiDebitoDaPdf, RisultatoParsingNotaPdf } from '../../utils/ripristinoNotaDiDebitoPdf';
 import { estraiRicevutaDaPdf, RisultatoParsingRicevutaPdf } from '../../utils/ripristinoRicevutaPdf';
 import { ModalDataIncassoNota } from './ModalDataIncassoNota';
+import { ModalConfigDropbox } from './ModalConfigDropbox';
+import {
+  DEFAULT_DROPBOX_STATUS,
+  DropboxStatus,
+  getDropboxStatus,
+  uploadPdfToDropbox
+} from '../../utils/dropboxClient';
 import {
   TesseraAssociativa,
   NotaDiDebito,
@@ -636,6 +645,133 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
   const [recuperoRicSostituisciDuplicato, setRecuperoRicSostituisciDuplicato] = useState(false);
   // Modale selezione data incasso (mini calendario / DD/MM/YYYY) per Note di Debito
   const [notaPerIncasso, setNotaPerIncasso] = useState<NotaDiDebito | null>(null);
+  // Integrazione Dropbox OAuth 2.0 per salvataggio automatico PDF Ricevute & Note di Debito
+  const [dropboxStatus, setDropboxStatus] = useState<DropboxStatus>(DEFAULT_DROPBOX_STATUS);
+  const [modaleConfigDropboxAperta, setModaleConfigDropboxAperta] = useState(false);
+  const [dropboxUploadingDocId, setDropboxUploadingDocId] = useState<string | null>(null);
+  const [dropboxBatchInCorso, setDropboxBatchInCorso] = useState<{
+    tipo: 'nota' | 'ricevuta';
+    corrente: number;
+    totale: number;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getDropboxStatus()
+      .then((st) => {
+        if (!cancelled) setDropboxStatus(st);
+      })
+      .catch(() => {
+        // Stato iniziale non bloccante
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const archiviaDocumentoSuDropbox = async (
+    tipo: 'nota' | 'ricevuta',
+    doc: NotaDiDebito | RicevutaContabile,
+    opzioni?: { automatico?: boolean; overwrite?: boolean }
+  ) => {
+    if (!dropboxStatus.connected) {
+      if (!opzioni?.automatico) {
+        setModaleConfigDropboxAperta(true);
+      }
+      return;
+    }
+    if (opzioni?.automatico && !dropboxStatus.config.enabled) {
+      return;
+    }
+    setDropboxUploadingDocId(doc.id);
+    try {
+      const tesoriereAttivo = getTesoriereAttivo(volontari);
+      const pdfBytes =
+        tipo === 'nota'
+          ? generaBytesDaJsPDF(generaNotaDiDebitoPDF(doc as NotaDiDebito, tesoriereAttivo))
+          : generaBytesDaJsPDF(generaRicevutaContabilePDF(doc as RicevutaContabile, tesoriereAttivo));
+      const numPulito = (doc.numeroProgressivo || (tipo === 'nota' ? 'ND' : 'RIC')).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const filename = tipo === 'nota' ? `Nota_Di_Debito_${numPulito}.pdf` : `Ricevuta_${numPulito}.pdf`;
+      const anno = (doc.dataEmissione || formatISODateItaly()).slice(0, 4);
+      const res = await uploadPdfToDropbox({
+        tipo,
+        filename,
+        pdfBytes,
+        anno,
+        overwrite: opzioni?.overwrite ?? !opzioni?.automatico,
+      });
+      if (res.success) {
+        mostraAvviso(`Salvato su Dropbox: ${res.pathDisplay || res.name || filename}`);
+      } else {
+        mostraAvviso(`Archiviazione Dropbox non riuscita: ${res.error || 'errore sconosciuto'}`);
+      }
+    } catch (err: any) {
+      mostraAvviso(`Errore upload Dropbox: ${err?.message || 'errore sconosciuto'}`);
+    } finally {
+      setDropboxUploadingDocId((prev) => (prev === doc.id ? null : prev));
+    }
+  };
+
+  const handleBatchSyncDropbox = async (tipo: 'nota' | 'ricevuta') => {
+    if (dropboxBatchInCorso) return;
+    if (!dropboxStatus.connected) {
+      setModaleConfigDropboxAperta(true);
+      return;
+    }
+    const items =
+      tipo === 'nota'
+        ? noteDiDebito.filter((n) => selectedNoteIds.includes(n.id))
+        : listaRicevute.filter((r) => selectedRicevuteIds.includes(r.id));
+    if (items.length === 0) return;
+
+    const tesoriereAttivo = getTesoriereAttivo(volontari);
+    let okCount = 0;
+    let errCount = 0;
+    let primoErrore = '';
+
+    setDropboxBatchInCorso({ tipo, corrente: 0, totale: items.length });
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const doc = items[i];
+        setDropboxBatchInCorso({ tipo, corrente: i + 1, totale: items.length });
+        try {
+          const pdfBytes =
+            tipo === 'nota'
+              ? generaBytesDaJsPDF(generaNotaDiDebitoPDF(doc as NotaDiDebito, tesoriereAttivo))
+              : generaBytesDaJsPDF(generaRicevutaContabilePDF(doc as RicevutaContabile, tesoriereAttivo));
+          const numPulito = (doc.numeroProgressivo || (tipo === 'nota' ? 'ND' : 'RIC')).replace(/[^a-zA-Z0-9_-]/g, '_');
+          const filename = tipo === 'nota' ? `Nota_Di_Debito_${numPulito}.pdf` : `Ricevuta_${numPulito}.pdf`;
+          const anno = (doc.dataEmissione || formatISODateItaly()).slice(0, 4);
+          const res = await uploadPdfToDropbox({
+            tipo,
+            filename,
+            pdfBytes,
+            anno,
+            overwrite: true,
+          });
+          if (res.success) {
+            okCount++;
+          } else {
+            errCount++;
+            if (!primoErrore && res.error) primoErrore = res.error;
+          }
+        } catch (err: any) {
+          errCount++;
+          if (!primoErrore) primoErrore = err?.message || 'errore sconosciuto';
+        }
+      }
+      const etichetta = tipo === 'nota' ? 'nota/e di debito' : 'ricevuta/e';
+      if (errCount === 0) {
+        mostraAvviso(`Sincronizzate ${okCount}/${items.length} ${etichetta} su Dropbox (file aggiornati senza duplicati).`);
+      } else {
+        mostraAvviso(
+          `Sincronizzazione Dropbox completata parzialmente: ${okCount} riuscite, ${errCount} non riuscite${primoErrore ? ` (${primoErrore})` : ''}.`
+        );
+      }
+    } finally {
+      setDropboxBatchInCorso(null);
+    }
+  };
   const [formRicIntestatario, setFormRicIntestatario] = useState('');
   const [formRicCfPiva, setFormRicCfPiva] = useState('');
   const [formRicIndirizzo, setFormRicIndirizzo] = useState('');
@@ -1712,6 +1848,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
       );
     }
     mostraAvviso(`Nota di Debito ${nuovaNota.numeroProgressivo} salvata in archivio con successo.`);
+    if (dropboxStatus.connected && dropboxStatus.config.enabled) {
+      void archiviaDocumentoSuDropbox('nota', nuovaNota, { automatico: true });
+    }
   };
 
   const notaDuplicataRecupero = recuperoNotaRisultato
@@ -2282,6 +2421,9 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
         ? `Ricevuta ${nuovaRicevuta.numeroProgressivo} salvata e collegata al servizio ${rifSrv} in archivio.`
         : `Ricevuta ${nuovaRicevuta.numeroProgressivo} salvata in archivio con successo.`
     );
+    if (dropboxStatus.connected && dropboxStatus.config.enabled) {
+      void archiviaDocumentoSuDropbox('ricevuta', nuovaRicevuta, { automatico: true });
+    }
   };
 
   // Recupero Ricevuta Contabile già emessa dal sistema tramite caricamento PDF
@@ -4046,6 +4188,23 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
+                onClick={() => setModaleConfigDropboxAperta(true)}
+                className={`px-3 py-2 rounded-xl border font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer transition-colors ${
+                  dropboxStatus.connected && dropboxStatus.config.enabled
+                    ? 'bg-sky-950/80 hover:bg-sky-900 border-sky-500/60 text-sky-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-300'
+                }`}
+                title="Configura salvataggio automatico PDF su Dropbox"
+              >
+                <Cloud className="w-4 h-4 text-sky-400" />
+                <span>Dropbox</span>
+                {dropboxStatus.connected && dropboxStatus.config.enabled && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setRecuperoNotaErrore(null);
                   setRecuperoNotaRisultato(null);
@@ -4235,6 +4394,28 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>Stampa PDF ({selectedNoteIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(dropboxBatchInCorso)}
+                  onClick={() => void handleBatchSyncDropbox('nota')}
+                  className="px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                  title={
+                    dropboxStatus.connected
+                      ? 'Salva o aggiorna su Dropbox solo le note di debito selezionate'
+                      : 'Collega Dropbox per salvare/sincronizzare le note selezionate'
+                  }
+                >
+                  {dropboxBatchInCorso?.tipo === 'nota' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <UploadCloud className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {dropboxBatchInCorso?.tipo === 'nota'
+                      ? `Sincronizzo ${dropboxBatchInCorso.corrente}/${dropboxBatchInCorso.totale}...`
+                      : `Sincronizza Dropbox (${selectedNoteIds.length})`}
+                  </span>
                 </button>
                 {puoGestireAutonomamente ? (
                   <button
@@ -4462,6 +4643,20 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                             >
                               <Mail className="w-3.5 h-3.5" />
                               <span>Reinvia</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void archiviaDocumentoSuDropbox('nota', n)}
+                              disabled={dropboxUploadingDocId === n.id}
+                              className="p-1 rounded-lg bg-slate-800 hover:bg-sky-800 text-sky-300 hover:text-white cursor-pointer disabled:opacity-60"
+                              title={dropboxStatus.connected ? 'Salva copia PDF su Dropbox' : 'Collega Dropbox per salvare il PDF'}
+                            >
+                              {dropboxUploadingDocId === n.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <UploadCloud className="w-3.5 h-3.5" />
+                              )}
                             </button>
 
                             <button
@@ -6457,6 +6652,23 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
               <div className="flex items-center gap-2 flex-wrap shrink-0">
                 <button
                   type="button"
+                  onClick={() => setModaleConfigDropboxAperta(true)}
+                  className={`px-3 py-2.5 rounded-xl border font-bold text-xs uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer transition-colors ${
+                    dropboxStatus.connected && dropboxStatus.config.enabled
+                      ? 'bg-sky-950/80 hover:bg-sky-900 border-sky-500/60 text-sky-200'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-300'
+                  }`}
+                  title="Configura salvataggio automatico PDF su Dropbox"
+                >
+                  <Cloud className="w-4 h-4 text-sky-400" />
+                  <span>Dropbox</span>
+                  {dropboxStatus.connected && dropboxStatus.config.enabled && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => {
                     setRecuperoRicErrore(null);
                     setRecuperoRicRisultato(null);
@@ -6646,6 +6858,28 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                     <Printer className="w-3.5 h-3.5" />
                     <span>Stampa PDF ({selectedRicevuteIds.length})</span>
                   </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(dropboxBatchInCorso)}
+                    onClick={() => void handleBatchSyncDropbox('ricevuta')}
+                    className="px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                    title={
+                      dropboxStatus.connected
+                        ? 'Salva o aggiorna su Dropbox solo le ricevute selezionate'
+                        : 'Collega Dropbox per salvare/sincronizzare le ricevute selezionate'
+                    }
+                  >
+                    {dropboxBatchInCorso?.tipo === 'ricevuta' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <UploadCloud className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {dropboxBatchInCorso?.tipo === 'ricevuta'
+                        ? `Sincronizzo ${dropboxBatchInCorso.corrente}/${dropboxBatchInCorso.totale}...`
+                        : `Sincronizza Dropbox (${selectedRicevuteIds.length})`}
+                    </span>
+                  </button>
                   {puoGestireAutonomamente ? (
                     <button
                       type="button"
@@ -6816,6 +7050,19 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
                                 >
                                   <Mail className="w-3.5 h-3.5" />
                                   <span>Reinvia</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void archiviaDocumentoSuDropbox('ricevuta', r)}
+                                  disabled={dropboxUploadingDocId === r.id}
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-sky-800 text-sky-300 hover:text-white cursor-pointer disabled:opacity-60"
+                                  title={dropboxStatus.connected ? 'Salva copia PDF su Dropbox' : 'Collega Dropbox per salvare il PDF'}
+                                >
+                                  {dropboxUploadingDocId === r.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <UploadCloud className="w-3.5 h-3.5" />
+                                  )}
                                 </button>
                                 <button
                                   type="button"
@@ -10220,6 +10467,16 @@ export const SezioneContabilita: React.FC<SezioneContabilitaProps> = ({
           nota={notaPerIncasso}
           onAnnulla={() => setNotaPerIncasso(null)}
           onConferma={(dataIso) => handleSegnaSaldata(notaPerIncasso, dataIso)}
+        />
+      )}
+
+      {/* MODALE CONFIGURAZIONE DROPBOX (OAUTH 2.0 & CARTELLE PDF) */}
+      {modaleConfigDropboxAperta && (
+        <ModalConfigDropbox
+          status={dropboxStatus}
+          onStatusChange={setDropboxStatus}
+          onChiudi={() => setModaleConfigDropboxAperta(false)}
+          onFeedback={(msg) => mostraAvviso(msg)}
         />
       )}
     </div>

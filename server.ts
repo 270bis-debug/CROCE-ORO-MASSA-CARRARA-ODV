@@ -16,6 +16,7 @@ import { BUILD_INFO } from './src/buildInfo';
 import { applyStrictCors, verifyApiCaller } from './server-lib/apiAuth';
 import { handleServerlessEmailRoute } from './server-lib/smtpMailer';
 import { handlePinSyncHttpRequest } from './server-lib/pinSyncStore';
+import { registerDropboxRoutes } from './server-lib/dropboxOAuth';
 import {
   formatDateItaly,
   formatDateTimeItaly,
@@ -1537,6 +1538,8 @@ persistState();
 
 async function startServer() {
   const app = express();
+  // Necessario dietro reverse proxy HTTPS (es. AI Studio / Nginx) per emettere cookie Secure SameSite=None
+  app.set('trust proxy', 1);
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server });
 
@@ -10405,6 +10408,173 @@ async function startServer() {
     'Immagine Bacheca',
     280_000
   );
+
+  // Integrazione Dropbox OAuth 2.0 + upload automatico PDF Ricevute e Note di Debito
+  registerDropboxRoutes(app, path.dirname(DB_PATH));
+
+  // Archivio isolato Documenti PDF dei Mezzi (Libretto di Circolazione, Assicurazione, Revisione, ecc.)
+  const DOCUMENTI_MEZZI_DIR = path.join(path.dirname(DB_PATH), 'documenti_mezzi');
+  const MAX_DOC_MEZZO_BYTES = 15 * 1024 * 1024;
+  const resolveDocMezzoPaths = (rawId: string) => {
+    const id = sanitizeAssetId(rawId);
+    if (!id) return null;
+    const baseDir = path.resolve(DOCUMENTI_MEZZI_DIR);
+    const pdfPath = path.resolve(baseDir, `${id}.pdf`);
+    const metaPath = path.resolve(baseDir, `${id}.meta.json`);
+    if (
+      !pdfPath.startsWith(baseDir + path.sep) ||
+      !metaPath.startsWith(baseDir + path.sep)
+    ) {
+      return null;
+    }
+    return { id, baseDir, pdfPath, metaPath };
+  };
+
+  app.get('/api/documenti-mezzi', (req, res) => {
+    try {
+      if (!fs.existsSync(DOCUMENTI_MEZZI_DIR)) {
+        return res.json({ success: true, items: [] });
+      }
+      const filterMezzoId = typeof req.query.mezzoId === 'string' ? req.query.mezzoId.trim() : '';
+      const files = fs.readdirSync(DOCUMENTI_MEZZI_DIR).filter((f) => f.endsWith('.meta.json'));
+      const items: any[] = [];
+      for (const f of files) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(DOCUMENTI_MEZZI_DIR, f), 'utf8'));
+          if (parsed && parsed.id && parsed.mezzoId) {
+            if (!filterMezzoId || parsed.mezzoId === filterMezzoId) {
+              items.push(parsed);
+            }
+          }
+        } catch {}
+      }
+      items.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+      return res.json({ success: true, items });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore lettura documenti mezzi' });
+    }
+  });
+
+  app.post('/api/documenti-mezzi', (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const rawId =
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim()
+          : `docmez-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const resolved = resolveDocMezzoPaths(rawId);
+      if (!resolved) {
+        return res.status(400).json({ success: false, error: 'Identificativo documento non valido.' });
+      }
+      const mezzoId = typeof body.mezzoId === 'string' ? body.mezzoId.trim().slice(0, 120) : '';
+      const mezzoSigla = typeof body.mezzoSigla === 'string' ? body.mezzoSigla.trim().slice(0, 40) : '';
+      if (!mezzoId || !mezzoSigla) {
+        return res.status(400).json({ success: false, error: 'Mezzo non specificato.' });
+      }
+      const pdfBase64 = typeof body.pdfBase64 === 'string' ? body.pdfBase64.trim() : '';
+      if (!pdfBase64) {
+        return res.status(400).json({ success: false, error: 'Contenuto PDF mancante.' });
+      }
+      const cleanB64 = pdfBase64.includes(',') ? pdfBase64.split(',').pop() || '' : pdfBase64;
+      const pdfBuffer = Buffer.from(cleanB64, 'base64');
+      if (pdfBuffer.length < 10 || pdfBuffer.length > MAX_DOC_MEZZO_BYTES) {
+        return res.status(400).json({ success: false, error: 'Dimensione PDF non valida (massimo 15 MB).' });
+      }
+      if (pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return res.status(400).json({ success: false, error: 'Il file inviato non è un PDF valido.' });
+      }
+
+      if (!fs.existsSync(resolved.baseDir)) {
+        fs.mkdirSync(resolved.baseDir, { recursive: true });
+      }
+
+      const rawName = typeof body.nomeFile === 'string' ? body.nomeFile.trim() : 'documento.pdf';
+      const safeName = (rawName.split(/[\\/]/).pop() || 'documento.pdf')
+        .replace(/[^a-zA-Z0-9._\s-]/g, '_')
+        .slice(0, 140);
+      const now = Date.now();
+      const item = {
+        id: resolved.id,
+        mezzoId,
+        mezzoSigla,
+        ...(typeof body.mezzoTarga === 'string' && body.mezzoTarga.trim()
+          ? { mezzoTarga: body.mezzoTarga.trim().slice(0, 30) }
+          : {}),
+        ...(typeof body.mezzoModello === 'string' && body.mezzoModello.trim()
+          ? { mezzoModello: body.mezzoModello.trim().slice(0, 100) }
+          : {}),
+        categoria:
+          typeof body.categoria === 'string' && body.categoria.trim()
+            ? body.categoria.trim().slice(0, 80)
+            : 'Altro Documento',
+        titolo:
+          typeof body.titolo === 'string' && body.titolo.trim()
+            ? body.titolo.trim().slice(0, 140)
+            : safeName.replace(/\.pdf$/i, ''),
+        nomeFile: safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`,
+        sizeBytes: pdfBuffer.length,
+        ...(typeof body.note === 'string' && body.note.trim()
+          ? { note: body.note.trim().slice(0, 400) }
+          : {}),
+        ...(typeof body.scadenza === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.scadenza.trim())
+          ? { scadenza: body.scadenza.trim() }
+          : {}),
+        createdAt: Number(body.createdAt) || now,
+        updatedAt: now,
+        ...(typeof body.uploadedBy === 'string' && body.uploadedBy.trim()
+          ? { uploadedBy: body.uploadedBy.trim().slice(0, 100) }
+          : {}),
+      };
+
+      fs.writeFileSync(resolved.pdfPath, pdfBuffer);
+      fs.writeFileSync(resolved.metaPath, JSON.stringify(item, null, 2), 'utf8');
+      return res.json({ success: true, item });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore salvataggio PDF mezzo' });
+    }
+  });
+
+  app.get('/api/documenti-mezzi/:id/file', (req, res) => {
+    try {
+      const resolved = resolveDocMezzoPaths(req.params.id);
+      if (!resolved || !fs.existsSync(resolved.pdfPath)) {
+        return res.status(404).json({ success: false, error: 'Documento PDF non trovato.' });
+      }
+      let downloadName = `${resolved.id}.pdf`;
+      if (fs.existsSync(resolved.metaPath)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(resolved.metaPath, 'utf8'));
+          if (typeof meta?.nomeFile === 'string' && meta.nomeFile.trim()) {
+            downloadName = meta.nomeFile.replace(/[^a-zA-Z0-9._-]/g, '_');
+          }
+        } catch {}
+      }
+      const isDownload = req.query.download === '1' || req.query.download === 'true';
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        `${isDownload ? 'attachment' : 'inline'}; filename="${downloadName}"`
+      );
+      return res.sendFile(resolved.pdfPath);
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore lettura file PDF' });
+    }
+  });
+
+  app.delete('/api/documenti-mezzi/:id', (req, res) => {
+    try {
+      const resolved = resolveDocMezzoPaths(req.params.id);
+      if (!resolved) {
+        return res.status(400).json({ success: false, error: 'Identificativo documento non valido.' });
+      }
+      if (fs.existsSync(resolved.pdfPath)) fs.unlinkSync(resolved.pdfPath);
+      if (fs.existsSync(resolved.metaPath)) fs.unlinkSync(resolved.metaPath);
+      return res.json({ success: true, id: resolved.id });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore eliminazione documento PDF' });
+    }
+  });
 
   // Prepara l'attestato PDF sul server in modo asincrono, evitando blocchi e crash sul device client
   app.post('/api/prepara-attestato-pdf', async (req, res) => {

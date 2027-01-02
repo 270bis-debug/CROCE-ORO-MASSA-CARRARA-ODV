@@ -143,6 +143,7 @@ export const SOTTOSEZIONI_PER_DATABASE: Record<MacroCategoriaId, InfoSottosezion
     { id: 'pagamentiCarburante', numero: '9', titoloDefault: 'Pagamenti Carburante' },
     { id: 'monitoraggio', numero: '10', titoloDefault: 'Monitoraggio Flotta & Grafici' },
     { id: 'galleriaMezzi', numero: '11', titoloDefault: 'Galleria Foto Mezzi' },
+    { id: 'documentiMezzi', numero: '12', titoloDefault: 'Documenti Mezzi' },
   ],
   contabilita: [
     { id: 'donazioni', numero: '1', titoloDefault: 'Servizi con Donazioni' },

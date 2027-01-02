@@ -118,6 +118,32 @@ export interface MezzoFlotta {
   fotoGalleriaAssetId?: string; // Collegamento opzionale alla Galleria Foto Mezzi & Flotta
 }
 
+export type CategoriaDocumentoMezzo =
+  | 'Libretto di Circolazione'
+  | 'Assicurazione / Polizza'
+  | 'Revisione'
+  | 'Bollo'
+  | 'Omologazione / Allestimento'
+  | 'Manuale / Scheda Tecnica'
+  | 'Altro Documento';
+
+export interface DocumentoMezzoMeta {
+  id: string;
+  mezzoId: string;
+  mezzoSigla: string;
+  mezzoTarga?: string;
+  mezzoModello?: string;
+  categoria: CategoriaDocumentoMezzo;
+  titolo: string;
+  nomeFile: string;
+  sizeBytes: number;
+  note?: string;
+  scadenza?: string; // YYYY-MM-DD opzionale
+  createdAt: number;
+  updatedAt: number;
+  uploadedBy?: string;
+}
+
 export interface RicambioUtilizzatoManutenzione {
   articoloId: string;
   articoloCodice: string;
